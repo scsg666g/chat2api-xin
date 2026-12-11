@@ -16,8 +16,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 
 TARGET = "http://127.0.0.1:8001"
-RECHECK_SECONDS = 3600
 MAX_DOWNLOADS_PER_RUN = 100
+IMPORT_BATCH_SIZE = 8
 MAX_INTERVAL = 31_536_000
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+$")
 log = logging.getLogger("lq-cpa")
@@ -72,7 +72,7 @@ class Client:
             for item in items:
                 email = email_of(item.get("email"))
                 if email:
-                    accounts[email] = item
+                    accounts[email] = {"status": item.get("status", "")}
             if len(items) < 100 or (isinstance(data.get("total"), int) and page * 100 >= data["total"]):
                 return accounts
         raise SyncError("8001 号池超过单次可读取的数量")
@@ -247,8 +247,16 @@ class Syncer:
     def file_key(source, name):
         return hashlib.sha256((source["id"] + "\0" + name).encode()).hexdigest()
 
+    def known_email(self, source, name, hint, revision, checkpoints):
+        saved = checkpoints.get(self.file_key(source, name), {})
+        if hint:
+            return hint
+        if revision and saved.get("revision") == revision:
+            return saved.get("email", "")
+        return ""
+
     def sync(self, mode, checkpoints):
-        result = {"mode": mode, "at": stamp(), "errors": [], "added": 0, "updated": 0, "failed": 0, "unchanged": 0, "deferred": 0, "protected": 0}
+        result = {"mode": mode, "at": stamp(), "errors": [], "added": 0, "verified": 0, "failed": 0, "unchanged": 0, "deferred": 0}
         errors = result["errors"]
         try:
             accounts = self.client.accounts(self.key)
@@ -257,26 +265,19 @@ class Syncer:
             return result
         entries, failed_sources = self.source_entries(errors)
         result["source_errors"] = failed_sources
-        entries = [(source, name, email or checkpoints.get(self.file_key(source, name), {}).get("email", ""), revision)
-                   for source, name, email, revision in entries]
-        result["comparison"] = difference(entries, accounts)
-        if mode == "compare" or not self.sources:
+        observed = [(source, name, self.known_email(source, name, hint, revision, checkpoints), revision)
+                    for source, name, hint, revision in entries]
+        result["comparison"] = difference(observed, accounts)
+        if mode == "compare":
             return result
 
-        # Missing accounts and explicitly changed files get priority over periodic rechecks.
-        entries.sort(key=lambda entry: bool(entry[2] and entry[2] in accounts))
+        pending = {}
         downloads = 0
-        for source, name, hint, revision in entries:
-            key = self.file_key(source, name)
-            previous = checkpoints.get(key, {})
-            linked = hint or previous.get("email")
-            if mode == "auto" and linked and linked in accounts:
-                if revision and revision == previous.get("revision"):
-                    result["unchanged"] += 1
-                    continue
-                if not revision and time.time() - previous.get("checked", 0) < RECHECK_SECONDS:
-                    result["unchanged"] += 1
-                    continue
+        for i, (source, name, hint, revision) in enumerate(entries):
+            email = observed[i][2]
+            if email and (email in accounts or email in pending):
+                result["unchanged"] += 1
+                continue
             if downloads >= MAX_DOWNLOADS_PER_RUN:
                 result["deferred"] += 1
                 continue
@@ -284,30 +285,48 @@ class Syncer:
             try:
                 payload = self.client.call(source["url"], source["key"],
                     "/v0/management/auth-files/download?" + urlencode({"name": name}), "CPA 凭证文件")
-                email = self.sync_account(payload, hint, accounts, result)
-                if revision or email:
-                    checkpoints[key] = {"email": email, "revision": revision, "checked": time.time()}
+                email, token = self.read_account(payload, hint)
             except SyncError as exc:
                 result["failed"] += 1
                 if len(errors) < 8:
                     errors.append(f"{source['label']}：{exc}")
-        # Existing entries from unavailable sources still have useful checkpoints.
-        cutoff = time.time() - 30 * 86400
-        for key, entry in list(checkpoints.items()):
-            if entry.get("checked", 0) < cutoff:
-                del checkpoints[key]
-        if result.get("import_attempts"):
+                continue
+            observed[i] = source, name, email, revision
+            checkpoints[self.file_key(source, name)] = {"email": email, "revision": revision, "checked": time.time()}
+            if email in accounts or email in pending:
+                result["unchanged"] += 1
+                continue
+            pending[email] = token
+
+        result["comparison"] = difference(observed, accounts)
+        if pending:
+            # Refresh after downloading so accounts added while preparing the
+            # batch are filtered before writing to 8001.
             try:
                 accounts = self.client.accounts(self.key)
             except SyncError as exc:
                 errors.append(str(exc))
+                result["deferred"] += len(pending)
                 return result
-        entries = [(source, name, email or checkpoints.get(self.file_key(source, name), {}).get("email", ""), revision)
-                   for source, name, email, revision in entries]
-        result["comparison"] = difference(entries, accounts)
+            new_accounts = [{"access_token": token} for email, token in pending.items() if email not in accounts]
+            result["unchanged"] += len(pending) - len(new_accounts)
+            self.push_accounts(new_accounts, result)
+            if new_accounts:
+                try:
+                    accounts = self.client.accounts(self.key)
+                except SyncError as exc:
+                    errors.append(str(exc))
+                    result["comparison"] = difference(observed, accounts)
+                    return result
+        cutoff = time.time() - 30 * 86400
+        for key, entry in list(checkpoints.items()):
+            if entry.get("checked", 0) < cutoff:
+                del checkpoints[key]
+        result["comparison"] = difference(observed, accounts)
         return result
 
-    def sync_account(self, payload, hint, accounts, result):
+    @staticmethod
+    def read_account(payload, hint):
         token = payload.get("access_token") if isinstance(payload, dict) else None
         claims = token_claims(token)
         email = token_email(claims)
@@ -315,32 +334,28 @@ class Syncer:
             raise SyncError("文件中的 Access Token 缺少必要账号信息")
         if hint and hint != email:
             raise SyncError("列表邮箱与凭证邮箱不一致")
-        current = accounts.get(email)
-        if current:
-            old = current.get("access_token")
-            old_iat = token_claims(old).get("iat")
-            new_iat = claims.get("iat")
-            if old == token and (current.get("status") != "异常" and not current.get("last_error")):
-                result["unchanged"] += 1
-                return email
-            # 8001 stores a replacement before checking the credential. Preserve
-            # usable records and permit a newer credential to repair invalid ones.
-            if current.get("status") != "异常" or type(new_iat) not in (int, float) or (
-                type(old_iat) in (int, float) and old_iat >= new_iat
-            ):
-                result["protected"] += 1
-                return email
-        # Validate upstream through 8001. Carry only the access token used by its
-        # existing CPA import, without importing additional refresh credentials.
-        result["import_attempts"] = result.get("import_attempts", 0) + 1
-        data = self.client.call(TARGET, self.key, "/api/accounts", "8001 导入", [{"access_token": token}], timeout=45)
-        if not isinstance(data, dict) or data.get("refreshed") != 1 or data.get("errors"):
-            if not current:
-                # 8001 may have created a record before rejecting its validation.
-                # Never treat such a record as a successfully compared account.
-                result["validation_failed"] = result.get("validation_failed", 0) + 1
-            raise SyncError("8001 未确认通过账号验证")
-        result["updated" if current else "added"] += 1
-        # Reuse its read API to display confirmed statuses once after the batch.
-        accounts[email] = {"access_token": token, "status": "正常"}
-        return email
+        return email, token
+
+    def push_accounts(self, accounts, result):
+        for start in range(0, len(accounts), IMPORT_BATCH_SIZE):
+            batch = accounts[start:start + IMPORT_BATCH_SIZE]
+            try:
+                data = self.client.call(TARGET, self.key, "/api/accounts", "8001 导入", batch, timeout=45)
+                if not isinstance(data, dict):
+                    raise SyncError("8001 返回了无效导入结果")
+                added, skipped, refreshed = (data.get(key) for key in ("added", "skipped", "refreshed"))
+                if (any(type(value) is not int or not 0 <= value <= len(batch)
+                        for value in (added, skipped, refreshed)) or added + skipped != len(batch)):
+                    raise SyncError("8001 返回了无效导入结果")
+            except SyncError as exc:
+                result["failed"] += len(batch)
+                result["errors"].append(str(exc))
+                continue
+
+            result["added"] += added
+            result["unchanged"] += skipped
+            result["verified"] += refreshed
+            unverified = len(batch) - refreshed
+            if unverified:
+                result["failed"] += unverified
+                result["errors"].append(f"8001 未确认 {unverified} 个提交账号通过验证")

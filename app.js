@@ -51,8 +51,8 @@ function render(data) {
   get("comparison-time").textContent = last?.at
     ? (last.mode === "compare" ? "最近对比 " : "最近同步 ") + timeFormat.format(new Date(last.at)) + "（北京时间）" : "";
   get("outcomes").textContent = last && last.mode !== "compare" && typeof last.added === "number"
-    ? "新增 " + last.added + " · 更新 " + last.updated + " · 跳过 " + last.unchanged
-      + (last.protected ? " · 保留已有账号 " + last.protected : "") + " · 失败 " + last.failed + (last.deferred ? " · 待下轮 " + last.deferred : "") : "";
+    ? "已入库 " + last.added + " · 验证通过 " + (last.verified ?? "—") + " · 跳过 " + last.unchanged
+      + " · 未确认通过 " + last.failed + (last.deferred ? " · 待下轮 " + last.deferred : "") : "";
   const errors = get("errors");
   errors.replaceChildren(...(last?.errors ?? []).map(message => {
     const item = document.createElement("li");
