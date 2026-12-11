@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.crt
+*.key
+*.pem
+*.p12
+*.pfx
+/login.json
+/credentials.json
+/state.json
+/data/
+/logs/
+*.log

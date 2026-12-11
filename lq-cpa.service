@@ -1,0 +1,25 @@
+[Unit]
+Description=Standalone CPA account synchronization
+After=network-online.target chatgpt2api-st.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/www/st/lq-cpa
+ExecStart=/usr/bin/python3 -B /www/st/lq-cpa/app.py
+StateDirectory=lq-cpa
+StateDirectoryMode=0700
+LoadCredential=login.json:/etc/lq-cpa/login.json
+LoadCredential=server.key:/etc/lq-cpa/server.key
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+UMask=0077
+TasksMax=96
+
+[Install]
+WantedBy=multi-user.target

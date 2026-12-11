@@ -1,0 +1,11 @@
+{
+  "admin_key": "replace-with-8001-admin-key",
+  "sources": [
+    {
+      "id": "cpa",
+      "label": "CPA",
+      "url": "https://cpa.example.com",
+      "key": "replace-with-cpa-management-key"
+    }
+  ]
+}

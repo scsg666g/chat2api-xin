@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CPA 账号同步</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><h1>CPA 账号同步</h1><button id="logout" class="quiet" hidden>退出</button></header>
+    <p id="notice" role="status" hidden></p>
+    <form id="login" class="panel" hidden>
+      <h2>管理员登录</h2>
+      <label for="password">ChatGPT2API 管理员密钥</label>
+      <div class="controls"><input id="password" type="password" required autocomplete="current-password"><button>登录</button></div>
+    </form>
+    <div id="dashboard" hidden>
+      <form id="settings" class="panel">
+        <h2>定时同步</h2>
+        <label for="interval">同步间隔（秒）</label>
+        <div class="controls"><input id="interval" type="number" min="0" max="31536000" step="1" required><button id="save">保存</button></div>
+        <p class="muted">0 为关闭，保存后立即生效。</p>
+        <p id="schedule" class="muted"></p>
+      </form>
+      <section class="panel">
+        <div class="section-head"><h2>账号对比</h2><div class="controls"><button id="compare" class="quiet">重新对比</button><button id="sync">立即同步</button></div></div>
+        <div id="metrics" class="metrics"></div>
+        <p id="comparison-time" class="muted"></p>
+        <p id="outcomes"></p>
+        <ul id="errors" hidden></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
