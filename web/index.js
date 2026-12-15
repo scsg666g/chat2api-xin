@@ -418,6 +418,18 @@ Alpine.data("login", () => ({
   },
 }));
 
+// 更新已有图表的文字和网格，不重新请求数据或重置图例选择。
+function refreshChartTheme(chart) {
+  if (!chart) return;
+  const style = getComputedStyle(document.documentElement);
+  const text = style.getPropertyValue("--color-text-muted").trim();
+  chart.options.plugins.legend.labels.color = text;
+  chart.options.scales.x.ticks.color = text;
+  chart.options.scales.y.ticks.color = text;
+  chart.options.scales.y.grid.color = style.getPropertyValue("--chart-grid").trim();
+  chart.update("none");
+}
+
 /* ---------- 页面：overview ---------- */
 Alpine.data("overview", () => {
   let chart, disposed;
@@ -439,6 +451,7 @@ Alpine.data("overview", () => {
     modelSize: 8,
 
     init() {
+      this.$watch("$store.app.appearance", () => refreshChartTheme(chart));
       this.poll("calls", 30000);
       this.poll("system", 5000);
       this.$watch("period", () => {
@@ -542,7 +555,6 @@ Alpine.data("overview", () => {
       }
       Chart.defaults.font.family = token("--font-sans");
       Chart.defaults.font.size = 12;
-      Chart.defaults.color = token("--color-text-muted");
       chart = new Chart(this.$refs.trend, {
         type: "bar",
         data: { labels, datasets },
@@ -557,6 +569,7 @@ Alpine.data("overview", () => {
           },
         },
       });
+      refreshChartTheme(chart);
     },
   };
 });
@@ -1764,6 +1777,7 @@ Alpine.data("monitor", () => {
       this.schedule();
       this.$watch("auto", (on) => { this.schedule(); this.$store.app.monitorAuto = on; if (on) this.refresh(); });
       this.$watch("interval", () => this.schedule());
+      this.$watch("$store.app.appearance", () => refreshChartTheme(chart));
       this.$watch("period", () => this.trend());
       this.$watch("tab", () => { if (this.tab === "records") this.history(); });
       this.$watch("filter", () => this.history(1));
@@ -1929,6 +1943,7 @@ Alpine.data("monitor", () => {
             },
           },
         });
+        refreshChartTheme(chart);
       });
     },
   };
@@ -2354,6 +2369,14 @@ Alpine.store("app", {
   path: "",
   bare: true,
   navOpen: false,
+  appearance: document.documentElement.dataset.appearance || "ivory",
+  saveAppearance() {
+    try {
+      localStorage.setItem("chatgpt2api_appearance", this.appearance);
+    } catch (error) {
+      toast(`外观已切换，但无法保存：${error.message}`);
+    }
+  },
   queueCount: 0,
   queueFull: false,
   monitorAuto: true,
@@ -2394,6 +2417,18 @@ Alpine.store("app", {
     this.session = null;
     navigate("/login");
   },
+});
+
+Alpine.effect(() => {
+  const root = document.documentElement;
+  root.dataset.appearance = Alpine.store("app").appearance;
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--color-surface").trim();
+});
+
+addEventListener("storage", (event) => {
+  if (event.key === "chatgpt2api_appearance" || event.key === null) {
+    Alpine.store("app").appearance = event.newValue === "white" ? "white" : "ivory";
+  }
 });
 
 Alpine.store("toast", { items: [] });
