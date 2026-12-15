@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -21,16 +22,9 @@ type Log struct {
 func (Log) TableName() string { return "logs" }
 
 func (r *Repository) Logs(ctx context.Context, startDate string, endDate string, page int, pageSize int) ([]Log, int64, error) {
-	db := r.db.WithContext(ctx).Model(&Log{})
-	if startDate != "" {
-		db = db.Where("time >= ?", startDate)
-	}
-	if endDate != "" {
-		end, err := time.Parse("2006-01-02", endDate)
-		if err != nil {
-			return nil, 0, err
-		}
-		db = db.Where("time < ?", end.AddDate(0, 0, 1).Format("2006-01-02"))
+	db, err := filterLogDates(r.db.WithContext(ctx).Model(&Log{}), startDate, endDate)
+	if err != nil {
+		return nil, 0, err
 	}
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
@@ -41,6 +35,20 @@ func (r *Repository) Logs(ctx context.Context, startDate string, endDate string,
 		return nil, 0, err
 	}
 	return items, total, nil
+}
+
+func filterLogDates(db *gorm.DB, startDate string, endDate string) (*gorm.DB, error) {
+	if startDate != "" {
+		db = db.Where("time >= ?", startDate)
+	}
+	if endDate != "" {
+		end, err := time.Parse("2006-01-02", endDate)
+		if err != nil {
+			return nil, err
+		}
+		db = db.Where("time < ?", end.AddDate(0, 0, 1).Format("2006-01-02"))
+	}
+	return db, nil
 }
 
 func (r *Repository) SaveLog(ctx context.Context, item Log) error {
@@ -111,5 +119,17 @@ func (r *Repository) DeleteLogsBefore(ctx context.Context, cutoff time.Time) err
 
 func (r *Repository) DeleteLogs(ctx context.Context, ids []string) (int64, error) {
 	result := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&Log{})
+	return result.RowsAffected, result.Error
+}
+
+func (r *Repository) DeleteLogsInRange(ctx context.Context, startDate string, endDate string) (int64, error) {
+	if startDate == "" || endDate == "" {
+		return 0, errors.New("log deletion requires both dates")
+	}
+	db, err := filterLogDates(r.db.WithContext(ctx).Model(&Log{}), startDate, endDate)
+	if err != nil {
+		return 0, err
+	}
+	result := db.Delete(&Log{})
 	return result.RowsAffected, result.Error
 }

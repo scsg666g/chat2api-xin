@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"errors"
+	"net/http"
 	"time"
+
 	"github.com/basketikun/chatgpt2api/internal/repository"
 	"github.com/basketikun/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
 
 type LogHandler struct{ service *service.LogService }
@@ -14,6 +16,7 @@ func NewLogHandler(service *service.LogService) *LogHandler { return &LogHandler
 func (h *LogHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/logs", h.list)
 	router.POST("/logs/delete", h.deleteMany)
+	router.POST("/logs/delete-range", h.deleteRange)
 }
 func (h *LogHandler) list(c *gin.Context) {
 	page, size := intQuery(c.Query("page"), 1), intQuery(c.Query("page_size"), 20)
@@ -34,6 +37,27 @@ func (h *LogHandler) deleteMany(c *gin.Context) {
 	removed, err := h.service.Delete(c.Request.Context(), body.IDs)
 	writeResult(c, gin.H{"removed": removed}, err)
 }
+
+func (h *LogHandler) deleteRange(c *gin.Context) {
+	var body struct {
+		StartDate string `json:"start_date"`
+		EndDate   string `json:"end_date"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeError(c, http.StatusBadRequest, errors.New("请选择有效的日期范围"))
+		return
+	}
+	const dateFormat = "2006-01-02"
+	start, startErr := time.Parse(dateFormat, body.StartDate)
+	end, endErr := time.Parse(dateFormat, body.EndDate)
+	if startErr != nil || endErr != nil || end.Before(start) {
+		writeError(c, http.StatusBadRequest, errors.New("请选择有效的日期范围"))
+		return
+	}
+	removed, err := h.service.DeleteRange(c.Request.Context(), start.Format(dateFormat), end.Format(dateFormat))
+	writeResult(c, gin.H{"removed": removed}, err)
+}
+
 func toLogResponse(item repository.Log) LogResponse {
 	return LogResponse{ID: item.ID, Time: item.Time, Summary: item.Summary, Detail: item.Detail}
 }

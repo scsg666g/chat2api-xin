@@ -1714,6 +1714,7 @@ const LOG_FIELDS = {
 
 Alpine.data("logs", () => {
   let timer;
+  let loadVersion = 0;
 
   return {
     items: [],
@@ -1729,6 +1730,8 @@ Alpine.data("logs", () => {
     detail: null,
     detailTab: "overview",
     refreshedAt: "",
+    loadedRange: "",
+    deletingRange: false,
     label: (key) => LOG_FIELDS[key] ?? key,
     status: (log) => LOG_STATUS[log.detail.status],
     cooldownLabel(log) {
@@ -1755,26 +1758,30 @@ Alpine.data("logs", () => {
 
     destroy() {
       clearInterval(timer);
+      loadVersion++;
     },
 
     schedule() {
       clearInterval(timer);
-      if (this.auto) timer = setInterval(() => document.hidden || this.load(), this.interval * 1000);
+      if (this.auto) timer = setInterval(() => document.hidden || this.deletingRange || this.load(), this.interval * 1000);
     },
 
     async load() {
+      const version = ++loadVersion;
       const [start_date, end_date] = this.range;
       try {
         const data = await api(`/api/logs?${new URLSearchParams(Object.entries({ start_date, end_date, page: this.page, page_size: this.size }).filter(([, value]) => value))}`);
+        if (version !== loadVersion) return;
         this.items = data.items;
         this.total = data.total;
+        this.loadedRange = [start_date, end_date].join(" 至 ");
         if (this.detail) this.detail = data.items.find((log) => log.id === this.detail.id) ?? this.detail;
         this.error = "";
         this.refreshedAt = dayjs().format("HH:mm:ss");
       } catch (error) {
-        this.error = error.message;
+        if (version === loadVersion) this.error = error.message;
       } finally {
-        this.loading = false;
+        if (version === loadVersion) this.loading = false;
       }
     },
 
@@ -1785,6 +1792,35 @@ Alpine.data("logs", () => {
 
     get pageSelected() {
       return this.items.length > 0 && this.items.every((log) => this.selected.includes(log.id));
+    },
+
+    get canDeleteRange() {
+      return this.range.length === 2 && this.range.every(Boolean) &&
+        this.range.join(" 至 ") === this.loadedRange && this.total > 0 &&
+        !this.loading && !this.error && !this.deletingRange;
+    },
+
+    async removeRange() {
+      if (!this.canDeleteRange) return;
+      const [start_date, end_date] = this.range;
+      const rangeLabel = this.loadedRange;
+      const count = fmtNumber(this.total);
+      this.deletingRange = true;
+      try {
+        if (!await confirmDialog({
+          title: "删除筛选结果",
+          text: `将删除 ${rangeLabel} 的全部日志（当前共 ${count} 条，含所有分页）。此操作无法恢复。`,
+          ok: "全部删除",
+        })) return;
+        const { removed } = await api("/api/logs/delete-range", { method: "POST", body: { start_date, end_date } });
+        Object.assign(this, { page: 1, selected: [], detail: null });
+        await this.load();
+        toast(`已删除 ${fmtNumber(removed)} 条日志`, "info");
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        this.deletingRange = false;
+      }
     },
 
     async remove(ids) {

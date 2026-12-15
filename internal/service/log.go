@@ -124,6 +124,10 @@ func (s *LogService) Delete(ctx context.Context, ids []string) (int64, error) {
 	return s.repo.DeleteLogs(ctx, ids)
 }
 
+func (s *LogService) DeleteRange(ctx context.Context, startDate string, endDate string) (int64, error) {
+	return s.repo.DeleteLogsInRange(ctx, startDate, endDate)
+}
+
 func (s *LogService) CleanupExpired(ctx context.Context, cutoff time.Time) error {
 	return s.repo.DeleteLogsBefore(ctx, cutoff)
 }
