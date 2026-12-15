@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,7 +24,7 @@ func TestRequestConcurrencyChangesWhileRequestsRun(t *testing.T) {
 	limiter := service.NewRequestLimiter(cfg)
 	router := gin.New()
 	admin := router.Group("/api")
-	NewSystemHandler(cfg, nil).RegisterRoutes(admin)
+	NewSystemHandler(cfg, nil, limiter).RegisterRoutes(admin)
 	tasks := service.NewTaskService(nil, nil, cfg, limiter)
 	api := router.Group("/api", func(c *gin.Context) {
 		c.Set("identity", service.Identity{})
@@ -97,7 +98,7 @@ func TestRequestConcurrencyChangesWhileRequestsRun(t *testing.T) {
 		{"/v1/check", ""}, {"/api/tasks/image-generation", `{"prompt":"draw"}`},
 	} {
 		res := request(http.MethodPost, probe.path, probe.body)
-		if res.Code != http.StatusTooManyRequests || !strings.Contains(res.Body.String(), "project_concurrency_limit") {
+		if res.Code != http.StatusTooManyRequests || !strings.Contains(res.Body.String(), "project_concurrency_limit") || !strings.Contains(res.Body.String(), "请求总并发已达上限，请稍后重试") {
 			t.Fatalf("project limit not enforced on %s: %d %s", probe.path, res.Code, res.Body.String())
 		}
 	}
@@ -127,4 +128,62 @@ func TestRequestConcurrencyChangesWhileRequestsRun(t *testing.T) {
 	set("0", http.StatusOK)
 	finish(1)
 	wait(done[1])
+}
+
+func TestQueueSettingsAndHTTPTimeout(t *testing.T) {
+	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := service.NewRequestLimiter(cfg)
+	router := gin.New()
+	NewSystemHandler(cfg, nil, l).RegisterRoutes(router.Group("/api"))
+	router.POST("/hold", LimitInferenceRequests(l), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	post := func(path, body string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		return res
+	}
+	if r := post("/api/settings", `{"request_concurrency":1,"request_queue_size":1,"request_queue_timeout_secs":1}`); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	for _, body := range []string{`{"request_queue_size":-1}`, `{"request_queue_size":1.1}`, `{"request_queue_size":null}`, `{"request_queue_timeout_secs":3601}`, `{"request_concurrency":5,"request_queue_timeout_secs":0}`} {
+		if r := post("/api/settings", body); r.Code != 400 {
+			t.Fatal(body, r.Code)
+		}
+	}
+	disk, err := config.Load(path)
+	if err != nil || disk.Limits() != cfg.Limits() || cfg.Limits().RequestConcurrency != 1 {
+		t.Fatal("invalid settings persisted", err)
+	}
+	if _, err := l.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if r := post("/hold", ""); r.Code != 429 || !strings.Contains(r.Body.String(), "project_queue_timeout") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	result := make(chan int, 1)
+	reader, writer := io.Pipe()
+	go func() {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest("POST", "/hold", reader))
+		result <- res.Code
+	}()
+	// A pipe write completes only after the handler reserves its queue position.
+	if _, err := writer.Write([]byte("body")); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	if r := post("/hold", ""); r.Code != 429 || !strings.Contains(r.Body.String(), "project_queue_full") || !strings.Contains(r.Body.String(), "请求总并发已达上限，请稍后重试") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r := post("/api/settings", `{"request_concurrency":2}`); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	if code := <-result; code != 204 {
+		t.Fatal("hot reload did not wake queued request", code)
+	}
 }

@@ -1858,7 +1858,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -1915,6 +1915,7 @@ Alpine.data("settings", () => ({
   },
 
   isDirty(tab) {
+    if (!this.config || !this.saved) return false;
     return SETTING_TABS.find((item) => item.key === tab).fields.some((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
   },
 
@@ -1930,6 +1931,13 @@ Alpine.data("settings", () => ({
   async save() {
     const fields = SETTING_TABS.flatMap((item) => item.fields).filter((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
     if (!fields.length) return;
+    for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
+      if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
+    }
+    const timeout = this.config.request_queue_timeout_secs;
+    if (fields.includes("request_queue_timeout_secs") && (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600)) {
+      throw new Error("排队超时时间必须是 1 至 3600 之间的整数秒");
+    }
     const { config } = await api("/api/settings", { method: "POST", body: Object.fromEntries(fields.map((key) => [key, this.config[key]])) });
     fields.forEach((key) => {
       this.config[key] = config[key];

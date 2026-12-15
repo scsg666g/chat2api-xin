@@ -1,7 +1,12 @@
 package handler
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"net/http"
+	"os"
+	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/service"
@@ -42,8 +47,37 @@ func LimitBody(cfg *config.Config) gin.HandlerFunc {
 
 func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !limiter.TryAcquire() {
-			writeRequestConcurrencyError(c)
+		slot, err := limiter.Reserve()
+		if err != nil {
+			writeRequestConcurrencyError(c, err)
+			c.Abort()
+			return
+		}
+		req := c.Request
+		if req.ProtoMajor == 1 && req.Body != nil && req.Body != http.NoBody && !slot.Deadline().IsZero() {
+			controller := http.NewResponseController(c.Writer)
+			controller.SetReadDeadline(slot.Deadline())
+			body, err := bufferQueuedBody(req.Body)
+			controller.SetReadDeadline(time.Time{})
+			if err != nil {
+				slot.Cancel()
+				c.Abort()
+				var tooLarge *http.MaxBytesError
+				switch {
+				case errors.Is(err, os.ErrDeadlineExceeded):
+					writeRequestConcurrencyError(c, service.ErrQueueTimeout)
+				case errors.As(err, &tooLarge):
+					writeError(c, http.StatusRequestEntityTooLarge, err)
+				default:
+					writeError(c, http.StatusBadRequest, errors.New("无法读取排队请求内容"))
+				}
+				return
+			}
+			defer body.Close()
+			req.Body = body
+		}
+		if err := slot.Wait(req.Context()); err != nil {
+			writeRequestConcurrencyError(c, err)
 			c.Abort()
 			return
 		}
@@ -52,11 +86,58 @@ func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 	}
 }
 
-func writeRequestConcurrencyError(c *gin.Context) {
+// HTTP/1 detects a disconnected client once the POST body reaches EOF.
+// Keep small requests in memory and spill uploads to a private temporary file.
+func bufferQueuedBody(body io.Reader) (io.ReadCloser, error) {
+	const memoryLimit = 256 << 10
+	prefix, err := io.ReadAll(io.LimitReader(body, memoryLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(prefix) <= memoryLimit {
+		return io.NopCloser(bytes.NewReader(prefix)), nil
+	}
+	file, err := os.CreateTemp("", "chatgpt2api-queue-*")
+	if err != nil {
+		return nil, err
+	}
+	temp := &queuedUpload{file}
+	// Unlink immediately where supported. Close also cleans up on Windows.
+	os.Remove(file.Name())
+	if _, err = io.Copy(file, io.MultiReader(bytes.NewReader(prefix), body)); err == nil {
+		_, err = file.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		temp.Close()
+		return nil, err
+	}
+	return temp, nil
+}
+
+type queuedUpload struct{ *os.File }
+
+func (f *queuedUpload) Close() error {
+	err := f.File.Close()
+	os.Remove(f.Name())
+	return err
+}
+
+func writeRequestConcurrencyError(c *gin.Context, err error) {
+	var code string
+	switch err {
+	case service.ErrRequestConcurrency:
+		code = "project_concurrency_limit"
+	case service.ErrQueueFull:
+		code = "project_queue_full"
+	case service.ErrQueueTimeout:
+		code = "project_queue_timeout"
+	default:
+		return // The client disconnected while waiting.
+	}
 	c.JSON(http.StatusTooManyRequests, gin.H{"error": gin.H{
-		"message": service.ErrRequestConcurrency.Error(),
+		"message": err.Error(),
 		"type":    "rate_limit_error",
-		"code":    "project_concurrency_limit",
+		"code":    code,
 	}})
 }
 

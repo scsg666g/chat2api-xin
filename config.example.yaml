@@ -71,6 +71,10 @@ proxy_runtime:
 # 图片配置
 # 全项目推理请求并发上限，0 表示不限；可在设置页面在线调整
 request_concurrency: 0
+# 最大排队数量，0 关闭排队。按进入顺序分配空闲名额。
+request_queue_size: 0
+# 新请求最多排队的秒数（1 到 3600），保存后生效。
+request_queue_timeout_secs: 30
 
 image:
   # 图片文件本地保留天数

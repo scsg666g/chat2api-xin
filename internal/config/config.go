@@ -35,10 +35,19 @@ type Config struct {
 	raw            map[string]any
 	mu             sync.RWMutex
 
-	RequestConcurrency int `yaml:"request_concurrency" json:"request_concurrency"`
+	RequestLimits `yaml:",inline"`
+}
+
+type RequestLimits struct {
+	RequestConcurrency  int `yaml:"request_concurrency" json:"request_concurrency"`
+	QueueSize           int `yaml:"request_queue_size" json:"request_queue_size"`
+	QueueTimeoutSeconds int `yaml:"request_queue_timeout_secs" json:"request_queue_timeout_secs"`
 }
 
 var ErrInvalidRequestConcurrency = errors.New("项目请求总并发必须是大于或等于 0 的整数")
+
+var ErrInvalidQueueSize = errors.New("最大排队数量必须是大于或等于 0 的整数")
+var ErrInvalidQueueTimeout = errors.New("排队超时时间必须是 1 至 3600 之间的整数秒")
 
 // 未配置对外生图模型名称时使用的名称
 const defaultImageModelName = "gpt-image-2.6"
@@ -128,6 +137,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg.QueueTimeoutSeconds = 30
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
@@ -136,12 +146,8 @@ func Load(path string) (*Config, error) {
 			return nil, err
 		}
 	}
-	if value, ok := cfg.raw["request_concurrency"]; ok {
-		limit, valid := requestConcurrencyValue(value)
-		if !valid {
-			return nil, ErrInvalidRequestConcurrency
-		}
-		cfg.RequestConcurrency = limit
+	if err := cfg.RequestLimits.apply(cfg.raw); err != nil {
+		return nil, err
 	}
 	if cfg.ImageModelName == "" {
 		cfg.ImageModelName = defaultImageModelName
@@ -195,9 +201,13 @@ func (c *Config) Public() map[string]any {
 }
 
 func (c *Config) RequestConcurrencyLimit() int {
+	return c.Limits().RequestConcurrency
+}
+
+func (c *Config) Limits() RequestLimits {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.RequestConcurrency
+	return c.RequestLimits
 }
 
 func (c *Config) ImageAccountRetries() int {
@@ -219,22 +229,22 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	raw := maps.Clone(c.raw)
-	limit := c.RequestConcurrency
-	if value, ok := values["request_concurrency"]; ok {
-		var valid bool
-		limit, valid = requestConcurrencyValue(value)
-		if !valid {
-			return nil, ErrInvalidRequestConcurrency
+	limits := c.RequestLimits
+	if err := limits.apply(values); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"request_concurrency", "request_queue_size", "request_queue_timeout_secs"} {
+		if value, ok := values[key]; ok {
+			raw[key] = value
+			delete(values, key)
 		}
-		raw["request_concurrency"] = limit
-		delete(values, "request_concurrency")
 	}
 	if len(values) == 0 {
-		// Saving the limit alone updates only admission settings at runtime.
+		// Queue-only saves must not rewrite unrelated live settings.
 		if err := writeSettings(c.path, raw); err != nil {
 			return nil, err
 		}
-		c.raw, c.RequestConcurrency = raw, limit
+		c.raw, c.RequestLimits = raw, limits
 		return c.publicLocked(), nil
 	}
 	image, _ := raw["image"].(map[string]any)
@@ -292,7 +302,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	if err := replaceSettings(c.path, data); err != nil {
 		return nil, err
 	}
-	c.raw, c.RequestConcurrency = raw, limit
+	c.raw, c.RequestLimits = raw, limits
 	c.Proxy, c.BaseURL, c.SystemPrompt, c.DefaultModel, c.ThinkingEffort, c.Account, c.Image, c.ProxyRuntime, c.Cache = current.Proxy, current.BaseURL, current.SystemPrompt, current.DefaultModel, current.ThinkingEffort, current.Account, current.Image, current.ProxyRuntime, current.Cache
 	c.ImageModelName = current.ImageModelName
 	c.ModelAliases = current.ModelAliases
@@ -305,7 +315,31 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	return c.publicLocked(), nil
 }
 
-func requestConcurrencyValue(value any) (int, bool) {
+func (l *RequestLimits) apply(values map[string]any) error {
+	for _, field := range []struct {
+		key     string
+		target  *int
+		invalid error
+	}{
+		{"request_concurrency", &l.RequestConcurrency, ErrInvalidRequestConcurrency},
+		{"request_queue_size", &l.QueueSize, ErrInvalidQueueSize},
+		{"request_queue_timeout_secs", &l.QueueTimeoutSeconds, ErrInvalidQueueTimeout},
+	} {
+		if value, ok := values[field.key]; ok {
+			number, valid := nonNegativeInteger(value)
+			if !valid {
+				return field.invalid
+			}
+			*field.target = number
+		}
+	}
+	if l.QueueTimeoutSeconds < 1 || l.QueueTimeoutSeconds > 3600 {
+		return ErrInvalidQueueTimeout
+	}
+	return nil
+}
+
+func nonNegativeInteger(value any) (int, bool) {
 	switch number := value.(type) {
 	case int:
 		return number, number >= 0
@@ -354,6 +388,8 @@ func (c *Config) publicLocked() map[string]any {
 	delete(result, "image")
 	delete(result, "account")
 	result["request_concurrency"] = c.RequestConcurrency
+	result["request_queue_size"] = c.QueueSize
+	result["request_queue_timeout_secs"] = c.QueueTimeoutSeconds
 	result["image_model_name"] = c.ImageModelName
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds

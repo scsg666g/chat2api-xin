@@ -41,7 +41,7 @@ func main() {
 	requestLimiter := service.NewRequestLimiter(cfg)
 	taskService := service.NewTaskService(repo, aiService, cfg, requestLimiter)
 	authHandler := handler.NewAuthHandler(authService, cfg.Version)
-	systemHandler := handler.NewSystemHandler(cfg, proxyService)
+	systemHandler := handler.NewSystemHandler(cfg, proxyService, requestLimiter)
 	engine := gin.New()
 	engine.Use(gin.Recovery(), handler.CORS, handler.LimitBody(cfg))
 	authHandler.RegisterLogin(engine)

@@ -70,8 +70,8 @@ func (h *TaskHandler) imageEdit(c *gin.Context) {
 	writeTask(c, item, err)
 }
 func writeTask(c *gin.Context, item repository.Task, err error) {
-	if errors.Is(err, service.ErrRequestConcurrency) {
-		writeRequestConcurrencyError(c)
+	if err == service.ErrRequestConcurrency || err == service.ErrQueueFull {
+		writeRequestConcurrencyError(c, err)
 		return
 	}
 	if errors.Is(err, service.ErrTooManyTasks) {

@@ -86,12 +86,29 @@ func (r *Repository) Task(ctx context.Context, ownerID string, id int64) (Task, 
 	return item, nil
 }
 
+// CreateTask commits the task and its self-referencing IDs together.
+func (r *Repository) CreateTask(ctx context.Context, item Task) (Task, error) {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Results").Create(&item).Error; err != nil {
+			return err
+		}
+		if item.HistoryID != nil && item.TurnID != nil {
+			return nil
+		}
+		if item.HistoryID == nil {
+			item.HistoryID = &item.ID
+		}
+		if item.TurnID == nil {
+			item.TurnID = &item.ID
+		}
+		return tx.Model(&item).Updates(map[string]any{"history_id": item.HistoryID, "turn_id": item.TurnID}).Error
+	})
+	return item, err
+}
+
 func (r *Repository) SaveTask(ctx context.Context, item Task) (Task, error) {
 	if item.ID == 0 {
-		if err := r.db.WithContext(ctx).Omit("Results").Create(&item).Error; err != nil {
-			return Task{}, err
-		}
-		return item, nil
+		return r.CreateTask(ctx, item)
 	}
 	values := map[string]any{"title": item.Title, "history_id": item.HistoryID, "turn_id": item.TurnID, "type": item.Type, "status": item.Status, "prompt": item.Prompt, "prompt_deleted": item.PromptDeleted, "results_deleted": item.ResultsDeleted, "model": item.Model, "size": item.Size, "quality": item.Quality, "output_count": item.OutputCount, "conversation_id": item.ConversationID, "base_url": item.BaseURL, "error": item.Error, "progress": item.Progress, "account_email": item.AccountEmail, "duration_ms": item.DurationMS, "input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "total_tokens": item.TotalTokens, "updated_at": item.UpdatedAt, "started_at": item.StartedAt, "ended_at": item.EndedAt}
 	if err := r.db.WithContext(ctx).Model(&Task{}).Where("id = ?", item.ID).Updates(values).Error; err != nil {

@@ -10,12 +10,13 @@ import (
 )
 
 type SystemHandler struct {
-	config *config.Config
-	proxy  *service.ProxyService
+	config  *config.Config
+	proxy   *service.ProxyService
+	limiter *service.RequestLimiter
 }
 
-func NewSystemHandler(config *config.Config, proxy *service.ProxyService) *SystemHandler {
-	return &SystemHandler{config: config, proxy: proxy}
+func NewSystemHandler(config *config.Config, proxy *service.ProxyService, limiter *service.RequestLimiter) *SystemHandler {
+	return &SystemHandler{config: config, proxy: proxy, limiter: limiter}
 }
 
 func (h *SystemHandler) RegisterVersion(router *gin.Engine) { router.GET("/version", h.version) }
@@ -64,7 +65,10 @@ func (h *SystemHandler) updateSettings(c *gin.Context) {
 		return
 	}
 	result, err := h.config.Update(body)
-	if errors.Is(err, config.ErrInvalidRequestConcurrency) {
+	if err == nil {
+		h.limiter.Reschedule()
+	}
+	if errors.Is(err, config.ErrInvalidRequestConcurrency) || errors.Is(err, config.ErrInvalidQueueSize) || errors.Is(err, config.ErrInvalidQueueTimeout) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}

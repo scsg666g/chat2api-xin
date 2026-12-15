@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -19,6 +20,7 @@ type TaskService struct {
 	ai       *AIService
 	config   *config.Config
 	requests *RequestLimiter
+	submitMu sync.Mutex
 }
 
 func NewTaskService(repo *repository.Repository, ai *AIService, config *config.Config, requests *RequestLimiter) *TaskService {
@@ -47,18 +49,22 @@ func (s *TaskService) List(ctx context.Context, ownerID string, ids []int64, typ
 }
 
 func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, request ImageRequest, historyID *int64, turnID *int64, kind string) (repository.Task, error) {
-	if !s.requests.TryAcquire() {
-		return repository.Task{}, ErrRequestConcurrency
+	slot, err := s.requests.Reserve()
+	if err != nil {
+		return repository.Task{}, err
 	}
 	started := false
 	defer func() {
 		if !started {
-			s.requests.Release()
+			slot.Cancel()
 		}
 	}()
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
+	// Serialize the per-owner count and insert, never the actual queue wait.
+	s.submitMu.Lock()
+	defer s.submitMu.Unlock()
 	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
 	if err != nil {
 		return repository.Task{}, err
@@ -77,27 +83,24 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	}
 	now := time.Now().UTC()
 	item := repository.Task{OwnerID: identity.ID, HistoryID: historyID, TurnID: turnID, Title: taskTitle, Type: kind, Status: "queued", Prompt: request.Prompt, Model: request.Model, Size: request.Size, Quality: request.Quality, OutputCount: request.Count, BaseURL: request.BaseURL, CreatedAt: now, UpdatedAt: now}
-	item, err = s.repo.SaveTask(ctx, item)
-	if err != nil {
-		return item, err
-	}
-	if item.HistoryID == nil {
-		item.HistoryID = &item.ID
-	}
-	if item.TurnID == nil {
-		item.TurnID = &item.ID
-	}
-	item, err = s.repo.SaveTask(ctx, item)
+	item, err = s.repo.CreateTask(ctx, item)
 	if err == nil {
 		started = true
-		go s.runImage(identity, item, request)
+		go s.runImage(identity, item, request, slot)
 	}
 	return item, err
 }
 
-func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest) {
-	defer s.requests.Release()
+func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest, slot *Reservation) {
 	ctx := context.Background()
+	if err := slot.Wait(ctx); err != nil {
+		ended := time.Now().UTC()
+		task.Status, task.Error = "error", err.Error()
+		task.EndedAt, task.UpdatedAt = &ended, ended
+		s.repo.SaveTask(ctx, task)
+		return
+	}
+	defer s.requests.Release()
 	now := time.Now().UTC()
 	task.Status, task.Progress, task.StartedAt, task.UpdatedAt = "running", "", &now, now
 	s.repo.SaveTask(ctx, task)
@@ -138,4 +141,3 @@ func title(value string) string {
 	}
 	return value
 }
-
