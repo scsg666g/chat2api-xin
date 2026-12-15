@@ -39,6 +39,11 @@ func main() {
 	audioService := service.NewAudioService(accountService, logService, proxyService, cfg)
 	authService := service.NewAuthService(repo, cfg.APIKey)
 	requestLimiter := service.NewRequestLimiter(cfg)
+	stopMonitor, err := requestLimiter.StartMonitor(repo)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stopMonitor()
 	taskService := service.NewTaskService(repo, aiService, cfg, requestLimiter)
 	authHandler := handler.NewAuthHandler(authService, cfg.Version)
 	systemHandler := handler.NewSystemHandler(cfg, proxyService, requestLimiter)
@@ -61,6 +66,7 @@ func main() {
 	handler.NewSourceHandler(service.NewSourceService(repo, accountService, proxyService)).RegisterRoutes(admin)
 	imageHandler.RegisterRoutes(admin)
 	handler.NewLogHandler(logService).RegisterRoutes(admin)
+	handler.RegisterMonitor(admin, requestLimiter, repo)
 	handler.NewOverviewHandler(service.NewOverviewService(repo, cfg)).RegisterRoutes(admin)
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)

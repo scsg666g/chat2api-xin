@@ -1712,6 +1712,228 @@ const LOG_FIELDS = {
   updated_at: "更新时间",
 };
 
+/* ---------- 页面：请求监控 ---------- */
+const monitorKinds = {
+  "/v1/images/generations": "图片生成", "/v1/images/edits": "图片编辑", image_generation: "图片生成", image_edit: "图片编辑",
+  "/v1/chat/completions": "聊天请求", "/v1/responses": "Responses", "/v1/messages": "Messages",
+  "/v1/audio/speech": "语音合成", "/v1/audio/transcriptions": "语音转写",
+};
+const queueResults = { granted: "已获得名额", timeout: "排队超时", full: "队列已满", limited: "并发受限", cancelled: "已取消" };
+const monitorTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const monitorSeconds = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1)} 秒`;
+
+// On the monitor page the live snapshot already includes the sidebar count.
+Alpine.data("queueBadge", () => {
+  let timer, request;
+  return {
+    init() {
+      this.$watch("$store.app.path", () => this.update());
+      this.update();
+      timer = setInterval(() => this.update(), 5000);
+    },
+    destroy() { clearInterval(timer); request?.abort(); },
+    async update() {
+      const app = this.$store.app;
+      if (!app.nav || (app.path === "/monitor" && app.monitorAuto)) {
+        request?.abort();
+        if (!app.nav) app.queueCount = 0;
+        return;
+      }
+      if (document.hidden || request) return;
+      request = new AbortController();
+      try {
+        const data = await api("/api/monitor/count", { signal: request.signal });
+        if (!request.signal.aborted) app.setQueueCount(data.waiting, data.capacity);
+      } catch (error) {
+        if (!request.signal.aborted) app.queueCount = 0;
+      } finally { request = null; }
+    },
+  };
+});
+
+Alpine.data("monitor", () => {
+  let poll, clock, trendTimer, chart, disposed, received;
+  const requests = {};
+  return {
+    live: null, now: 0, liveError: "", auto: true, interval: "3", loading: false,
+    tab: "waiting", period: "1h", trendError: "", trendReady: false,
+    range: [], result: "", results: queueResults, page: 1, size: 20,
+    records: null, recordError: "", deleting: false, recordsLoading: false,
+    init() {
+      this.refresh();
+      this.schedule();
+      this.$watch("auto", (on) => { this.schedule(); this.$store.app.monitorAuto = on; if (on) this.refresh(); });
+      this.$watch("interval", () => this.schedule());
+      this.$watch("period", () => this.trend());
+      this.$watch("tab", () => { if (this.tab === "records") this.history(); });
+      this.$watch("filter", () => this.history(1));
+      clock = setInterval(() => {
+        if (this.live && this.auto && !document.hidden && !this.liveError) this.now = this.live.now + performance.now() - received;
+      }, 1000);
+      trendTimer = setInterval(() => { if (this.auto && !document.hidden && !requests.trend) this.trend(); }, 60000);
+    },
+    destroy() {
+      disposed = true;
+      this.$store.app.monitorAuto = true;
+      [poll, clock, trendTimer].forEach(clearInterval);
+      Object.values(requests).forEach((request) => request.abort());
+      chart?.destroy();
+    },
+    schedule() {
+      clearInterval(poll);
+      if (!this.auto) return;
+      poll = setInterval(() => {
+        if (document.hidden) return;
+        if (!requests.live) this.snapshot();
+        if (this.tab === "records" && !requests.record && !this.deleting) this.history();
+      }, Number(this.interval) * 1000);
+    },
+    async refresh() {
+      this.loading = true;
+      await Promise.all([this.snapshot(), this.trend(), this.tab === "records" && this.history()]);
+      this.loading = false;
+    },
+    async load(key, url, apply) {
+      requests[key]?.abort();
+      const request = requests[key] = new AbortController();
+      try {
+        const data = await api(url, { signal: request.signal });
+        if (request.signal.aborted) return;
+        this[`${key}Error`] = "";
+        await apply(data, request.signal);
+      } catch (error) {
+        if (!request.signal.aborted) {
+          this[`${key}Error`] = error.message;
+          if (key === "live") this.$store.app.queueCount = 0;
+        }
+      } finally {
+        if (request === requests[key]) {
+          delete requests[key];
+          if (key === "record") this.recordsLoading = false;
+        }
+      }
+    },
+    snapshot() {
+      return this.load("live", "/api/monitor/live", (data) => {
+        received = performance.now();
+        this.now = data.now;
+        this.live = data;
+        this.$store.app.setQueueCount(data.waiting.length, data.request_queue_size);
+      });
+    },
+    get meters() {
+      if (!this.live) return [];
+      const { running, waiting, request_concurrency: limit, request_queue_size: capacity } = this.live;
+      return [["执行并发", running.length, limit, "不限"], ["排队数量", waiting.length, capacity, "已关闭"]].map(([label, value, max, off], i) => {
+        const percent = max ? Math.round(value * 1000 / max) / 10 : null;
+        const tone = !max ? "neutral" : value >= max ? "error" : percent >= 80 ? "warning" : i && value ? "info" : "success";
+        const note = !max ? (i ? (value ? "仅处理已有队列" : "不接受新排队") : "未限制总并发") : value > max ? `超出上限 ${value - max} 个` : `剩余 ${max - value} 个名额`;
+        return { label, value, max: max || off, percent, tone, note };
+      });
+    },
+    get status() {
+      if (this.liveError || !this.live) return ["数据未更新", "badge-warning"];
+      const [run, queue] = this.meters;
+      if (queue.tone === "error") return ["队列已满", "badge-error"];
+      if (this.live.waiting.some((r) => this.urgent(r))) return ["即将超时", "badge-error"];
+      if (queue.tone === "warning") return ["排队拥堵", "badge-warning"];
+      if (queue.value) return ["正在排队", "badge-info"];
+      if (run.tone === "error") return ["并发已满", "badge-warning"];
+      if (run.tone === "warning") return ["负载较高", "badge-warning"];
+      return ["运行正常", "badge-success"];
+    },
+    get metrics() {
+      if (!this.live) return [];
+      const { waiting, today } = this.live;
+      const avg = waiting.length ? waiting.reduce((sum, r) => sum + this.now - r.started, 0) / waiting.length : 0;
+      return [
+        ["最长等待", waiting.length ? monitorSeconds(this.now - waiting[0].started) : "—"], ["平均等待", waiting.length ? monitorSeconds(avg) : "—"],
+        ["今日最高并发", fmtNumber(today.active)], ["今日排队峰值", fmtNumber(today.waiting)],
+        ["累计排队", fmtNumber(today.queued)], ["获得执行名额", fmtNumber(today.granted)], ["排队超时", fmtNumber(today.timeout)], ["满队拒绝", fmtNumber(today.full)],
+      ];
+    },
+    get rows() {
+      if (this.tab === "records") return this.records?.items ?? [];
+      return this.live?.[this.tab] ?? [];
+    },
+    time: (value) => monitorTime.format(value),
+    kind: (item) => monitorKinds[item.kind] || item.kind || "—",
+    urgent(item) { return item.deadline - this.now <= (item.deadline - item.started) * 0.2; },
+    elapsed(item) {
+      if (item.result) return ["limited", "full"].includes(item.result) ? "—" : monitorSeconds(item.wait_ms);
+      return monitorSeconds(this.now - item.started);
+    },
+    remaining(item) { return monitorSeconds(item.deadline - this.now); },
+    state(item) {
+      if (item.result) return [queueResults[item.result], { granted: "badge-success", timeout: "badge-error", full: "badge-error", limited: "badge-warning" }[item.result] || ""];
+      if (!item.deadline) return this.now - item.started >= 180000 ? ["执行较久", "badge-warning"] : ["执行中", "badge-success"];
+      return this.urgent(item) ? ["即将超时", "badge-error"] : ["排队中", "badge-info"];
+    },
+    get filter() {
+      const params = new URLSearchParams();
+      if (this.result) params.set("result", this.result);
+      if (this.range.length === 2) { params.set("start", this.range[0]); params.set("end", this.range[1]); }
+      return params.toString();
+    },
+    history(page = this.page, size = this.size) {
+      if (this.deleting || this.tab !== "records" || disposed) return;
+      const filter = this.filter;
+      if (filter !== this.records?.filter || this.page !== page || this.size !== size) this.records = null;
+      Object.assign(this, { page, size, recordsLoading: true });
+      return this.load("record", `/api/monitor/records?page=${page}&size=${size}&${filter}`, (data) => {
+        if (page > 1 && !data.items.length) return this.history(1);
+        this.records = { ...data, filter };
+      });
+    },
+    get canClear() {
+      return this.records?.total > 0 && this.records.filter === this.filter && this.range.length !== 1 && !this.recordError && !this.recordsLoading && !this.deleting;
+    },
+    async clearHistory() {
+      if (!this.canClear) return;
+      const { filter, through, total } = this.records;
+      const scope = [this.range.join(" 至 "), queueResults[this.result]].filter(Boolean).join(" · ") || "全部";
+      this.deleting = true;
+      try {
+        const ok = await confirmDialog({ title: "清除排队记录", text: `清除「${scope}」的 ${fmtNumber(total)} 条排队记录（含所有分页）？仅删除已结束的明细，不影响正在处理的请求、统计、趋势和调用日志。此操作不可恢复。`, ok: "清除记录" });
+        if (!ok || disposed) return;
+        const { removed } = await api(`/api/monitor/records?scope=${filter ? "filtered" : "all"}&through=${through}&${filter}`, { method: "DELETE" });
+        toast(`已清除 ${fmtNumber(removed)} 条排队记录`, "success");
+        this.records = null;
+        this.page = 1;
+      } catch (error) { toast(error.message); }
+      finally { this.deleting = false; this.history(); }
+    },
+    trend() {
+      const period = this.period;
+      return this.load("trend", `/api/monitor/trend?period=${period}`, async (points, signal) => {
+        const { default: Chart } = await import("chart.js/auto");
+        if (disposed || signal.aborted) return;
+        const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        const labels = points.map((p) => this.time(p.minute * 1000).slice(period === "7d" ? 0 : 6, -3));
+        const datasets = [["active", "执行并发", "--color-info"], ["waiting", "排队数量", "--color-warning"]].map(([key, label, color]) => ({
+          label, data: points.map((p) => p.observed ? p[key] : null), borderColor: token(color), backgroundColor: token(color), pointRadius: points.filter((p) => p.observed).length < 3 ? 2 : 0, pointHoverRadius: 3, borderWidth: 2,
+        }));
+        this.trendReady = true;
+        if (chart) {
+          chart.data = { labels, datasets };
+          chart.update("none");
+          return;
+        }
+        chart = new Chart(this.$refs.trend, {
+          type: "line", data: { labels, datasets }, options: {
+            maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
+            plugins: { legend: { position: "bottom", labels: { usePointStyle: true } } },
+            scales: {
+              x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0 } },
+              y: { beginAtZero: true, suggestedMax: 1, grid: { color: token("--chart-grid") }, ticks: { precision: 0 } },
+            },
+          },
+        });
+      });
+    },
+  };
+});
+
 Alpine.data("logs", () => {
   let timer;
   let loadVersion = 0;
@@ -1889,6 +2111,10 @@ Alpine.data("settings", () => ({
   ],
 
   init() {
+    if (this.$store.app.openImageSettings) {
+      this.tab = "image";
+      this.$store.app.openImageSettings = false;
+    }
     this.load();
   },
 
@@ -2088,6 +2314,7 @@ const routes = {
   "/accounts": { page: "accounts", role: ADMIN },
   "/keys": { page: "keys", role: ADMIN },
   "/gallery": { page: "gallery", role: ADMIN },
+  "/monitor": { page: "monitor", role: ADMIN },
   "/logs": { page: "logs", role: ADMIN },
   "/settings": { page: "settings", role: ADMIN },
   "/docs": { page: "docs", role: ADMIN },
@@ -2101,6 +2328,7 @@ const adminNav = [
   { path: "/accounts", label: "号池", icon: "users-round" },
   { path: "/keys", label: "密钥", icon: "key-round" },
   { path: "/gallery", label: "图库", icon: "images" },
+  { path: "/monitor", label: "请求监控", icon: "activity" },
   { path: "/logs", label: "日志", icon: "scroll-text" },
   { path: "/settings", label: "设置", icon: "settings-2" },
   { group: "文档" },
@@ -2126,6 +2354,14 @@ Alpine.store("app", {
   path: "",
   bare: true,
   navOpen: false,
+  queueCount: 0,
+  queueFull: false,
+  monitorAuto: true,
+  openImageSettings: false,
+  setQueueCount(waiting, capacity) {
+    this.queueCount = waiting;
+    this.queueFull = capacity > 0 && waiting >= capacity;
+  },
   version: "",
   latest: "",
   releases: [],

@@ -78,6 +78,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 		includeUsage, _ = options["include_usage"].(bool)
 	}
 	requestData, _ := json.Marshal(messages)
+	setRequestModel(c, model)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "文本生成", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
@@ -245,6 +246,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 		return
 	}
 	requestData, _ := json.Marshal(messages)
+	setRequestModel(c, model)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Responses", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if imageGenerationRequested(body["tools"]) {
@@ -409,6 +411,7 @@ func (h *AIHandler) messages(c *gin.Context) {
 	stream, _ := body["stream"].(bool)
 	id := service.NewID("msg_")
 	requestData, _ := json.Marshal(messages)
+	setRequestModel(c, model)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Messages", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if stream {
@@ -484,6 +487,7 @@ func (h *AIHandler) images(c *gin.Context) {
 	if strings.HasSuffix(c.Request.URL.Path, "/edits") {
 		summary = "图生图"
 	}
+	setRequestModel(c, request.Model)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, time.Now())
 	defer callLog.FinishIfRunning()
 	results, err := h.service.Images(c.Request.Context(), request, callLog)

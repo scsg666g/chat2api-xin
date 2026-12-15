@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/basketikun/chatgpt2api/internal/repository"
 )
 
 var (
@@ -19,45 +20,67 @@ var (
 // RequestLimiter shares execution slots and one FIFO across HTTP and background tasks.
 type RequestLimiter struct {
 	mu      sync.Mutex
-	active  int
+	running map[*Reservation]struct{}
+	stats   queueStats
 	pending list.List
 	config  *config.Config
 }
 
 type Reservation struct {
-	limiter  *RequestLimiter
-	element  *list.Element
-	deadline time.Time
-	ready    chan struct{}
-	granted  bool
+	limiter          *RequestLimiter
+	element          *list.Element
+	deadline         time.Time
+	ready            chan struct{}
+	granted          bool
+	info             RequestInfo
+	started, entered time.Time
+	recorded         bool
 }
 
 func NewRequestLimiter(cfg *config.Config) *RequestLimiter {
-	return &RequestLimiter{config: cfg}
+	return &RequestLimiter{
+		config:  cfg,
+		running: make(map[*Reservation]struct{}),
+		stats:   queueStats{minutes: make(map[int64]*repository.QueueMinute), dirty: make(map[int64]bool)},
+	}
 }
 
 // Reserve takes a slot or a place in line before an asynchronous task is persisted.
-func (l *RequestLimiter) Reserve() (*Reservation, error) {
+func (l *RequestLimiter) Reserve() (*Reservation, error) { return l.ReserveRequest(RequestInfo{}) }
+
+func (l *RequestLimiter) ReserveRequest(info RequestInfo) (*Reservation, error) {
+	if len(info.Model) > 128 {
+		info.Model = ""
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	limits := l.config.Limits()
 	l.dispatchLocked(limits.RequestConcurrency)
-	if limits.RequestConcurrency == 0 || l.active < limits.RequestConcurrency {
-		l.active++
-		return &Reservation{limiter: l, granted: true}, nil
+	now := time.Now()
+	if limits.RequestConcurrency == 0 || len(l.running) < limits.RequestConcurrency {
+		r := &Reservation{limiter: l, granted: true, info: info, started: now}
+		l.running[r] = struct{}{}
+		l.peakLocked(now)
+		return r, nil
 	}
 	if limits.QueueSize == 0 {
+		l.recordLocked(info, now, 0, "limited")
 		return nil, ErrRequestConcurrency
 	}
 	if l.pending.Len() >= limits.QueueSize {
+		l.recordLocked(info, now, 0, "full")
 		return nil, ErrQueueFull
 	}
 	r := &Reservation{
 		limiter:  l,
-		deadline: time.Now().Add(time.Duration(limits.QueueTimeoutSeconds) * time.Second),
+		info:     info,
+		entered:  now,
+		deadline: now.Add(time.Duration(limits.QueueTimeoutSeconds) * time.Second),
 		ready:    make(chan struct{}),
 	}
 	r.element = l.pending.PushBack(r)
+	l.stats.bucket(now).Queued++
+	l.peakLocked(now)
 	return r, nil
 }
 
@@ -81,40 +104,55 @@ func (r *Reservation) Wait(ctx context.Context) error {
 	// A grant can race both cancellation and the timer. Only the lock holder
 	// decides whether this slot belongs to the caller or returns to the FIFO.
 	if err := ctx.Err(); err != nil {
+		r.finishLocked("cancelled", time.Now())
 		r.discardLocked()
 		return err
 	}
 	if !r.granted {
+		r.finishLocked("timeout", time.Now())
 		r.discardLocked()
 		return ErrQueueTimeout
 	}
+	r.finishLocked("granted", time.Now())
 	return nil
 }
 
 // Cancel releases a reservation if setup fails before Wait.
-func (r *Reservation) Cancel() {
+func (r *Reservation) Cancel() { r.cancel("cancelled") }
+func (r *Reservation) Expire() { r.cancel("timeout") }
+func (r *Reservation) cancel(result string) {
 	r.limiter.mu.Lock()
 	defer r.limiter.mu.Unlock()
+	r.finishLocked(result, time.Now())
 	r.discardLocked()
 }
 
 func (r *Reservation) discardLocked() {
 	l := r.limiter
+	l.peakLocked(time.Now())
 	if r.element != nil {
 		l.pending.Remove(r.element)
 		r.element = nil
 	} else if r.granted {
 		r.granted = false
-		l.active--
+		delete(l.running, r)
 		l.dispatchLocked(l.config.RequestConcurrencyLimit())
 	}
 }
 
-func (l *RequestLimiter) Release() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.active--
-	l.dispatchLocked(l.config.RequestConcurrencyLimit())
+func (r *Reservation) Release() {
+	r.limiter.mu.Lock()
+	defer r.limiter.mu.Unlock()
+	r.discardLocked()
+}
+
+func (r *Reservation) SetModel(model string) {
+	if len(model) > 128 {
+		return
+	}
+	r.limiter.mu.Lock()
+	defer r.limiter.mu.Unlock()
+	r.info.Model = model
 }
 
 // Reschedule immediately fills slots added by a settings change.
@@ -125,11 +163,15 @@ func (l *RequestLimiter) Reschedule() {
 }
 
 func (l *RequestLimiter) dispatchLocked(limit int) {
-	for l.pending.Len() > 0 && (limit == 0 || l.active < limit) {
+	for l.pending.Len() > 0 && (limit == 0 || len(l.running) < limit) {
+		l.peakLocked(time.Now())
 		r := l.pending.Remove(l.pending.Front()).(*Reservation)
 		r.element = nil
-		if time.Now().Before(r.deadline) {
-			l.active++
+		now := time.Now()
+		if now.Before(r.deadline) {
+			r.started = now
+			l.running[r] = struct{}{}
+			l.peakLocked(now)
 			r.granted = true
 		}
 		close(r.ready)

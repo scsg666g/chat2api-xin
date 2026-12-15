@@ -158,10 +158,11 @@ func TestQueueSettingsAndHTTPTimeout(t *testing.T) {
 	if err != nil || disk.Limits() != cfg.Limits() || cfg.Limits().RequestConcurrency != 1 {
 		t.Fatal("invalid settings persisted", err)
 	}
-	if _, err := l.Reserve(); err != nil {
+	initial, err := l.Reserve()
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Release()
+	defer initial.Release()
 	if r := post("/hold", ""); r.Code != 429 || !strings.Contains(r.Body.String(), "project_queue_timeout") {
 		t.Fatal(r.Code, r.Body.String())
 	}

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -45,9 +46,15 @@ func LimitBody(cfg *config.Config) gin.HandlerFunc {
 	}
 }
 
+func setRequestModel(c *gin.Context, model string) {
+	if value, ok := c.Get("monitorSlot"); ok {
+		value.(*service.Reservation).SetModel(model)
+	}
+}
+
 func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		slot, err := limiter.Reserve()
+		slot, err := limiter.ReserveRequest(service.RequestInfo{Kind: c.FullPath(), Source: "API"})
 		if err != nil {
 			writeRequestConcurrencyError(c, err)
 			c.Abort()
@@ -60,7 +67,11 @@ func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 			body, err := bufferQueuedBody(req.Body)
 			controller.SetReadDeadline(time.Time{})
 			if err != nil {
-				slot.Cancel()
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					slot.Expire()
+				} else {
+					slot.Cancel()
+				}
 				c.Abort()
 				var tooLarge *http.MaxBytesError
 				switch {
@@ -75,19 +86,33 @@ func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 			}
 			defer body.Close()
 			req.Body = body
+			// Only inspect buffered, small JSON bodies; never re-read uploads or store prompts.
+			if b, ok := body.(*queuedJSON); ok && c.ContentType() == "application/json" {
+				var data struct {
+					Model string `json:"model"`
+				}
+				if json.Unmarshal(b.Bytes(), &data) == nil {
+					slot.SetModel(data.Model)
+				}
+			}
 		}
 		if err := slot.Wait(req.Context()); err != nil {
 			writeRequestConcurrencyError(c, err)
 			c.Abort()
 			return
 		}
-		defer limiter.Release()
+		defer slot.Release()
+		c.Set("monitorSlot", slot)
 		c.Next()
 	}
 }
 
 // HTTP/1 detects a disconnected client once the POST body reaches EOF.
 // Keep small requests in memory and spill uploads to a private temporary file.
+type queuedJSON struct{ *bytes.Buffer }
+
+func (*queuedJSON) Close() error { return nil }
+
 func bufferQueuedBody(body io.Reader) (io.ReadCloser, error) {
 	const memoryLimit = 256 << 10
 	prefix, err := io.ReadAll(io.LimitReader(body, memoryLimit+1))
@@ -95,7 +120,7 @@ func bufferQueuedBody(body io.Reader) (io.ReadCloser, error) {
 		return nil, err
 	}
 	if len(prefix) <= memoryLimit {
-		return io.NopCloser(bytes.NewReader(prefix)), nil
+		return &queuedJSON{bytes.NewBuffer(prefix)}, nil
 	}
 	file, err := os.CreateTemp("", "chatgpt2api-queue-*")
 	if err != nil {

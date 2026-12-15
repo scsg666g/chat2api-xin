@@ -1995,6 +1995,17 @@ button.nav-item {
   width: 260px;
 }
 
+/* 请求监控 */
+.monitor-badge { margin-inline-start: auto; }
+.monitor-limit { color: var(--color-text-muted); font-size: var(--text-md); }
+.monitor-model { overflow-wrap: anywhere; white-space: normal; }
+.monitor-tip::before { max-width: min(50vw, calc(var(--space-12) * 5)); }
+.monitor-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 48rem) {
+  .monitor-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .monitor-metrics .metric-tile { padding: var(--space-3); }
+}
+
 /* 日志：进度列、缩略图与详情弹窗 */
 
 .logs-range {

@@ -49,7 +49,11 @@ func (s *TaskService) List(ctx context.Context, ownerID string, ids []int64, typ
 }
 
 func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, request ImageRequest, historyID *int64, turnID *int64, kind string) (repository.Task, error) {
-	slot, err := s.requests.Reserve()
+	model := request.Model
+	if model == "" || model == "auto" {
+		model = s.config.ImageModelName
+	}
+	slot, err := s.requests.ReserveRequest(RequestInfo{Kind: kind, Model: model, Source: "创作台"})
 	if err != nil {
 		return repository.Task{}, err
 	}
@@ -59,9 +63,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 			slot.Cancel()
 		}
 	}()
-	if request.Model == "" || request.Model == "auto" {
-		request.Model = s.config.ImageModelName
-	}
+	request.Model = model
 	// Serialize the per-owner count and insert, never the actual queue wait.
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
@@ -100,7 +102,7 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		s.repo.SaveTask(ctx, task)
 		return
 	}
-	defer s.requests.Release()
+	defer slot.Release()
 	now := time.Now().UTC()
 	task.Status, task.Progress, task.StartedAt, task.UpdatedAt = "running", "", &now, now
 	s.repo.SaveTask(ctx, task)

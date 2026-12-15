@@ -46,7 +46,7 @@
           <a class="btn btn-ghost btn-xs btn-square tooltip tooltip-bottom" data-tip="GitHub" href="https://github.com/basketikun/chatgpt2api" target="_blank" rel="noreferrer" aria-label="GitHub"><ui-icon name="github" class="icon-sm"></ui-icon></a>
         </div>
 
-        <nav class="nav">
+        <nav class="nav" x-data="queueBadge">
           <template x-for="item in $store.app.navItems" :key="item.path ?? item.group">
             <div>
               <template x-if="item.group"><div class="nav-group" x-text="item.group"></div></template>
@@ -54,6 +54,9 @@
                 <a class="nav-item" :href="item.path" :aria-current="$store.app.path === item.path ? 'page' : null" @click="$store.app.navOpen = false">
                   <ui-icon :name="item.icon"></ui-icon>
                   <span x-text="item.label"></span>
+                  <template x-if="item.path === '/monitor' && $store.app.queueCount > 0">
+                    <span class="badge badge-sm badge-soft monitor-badge" :class="$store.app.queueFull ? 'badge-error' : 'badge-info'" x-text="$num($store.app.queueCount)"></span>
+                  </template>
                 </a>
               </template>
             </div>
@@ -1248,6 +1251,125 @@
         </form>
         <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
       </dialog>
+    </div>
+  </template>
+
+  <template id="page-monitor">
+    <div class="page" x-data="monitor" @visibilitychange.document="!document.hidden && auto && refresh()">
+      <div class="page-head">
+        <div class="row">
+          <h1 class="title-page">请求监控</h1>
+          <span class="badge badge-sm badge-soft" x-show="live" :class="status[1]" x-text="status[0]"></span>
+        </div>
+        <div class="row row-wrap">
+          <span class="logs-refresh" x-text="live ? '更新于 ' + time(live.now).slice(-8) : ''"></span>
+          <label class="check-row"><input type="checkbox" class="toggle toggle-sm" x-model="auto">自动刷新</label>
+          <ui-select x-model="interval" :disabled="!auto">
+            <template x-for="value in ['3', '5', '10', '30', '60']" :key="value"><option :value="value" x-text="value + ' 秒'"></option></template>
+          </ui-select>
+          <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="刷新" aria-label="刷新" :disabled="loading" @click="refresh()"><ui-icon name="refresh-cw" class="icon-sm" :class="{spin: loading}"></ui-icon></button>
+        </div>
+      </div>
+      <div class="vstack vstack-lg">
+        <div role="alert" class="alert alert-soft alert-warning" x-show="liveError || live?.storage_error" x-cloak>
+          <ui-icon name="circle-x"></ui-icon><span x-text="liveError ? '实时数据未更新：' + liveError : live?.storage_error"></span>
+        </div>
+        <div class="grid grid-2" x-show="!live && !liveError"><div class="skeleton metric-skeleton"></div><div class="skeleton metric-skeleton"></div></div>
+        <template x-if="live">
+          <section class="vstack vstack-md">
+            <div class="row row-between row-wrap">
+              <h2 class="title-section">实时状态</h2>
+              <div class="row text-xs text-muted">
+                <span x-text="'排队超时 ' + live.request_queue_timeout_secs + ' 秒'"></span>
+                <button type="button" class="btn btn-ghost btn-sm" @click="$store.app.openImageSettings = true; $go('/settings')"><ui-icon name="settings-2" class="icon-sm"></ui-icon>并发设置</button>
+              </div>
+            </div>
+            <div class="grid grid-2">
+              <template x-for="meter in meters" :key="meter.label">
+                <div class="metric-tile">
+                  <div class="metric-label"><span x-text="meter.label"></span><span x-text="meter.note"></span></div>
+                  <div class="row row-between">
+                    <div class="metric-value"><span x-text="$num(meter.value)"></span><span class="monitor-limit" x-text="' / ' + meter.max"></span></div>
+                    <span class="num text-muted" x-text="meter.percent === null ? '' : meter.percent + '%'"></span>
+                  </div>
+                  <progress x-show="meter.percent !== null" class="progress" :aria-label="meter.label" :class="'progress-' + meter.tone" value="0" x-effect="$el.value = Math.min(100, meter.percent ?? 0)" max="100"></progress>
+                </div>
+              </template>
+            </div>
+            <div class="grid grid-4 monitor-metrics">
+              <template x-for="[label, value] in metrics.slice(0, 4)" :key="label">
+                <div class="metric-tile"><div class="metric-label" x-text="label"></div><div class="metric-value" x-text="value"></div></div>
+              </template>
+            </div>
+          </section>
+        </template>
+        <template x-if="live">
+          <section class="vstack vstack-md">
+            <div class="row row-wrap row-between">
+              <div class="row"><h2 class="title-section">今日统计</h2><span class="tooltip tooltip-right field-help monitor-tip" data-tip="按入队或拒绝时间统计（北京时间）。获得名额不代表执行成功。"><ui-icon name="info" class="icon-sm"></ui-icon></span></div>
+              <span class="text-muted text-xs" x-text="`取消 ${$num(live.today.cancelled)} · 并发受限 ${$num(live.today.limited)}`"></span>
+            </div>
+            <div class="grid grid-4 monitor-metrics">
+              <template x-for="[label, value] in metrics.slice(4)" :key="label">
+                <div class="metric-tile"><div class="metric-label" x-text="label"></div><div class="metric-value" x-text="value"></div></div>
+              </template>
+            </div>
+          </section>
+        </template>
+        <section class="panel panel-flush vstack vstack-md">
+          <div class="row row-between row-wrap">
+            <div class="tabs tabs-border" role="tablist" aria-label="请求详情">
+              <template x-for="[key, label] in [['waiting','正在排队'], ['running','正在执行'], ['records','排队记录']]" :key="key">
+                <button type="button" role="tab" class="tab" :aria-selected="tab === key" :class="{'tab-active': tab === key}" @click="tab = key" x-text="label + (key === 'records' || !live ? '' : ' ' + live[key].length)"></button>
+              </template>
+            </div>
+            <div class="row row-wrap" x-show="tab === 'records'" x-cloak>
+              <ui-date class="logs-range" mode="range" placeholder="记录日期" x-model="range"></ui-date>
+              <ui-select x-model="result"><option value="">全部结果</option><template x-for="(label, key) in results" :key="key"><option :value="key" x-text="label"></option></template></ui-select>
+              <button type="button" class="btn btn-sm btn-error btn-soft" :disabled="!canClear" @click="clearHistory()"><ui-icon name="trash-2" class="icon-sm"></ui-icon>清除记录</button>
+            </div>
+          </div>
+          <div class="row row-between text-muted text-xs" x-show="tab === 'records'"><span>最近 30 天 · 北京时间</span><span x-text="records ? '共 ' + $num(records.total) + ' 条' : ''"></span></div>
+          <div role="alert" class="alert alert-soft alert-warning" x-show="tab === 'records' && recordError" x-text="recordError"></div>
+          <div class="table-wrap" x-show="rows.length">
+            <table class="table table-sm">
+              <thead><tr>
+                <th x-show="tab === 'waiting'">顺序</th><th>请求类型</th><th>模型</th><th>来源</th>
+                <th x-text="tab === 'running' ? '开始时间' : '请求时间'"></th>
+                <th x-text="tab === 'running' ? '执行耗时' : '等待时间'"></th><th x-show="tab === 'waiting'">距超时</th><th>状态</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="(item, i) in rows" :key="tab + ':' + (item.id ?? i)">
+                  <tr>
+                    <td class="num" x-show="tab === 'waiting'" x-text="i + 1"></td><td x-text="kind(item)"></td>
+                    <td class="monitor-model" x-text="item.model || '—'"></td><td x-text="item.source"></td>
+                    <td class="num" x-text="time(item.entered ?? item.started)"></td><td class="num" x-text="elapsed(item)"></td>
+                    <td class="num" x-show="tab === 'waiting'" x-text="item.deadline ? remaining(item) : ''"></td>
+                    <td><span class="badge badge-sm badge-soft" :class="state(item)[1]" x-text="state(item)[0]"></span></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="empty" x-show="tab === 'records' && !records && recordsLoading"><span class="loading loading-spinner loading-xs"></span></div>
+          <div class="empty" x-show="!rows.length && (tab === 'records' ? records && !recordError : live && !liveError)">
+            <ui-icon name="activity"></ui-icon><span x-text="{waiting:'暂无排队请求', running:'暂无执行中的请求', records:'暂无排队记录'}[tab]"></span>
+          </div>
+          <ui-pager x-show="tab === 'records' && records?.total > 10" :page="page" :size="size" :total="records?.total || 0" @change="history($event.detail.page, $event.detail.size)"></ui-pager>
+        </section>
+        <section class="panel">
+          <div class="panel-head row-wrap">
+            <div class="row"><h2 class="title-section">并发与排队趋势</h2><span class="text-muted text-xs" x-text="({ '1h':'1 分钟', '24h':'5 分钟', '7d':'30 分钟' })[period] + '峰值'"></span></div>
+            <div class="tabs tabs-box tabs-sm" role="tablist" aria-label="趋势周期">
+              <template x-for="[key, label] in [['1h','近 1 小时'], ['24h','24 小时'], ['7d','7 天']]" :key="key">
+                <button type="button" role="tab" class="tab" :aria-selected="period === key" :class="{'tab-active': period === key}" @click="period = key" x-text="label"></button>
+              </template>
+            </div>
+          </div>
+          <div role="alert" class="alert alert-soft alert-warning" x-show="trendError" x-text="'趋势未更新：' + trendError"></div>
+          <div class="chart-box" :class="{ skeleton: !trendReady && !trendError }" x-show="!trendError"><canvas x-ref="trend" aria-label="各时段执行并发和排队数量峰值"></canvas></div>
+        </section>
+      </div>
     </div>
   </template>
 

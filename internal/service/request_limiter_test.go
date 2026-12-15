@@ -28,7 +28,8 @@ func queueFixture(t *testing.T, size, seconds int) (*config.Config, *RequestLimi
 
 func TestQueueResizeFIFO(t *testing.T) {
 	cfg, l := queueFixture(t, 3, 30)
-	if _, err := l.Reserve(); err != nil {
+	initial, err := l.Reserve()
+	if err != nil {
 		t.Fatal(err)
 	}
 	var waiting []*Reservation
@@ -55,11 +56,11 @@ func TestQueueResizeFIFO(t *testing.T) {
 	if _, err := cfg.Update(map[string]any{"request_concurrency": 1}); err != nil {
 		t.Fatal(err)
 	}
-	l.Release()
+	initial.Release()
 	if waiting[1].granted {
 		t.Fatal("reduced concurrency ignored")
 	}
-	l.Release()
+	waiting[0].Release()
 	if !waiting[1].granted || waiting[2].granted {
 		t.Fatal("FIFO order lost")
 	}
@@ -70,14 +71,15 @@ func TestQueueResizeFIFO(t *testing.T) {
 	if !waiting[2].granted || l.pending.Len() != 0 {
 		t.Fatal("unlimited setting did not drain queue")
 	}
-	l.Release()
-	l.Release()
+	waiting[1].Release()
+	waiting[2].Release()
 }
 
 func TestCancellationDuringHandoff(t *testing.T) {
 	_, l := queueFixture(t, 2, 30)
 	for range 200 {
-		if _, err := l.Reserve(); err != nil {
+		initial, err := l.Reserve()
+		if err != nil {
 			t.Fatal(err)
 		}
 		first, err := l.Reserve()
@@ -90,16 +92,16 @@ func TestCancellationDuringHandoff(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
-		wg.Go(l.Release)
+		wg.Go(initial.Release)
 		cancel()
 		if err := first.Wait(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
 		wg.Wait()
-		if !second.granted || l.active != 1 || l.pending.Len() != 0 {
+		if !second.granted || len(l.running) != 1 || l.pending.Len() != 0 {
 			t.Fatal("lost or duplicated slot")
 		}
-		l.Release()
+		second.Release()
 	}
 }
 
@@ -111,7 +113,8 @@ func TestQueuedTaskTimeout(t *testing.T) {
 	}
 	defer repo.Close()
 	ctx := context.Background()
-	if _, err := l.Reserve(); err != nil {
+	initial, err := l.Reserve()
+	if err != nil {
 		t.Fatal(err)
 	}
 	tasks := NewTaskService(repo, nil, cfg, l)
@@ -131,7 +134,7 @@ func TestQueuedTaskTimeout(t *testing.T) {
 			if item.Error != ErrQueueTimeout.Error() || item.StartedAt != nil || item.EndedAt == nil {
 				t.Fatal("incorrect task state")
 			}
-			l.Release()
+			initial.Release()
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
