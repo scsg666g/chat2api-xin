@@ -2265,3 +2265,5 @@ button.nav-item {
     flex: none;
   }
 }
+.monitor-budget { display: grid; gap: var(--space-1); min-inline-size: calc(var(--space-12) * 2); }
+.monitor-distribution { grid-template-columns: repeat(auto-fit, minmax(calc(var(--space-12) * 3), 1fr)); gap: var(--space-4); }

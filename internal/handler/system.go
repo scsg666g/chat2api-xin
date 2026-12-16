@@ -68,7 +68,7 @@ func (h *SystemHandler) updateSettings(c *gin.Context) {
 	if err == nil {
 		h.limiter.Reschedule()
 	}
-	if errors.Is(err, config.ErrInvalidRequestConcurrency) || errors.Is(err, config.ErrInvalidQueueSize) || errors.Is(err, config.ErrInvalidQueueTimeout) {
+	if errors.Is(err, config.ErrImageSchedule) || errors.Is(err, config.ErrInvalidRequestConcurrency) || errors.Is(err, config.ErrInvalidQueueSize) || errors.Is(err, config.ErrInvalidQueueTimeout) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}

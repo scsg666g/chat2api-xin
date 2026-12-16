@@ -53,7 +53,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if model == "" || model == "auto" {
 		model = s.config.ImageModelName
 	}
-	slot, err := s.requests.ReserveRequest(RequestInfo{Kind: kind, Model: model, Source: "创作台"})
+	slot, err := s.requests.ReserveContext(context.WithoutCancel(ctx), RequestInfo{Kind: kind, Model: model, Source: "创作台"})
 	if err != nil {
 		return repository.Task{}, err
 	}
@@ -95,7 +95,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 
 func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest, slot *Reservation) {
 	ctx := context.Background()
-	if err := slot.Wait(ctx); err != nil {
+	if err := slot.Wait(slot.Context()); err != nil {
 		ended := time.Now().UTC()
 		task.Status, task.Error = "error", err.Error()
 		task.EndedAt, task.UpdatedAt = &ended, ended
@@ -107,9 +107,9 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 	task.Status, task.Progress, task.StartedAt, task.UpdatedAt = "running", "", &now, now
 	s.repo.SaveTask(ctx, task)
 	started := time.Now()
-	callLog := s.ai.logs.NewCallLog(identity, map[string]string{"image_generation": "/api/tasks/image-generation", "image_edit": "/api/tasks/image-edit"}[task.Type], task.Model, task.Type+" ", task.Prompt, started)
+	callLog := s.ai.logs.NewCallLog(slot.Context(), identity, map[string]string{"image_generation": "/api/tasks/image-generation", "image_edit": "/api/tasks/image-edit"}[task.Type], task.Model, task.Type+" ", task.Prompt, started)
 	defer callLog.FinishIfRunning()
-	results, err := s.ai.Images(ctx, request, callLog)
+	results, err := s.ai.Images(slot.Context(), request, callLog)
 	ended := time.Now().UTC()
 	duration := int(time.Since(started).Milliseconds())
 	task.EndedAt, task.UpdatedAt, task.DurationMS = &ended, ended, &duration
@@ -124,12 +124,20 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		return
 	}
 	output := make([]repository.TaskResult, 0, len(results))
-	for index, result := range results {
+	for _, result := range results {
+		index := result.Position
 		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png"})
 	}
-	s.repo.ReplaceTaskResults(ctx, task.ID, output)
+	if err := s.repo.ReplaceTaskResults(ctx, task.ID, output); err != nil {
+		task.Status, task.Error = "error", "保存图片结果失败："+err.Error()
+		s.repo.SaveTask(ctx, task)
+		return
+	}
 	task.InputTokens, task.OutputTokens, task.TotalTokens = imageTaskUsage(request, results)
 	task.Status, task.Progress = "success", ""
+	if len(results) < request.Count {
+		task.Status = "partial"
+	}
 	s.repo.SaveTask(ctx, task)
 }
 

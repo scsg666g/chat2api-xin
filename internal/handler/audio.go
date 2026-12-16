@@ -48,7 +48,7 @@ func (h *AudioHandler) speech(c *gin.Context) {
 		body.Model = "gpt-tts"
 	}
 	setRequestModel(c, body.Model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, body.Model, "语音合成", body.Input, time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, body.Model, "语音合成", body.Input, time.Now())
 	defer callLog.FinishIfRunning()
 	data, contentType, err := h.service.Speech(c.Request.Context(), service.SpeechRequest{Input: body.Input, Voice: body.Voice, Model: body.Model, Format: body.ResponseFormat}, callLog)
 	if err != nil {
@@ -82,7 +82,7 @@ func (h *AudioHandler) transcriptions(c *gin.Context) {
 	}
 	model := c.DefaultPostForm("model", "gpt-transcribe")
 	setRequestModel(c, model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "语音转写", header.Filename, time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "语音转写", header.Filename, time.Now())
 	defer callLog.FinishIfRunning()
 	text, err := h.service.Transcribe(c.Request.Context(), data, header.Filename, contentType, callLog)
 	if err != nil {

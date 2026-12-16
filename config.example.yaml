@@ -80,15 +80,25 @@ image:
   # 图片文件本地保留天数
   retention_days: 30
   # 图片任务轮询超时（秒）
-  poll_timeout_secs: 300
+  poll_timeout_secs: 100
+  # 总预算包含排队；预留时间用于下载、保存和返回结果。
+  api_budget_secs: 240
+  task_budget_secs: 360
+  result_reserve_secs: 10
+  retry_min_secs: 60
+  poll_retries: 1
+  download_retries: 2
+  save_retries: 1
+  api_partial: false
+  task_partial: true
   # 图片任务初始轮询间隔（秒）
   poll_interval_secs: 5
   # 图片任务首轮等待时间（秒）
   poll_initial_wait_secs: 10
   # 单次图片生成并发账号数
   account_concurrency: 3
-  # 生图失败（非内容违规）时更换账号重试的次数
-  account_retries: 2
+  # 单图额外重试总上限，重新生成、下载和保存共用；0 表示不重试
+  account_retries: 3
   # 上游未给出可识别的额度恢复时间时，暂停该账号生图的秒数
   quota_cooldown_secs: 1800
   # Codex 线路生图使用的模型

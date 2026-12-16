@@ -11,15 +11,18 @@ import (
 
 type LogService struct{ repo *repository.Repository }
 type CallLog struct {
-	service  *LogService
-	identity Identity
-	id       string
-	summary  string
-	started  time.Time
-	detail   map[string]any
-	events   []map[string]any
-	finished bool
-	mu       sync.Mutex
+	slot         *Reservation
+	retries      int
+	pollTimeouts int
+	service      *LogService
+	identity     Identity
+	id           string
+	summary      string
+	started      time.Time
+	detail       map[string]any
+	events       []map[string]any
+	finished     bool
+	mu           sync.Mutex
 }
 
 func NewLogService(repo *repository.Repository) *LogService { return &LogService{repo: repo} }
@@ -32,7 +35,7 @@ func (s *LogService) Create(ctx context.Context, summary string, detail map[stri
 	return item, s.repo.SaveLog(ctx, item)
 }
 
-func (s *LogService) NewCallLog(identity Identity, endpoint string, model string, summary string, requestText string, started time.Time) *CallLog {
+func (s *LogService) NewCallLog(ctx context.Context, identity Identity, endpoint string, model string, summary string, requestText string, started time.Time) *CallLog {
 	if started.IsZero() {
 		started = time.Now()
 	}
@@ -47,9 +50,18 @@ func (s *LogService) NewCallLog(identity Identity, endpoint string, model string
 		detail["request_text"] = requestText
 	}
 	call := &CallLog{service: s, identity: identity, summary: summary, started: started, detail: detail, events: events}
-	item, err := s.Create(context.Background(), summary+"调用已接收", detail)
-	if err == nil {
-		call.id = item.ID
+	id := uuid.NewString()[:32]
+	if slot, ok := ctx.Value(slotKey{}).(*Reservation); ok {
+		id = slot.ID
+		detail["request_id"] = id
+		slot.limiter.mu.Lock()
+		slot.LogID = id
+		slot.Stage = "执行中"
+		slot.limiter.mu.Unlock()
+	}
+	item := repository.Log{ID: id, Time: started, Summary: summary + "调用已接收", Detail: detail}
+	if err := s.repo.SaveLog(context.Background(), item); err == nil {
+		call.id = id
 	}
 	return call
 }
@@ -68,9 +80,28 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 	if len(detail) > 0 {
 		event["detail"] = detail
 	}
+	stage := message
+	if l.slot != nil {
+		retry, saved := 0, 0
+		if _, ok := detail["attempt"]; ok {
+			retry = 1
+			l.retries++
+		}
+		if message == "图片轮询超时" {
+			l.pollTimeouts++
+		}
+		if message == "图片已保存" {
+			saved = 1
+		}
+		position, ok := detail["position"].(int)
+		if !ok {
+			position = -1
+		}
+		stage = l.slot.report(message, position, saved, retry)
+	}
 	l.events = append(l.events, event)
-	l.detail["updated_at"], l.detail["duration_ms"], l.detail["stage"], l.detail["events"] = event["time"], event["elapsed_ms"], message, l.events
-	l.persist(l.summary + message)
+	l.detail["updated_at"], l.detail["duration_ms"], l.detail["stage"], l.detail["events"] = event["time"], event["elapsed_ms"], stage, l.events
+	l.persist(l.summary + stage)
 }
 
 func (l *CallLog) Update(detail map[string]any) {
@@ -111,7 +142,14 @@ func (l *CallLog) Save(suffix string, status string, detail map[string]any) {
 	event := map[string]any{"time": now.Format("2006-01-02 15:04:05"), "elapsed_ms": time.Since(l.started).Milliseconds(), "message": suffix}
 	l.events = append(l.events, event)
 	l.detail["ended_at"], l.detail["updated_at"], l.detail["duration_ms"], l.detail["status"], l.detail["stage"], l.detail["events"] = event["time"], event["time"], event["elapsed_ms"], status, suffix, l.events
+	if l.slot != nil {
+		l.detail["retry_count"] = l.retries
+		l.detail["poll_timeouts"] = l.pollTimeouts
+	}
 	l.persist(l.summary + suffix)
+	if l.slot != nil && l.service != nil {
+		l.saveMetric(status)
+	}
 }
 
 func (l *CallLog) persist(summary string) {

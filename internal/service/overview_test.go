@@ -47,7 +47,7 @@ func TestOverviewMatchesLogsAcrossPeriods(t *testing.T) {
 		}
 	}
 	logs := NewLogService(repo)
-	call := logs.NewCallLog(Identity{}, "/v1/images/edits", "gpt-image-2.5", "图生图", "", now)
+	call := logs.NewCallLog(ctx, Identity{}, "/v1/images/edits", "gpt-image-2.5", "图生图", "", now)
 	stats := NewOverviewService(repo, &config.Config{
 		ImageModelName: "gpt-image-2",
 		ModelAliases:   map[string]string{"gpt-image-2.5": "gpt-image-2"},

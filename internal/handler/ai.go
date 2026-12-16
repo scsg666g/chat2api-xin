@@ -59,6 +59,11 @@ func (h *AIHandler) chat(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("messages or prompt is required"))
 		return
 	}
+	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
+		if v, ok := c.Get("monitorSlot"); ok {
+			c.Request = c.Request.WithContext(v.(*service.Reservation).EnableImageBudget())
+		}
+	}
 	if err := decodeMessageImages(c.Request.Context(), messages); err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
@@ -79,7 +84,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 	}
 	requestData, _ := json.Marshal(messages)
 	setRequestModel(c, model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "文本生成", string(requestData), time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "文本生成", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
@@ -229,6 +234,11 @@ func (h *AIHandler) responses(c *gin.Context) {
 		body["model"] = model
 	}
 	messages := protocol.MessagesFromInput(body["input"], body["instructions"])
+	if imageGenerationRequested(body["tools"]) {
+		if v, ok := c.Get("monitorSlot"); ok {
+			c.Request = c.Request.WithContext(v.(*service.Reservation).EnableImageBudget())
+		}
+	}
 	if err := decodeMessageImages(c.Request.Context(), messages); err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
@@ -247,7 +257,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 	}
 	requestData, _ := json.Marshal(messages)
 	setRequestModel(c, model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Responses", string(requestData), time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "Responses", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if imageGenerationRequested(body["tools"]) {
 		id, created := service.NewID("resp_"), time.Now().Unix()
@@ -412,7 +422,7 @@ func (h *AIHandler) messages(c *gin.Context) {
 	id := service.NewID("msg_")
 	requestData, _ := json.Marshal(messages)
 	setRequestModel(c, model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Messages", string(requestData), time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "Messages", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if stream {
 		startSSE(c)
@@ -479,6 +489,10 @@ func (h *AIHandler) messages(c *gin.Context) {
 
 func (h *AIHandler) images(c *gin.Context) {
 	request, err := parseImageRequest(c)
+	if cause := context.Cause(c.Request.Context()); cause != nil {
+		writeImageError(c, service.ImageContextError(cause))
+		return
+	}
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
@@ -488,7 +502,7 @@ func (h *AIHandler) images(c *gin.Context) {
 		summary = "图生图"
 	}
 	setRequestModel(c, request.Model)
-	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, time.Now())
+	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, time.Now())
 	defer callLog.FinishIfRunning()
 	results, err := h.service.Images(c.Request.Context(), request, callLog)
 	if err != nil {
@@ -506,6 +520,11 @@ func (h *AIHandler) images(c *gin.Context) {
 		data = append(data, item)
 	}
 	response := gin.H{"created": time.Now().Unix(), "data": data, "usage": service.ImageUsage(request, results)}
+	if len(results) < request.Count {
+		response["partial"] = true
+		response["requested_count"] = request.Count
+		response["completed_count"] = len(results)
+	}
 	if request.Stream {
 		startSSE(c)
 		response["object"] = "image.generation.result"

@@ -367,10 +367,10 @@
                       <template x-for="part in parts(message, 'image_task')" :key="part.task_id">
                         <div class="chat-task">
                           <div class="chat-task-media" :class="{ 'chat-task-loading': part.status === 'running' || part.status === 'queued' }" :style="{ aspectRatio: part.ratio === 'auto' ? '1' : part.ratio.replace(':', ' / ') }">
-                            <template x-if="part.status === 'success'">
+                            <template x-if="['success', 'partial'].includes(part.status)">
                               <button type="button" class="chat-zoom chat-task-image" x-data="{ dim: '', bytes: 0 }" @click="openImage(message, part)"><img :src="part.url" :alt="'结果 ' + part.index" loading="lazy" @load="dim = $el.naturalWidth + '×' + $el.naturalHeight; fetch(part.url).then((response) => response.blob()).then((blob) => bytes = blob.size)"><span class="chat-task-badge num" x-show="dim" x-text="dim + (bytes ? ' · ' + $bytes(bytes) : '')"></span></button>
                             </template>
-                            <template x-if="part.status !== 'success'">
+                            <template x-if="!['success', 'partial'].includes(part.status)">
                               <div class="chat-task-state">
                                 <ui-icon name="triangle-alert" class="icon-lg text-danger" x-show="part.status === 'error'"></ui-icon>
                                 <span class="text-strong" x-text="'图片 ' + part.index + '/' + part.total"></span>
@@ -381,7 +381,7 @@
                           <div class="chat-task-foot row row-between">
                             <span class="text-xs text-muted num" x-text="taskMeta(part)"></span>
                             <div class="row row-xs">
-                              <template x-if="part.status === 'success'">
+                              <template x-if="['success', 'partial'].includes(part.status)">
                                 <div class="row row-xs">
                                   <button type="button" class="btn btn-ghost btn-xs btn-square btn-plain tooltip" data-tip="加入编辑" aria-label="加入编辑" @click="addToEdit(part.url, 'image-' + part.index + '.png', message.image_turn)"><ui-icon name="image-plus" class="icon-sm"></ui-icon></button>
                                   <a class="btn btn-ghost btn-xs btn-square btn-plain tooltip" data-tip="下载" aria-label="下载" :href="part.url" :download="'image-' + part.index + '.png'"><ui-icon name="download" class="icon-sm"></ui-icon></a>
@@ -1328,14 +1328,34 @@
         <template x-if="live">
           <section class="vstack vstack-md">
             <div class="row row-wrap row-between">
-              <div class="row"><h2 class="title-section">今日统计</h2><span class="tooltip tooltip-right field-help monitor-tip" data-tip="按入队或拒绝时间统计（北京时间）。获得名额不代表执行成功。"><ui-icon name="info" class="icon-sm"></ui-icon></span></div>
-              <span class="text-muted text-xs" x-text="`取消 ${$num(live.today.cancelled)} · 并发受限 ${$num(live.today.limited)}`"></span>
+              <div class="tabs tabs-box tabs-sm" role="tablist" aria-label="统计内容">
+                <template x-for="[key,label] in [['queue','今日排队'],['quality','图片质量'],['retry','重试分析']]" :key="key">
+                  <button type="button" class="tab" role="tab" :aria-selected="section === key" :class="{'tab-active': section === key}" @click="section = key" x-text="label"></button>
+                </template>
+              </div>
+              <span x-show="section === 'queue'" class="text-muted text-xs" x-text="`北京时间 · 取消 ${$num(live.today.cancelled)} · 并发受限 ${$num(live.today.limited)}`"></span>
+              <div class="row row-wrap" x-show="section !== 'queue'">
+                <span class="text-xs text-muted" x-show="quality" x-text="`已结束 ${$num(quality?.total || 0)}`"></span>
+                <span class="tooltip tooltip-left field-help monitor-tip" data-tip="统计功能启用后已结束的图片请求，按结束时间计。总耗时含排队，重试包含重新生成、下载及保存。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+                <ui-select x-model="qualityPeriod"><option value="1h">近 1 小时</option><option value="24h">近 24 小时</option><option value="7d">近 7 天</option></ui-select>
+              </div>
             </div>
+            <div class="alert alert-soft alert-warning" x-show="section !== 'queue' && qualityError" x-text="qualityError"></div>
             <div class="grid grid-4 monitor-metrics">
-              <template x-for="[label, value] in metrics.slice(4)" :key="label">
+              <template x-for="[label, value] in (section === 'queue' ? metrics.slice(4) : qualityMetrics)" :key="label">
                 <div class="metric-tile"><div class="metric-label" x-text="label"></div><div class="metric-value" x-text="value"></div></div>
               </template>
             </div>
+            <template x-if="section === 'quality' && quality?.total">
+              <div class="vstack vstack-md">
+                <div class="grid monitor-distribution">
+                  <template x-for="(label, i) in ['≤30 秒','30–60 秒','60–90 秒','90–120 秒','120–180 秒','180–240 秒','>240 秒']" :key="label">
+                    <div><div class="row row-between text-xs"><span class="text-muted" x-text="label"></span><span class="num" x-text="$num(quality.buckets[i])"></span></div><progress class="progress progress-info" :aria-label="label" :value="quality.buckets[i]" :max="quality.total"></progress></div>
+                  </template>
+                </div>
+                <div class="row row-wrap" x-show="Object.keys(quality.reasons).length"><span class="text-xs text-muted">失败及部分成功原因</span><template x-for="(n, code) in quality.reasons" :key="code"><span class="badge badge-soft badge-sm" x-text="reason(code) + ' · ' + n"></span></template></div>
+              </div>
+            </template>
           </section>
         </template>
         <section class="panel panel-flush vstack vstack-md">
@@ -1351,6 +1371,9 @@
               <button type="button" class="btn btn-sm btn-error btn-soft" :disabled="!canClear" @click="clearHistory()"><ui-icon name="trash-2" class="icon-sm"></ui-icon>清除记录</button>
             </div>
           </div>
+          <div class="row row-wrap" x-show="tab === 'running'">
+            <template x-for="[label, n] in groups" :key="label"><button type="button" class="btn btn-sm" :class="group === label ? 'btn-neutral' : 'btn-ghost'" :aria-pressed="group === label" @click="group = group === label ? '' : label" x-text="label + ' ' + n"></button></template>
+          </div>
           <div class="row row-between text-muted text-xs" x-show="tab === 'records'"><span>最近 30 天 · 北京时间</span><span x-text="records ? '共 ' + $num(records.total) + ' 条' : ''"></span></div>
           <div role="alert" class="alert alert-soft alert-warning" x-show="tab === 'records' && recordError" x-text="recordError"></div>
           <div class="table-wrap" x-show="rows.length">
@@ -1358,16 +1381,25 @@
               <thead><tr>
                 <th x-show="tab === 'waiting'">顺序</th><th>请求类型</th><th>模型</th><th>来源</th>
                 <th x-text="tab === 'running' ? '开始时间' : '请求时间'"></th>
-                <th x-text="tab === 'running' ? '执行耗时' : '等待时间'"></th><th x-show="tab === 'waiting'">距超时</th><th>状态</th>
+                <th x-text="tab === 'running' ? '执行耗时' : '等待时间'"></th><th x-show="tab === 'waiting'">距超时</th>
+                <th x-show="tab === 'running'">阶段 / 进度</th><th x-show="tab === 'running'">剩余预算</th><th>状态</th><th>操作</th>
               </tr></thead>
               <tbody>
-                <template x-for="(item, i) in rows" :key="tab + ':' + (item.id ?? i)">
+                <template x-for="(item, i) in rows" :key="tab + ':' + (item.id ?? item.request_id ?? i)">
                   <tr>
                     <td class="num" x-show="tab === 'waiting'" x-text="i + 1"></td><td x-text="kind(item)"></td>
                     <td class="monitor-model" x-text="item.model || '—'"></td><td x-text="item.source"></td>
                     <td class="num" x-text="time(item.entered ?? item.started)"></td><td class="num" x-text="elapsed(item)"></td>
                     <td class="num" x-show="tab === 'waiting'" x-text="item.deadline ? remaining(item) : ''"></td>
+                    <td x-show="tab === 'running'"><span x-text="item.stage || '—'"></span><div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 重试 ${item.retries}`"></div></td>
+                    <td x-show="tab === 'running'">
+                      <div class="monitor-budget" x-show="item.until"><span class="num" x-text="item.until ? seconds(item.until - now) : ''"></span>
+                        <progress class="progress" aria-label="已用时间预算" :class="percent(item) >= 90 ? 'progress-error' : percent(item) >= 80 ? 'progress-warning' : percent(item) >= 60 ? 'progress-info' : 'progress-success'" :value="percent(item)" max="100"></progress></div>
+                      <span x-show="!item.until">—</span>
+                    </td>
                     <td><span class="badge badge-sm badge-soft" :class="state(item)[1]" x-text="state(item)[0]"></span></td>
+                    <td><div class="row row-xs"><button type="button" class="btn btn-sm btn-ghost" @click="showRequest(item)">详情</button>
+                      <button type="button" class="btn btn-sm btn-error btn-soft" x-show="!item.result" :disabled="!!cancelling || item.cancelling || !item.request_id" @click="cancelRequest(item)">取消</button></div></td>
                   </tr>
                 </template>
               </tbody>
@@ -1392,6 +1424,49 @@
           <div class="chart-box" :class="{ skeleton: !trendReady && !trendError }" x-show="!trendError"><canvas x-ref="trend" aria-label="各时段执行并发和排队数量峰值"></canvas></div>
         </section>
       </div>
+      <dialog class="modal" x-effect="selected ? $el.showModal() : $el.close()" @close="selected = null; entry = null">
+        <div class="modal-box modal-md">
+          <template x-if="selected">
+            <div class="vstack">
+              <div class="modal-head">
+                <h3 class="modal-title">请求详情</h3>
+                <div class="tabs tabs-box tabs-sm" role="tablist">
+                  <template x-for="[key,label] in [['info','基本信息'],['events','执行时间线'],['images','图片进度']]" :key="key"><button type="button" class="tab" :class="{'tab-active': detailTab === key}" @click="detailTab = key" x-text="label"></button></template>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="关闭" aria-label="关闭" @click="selected = null"><ui-icon name="x" class="icon-sm"></ui-icon></button>
+              </div>
+              <dl class="inline-stats">
+                <div><dt>状态</dt><dd x-text="selected.ended ? '已结束' : state(selected)[0]"></dd></div>
+                <div><dt>阶段</dt><dd x-text="entry?.detail.stage || selected.stage || '—'"></dd></div>
+                <div><dt>已保存</dt><dd x-text="(entry?.detail.saved_count ?? selected.saved ?? 0) + ' / ' + (entry?.detail.requested_count || selected.total || '—')"></dd></div>
+                <div><dt>剩余预算</dt><dd x-text="!selected.ended && selected.until ? seconds(selected.until - now) : '—'"></dd></div>
+              </dl>
+              <div class="alert alert-soft alert-warning" x-show="entryError" x-text="entryError"></div>
+              <dl class="logs-overview" x-show="detailTab === 'info'">
+                <div class="logs-item"><dt>请求 ID</dt><dd class="mono copyable" @click="selected.request_id && $copy(selected.request_id)" x-text="selected.request_id || '—'"></dd></div>
+                <div class="logs-item"><dt>模型</dt><dd x-text="selected.model || '—'"></dd></div>
+                <div class="logs-item"><dt>请求类型</dt><dd x-text="kind(selected) + ' · ' + selected.source"></dd></div>
+                <div class="logs-item"><dt>排队耗时</dt><dd x-text="selected.result || selected.deadline ? elapsed(selected) : seconds(entry?.detail.queue_ms ?? Math.max(0,selected.started - selected.arrived))"></dd></div>
+                <div class="logs-item"><dt>总预算</dt><dd x-text="selected.until ? seconds(selected.until - selected.arrived) : '—'"></dd></div>
+                <div class="logs-item"><dt>重试次数</dt><dd x-text="entry?.detail.retry_count ?? selected.retries ?? '—'"></dd></div>
+                <div class="logs-item" x-show="entry?.detail.error_code"><dt>异常原因</dt><dd x-text="reason(entry?.detail.error_code)"></dd></div>
+              </dl>
+              <div class="vstack vstack-md" x-show="detailTab === 'events'">
+                <template x-for="(event,i) in (entry?.detail.events || [])" :key="i"><div class="row row-between"><span x-text="(event.detail?.position != null ? '图片 ' + (event.detail.position+1) + ' · ' : '') + event.message"></span><span class="text-muted num" x-text="seconds(event.elapsed_ms || 0)"></span></div></template>
+                <div class="empty" x-show="!entry?.detail.events?.length"><ui-icon name="activity"></ui-icon>暂无执行记录</div>
+              </div>
+              <div class="vstack vstack-md" x-show="detailTab === 'images'">
+                <template x-for="pic in pictures" :key="pic.position"><div class="row row-between"><span x-text="'图片 ' + (pic.position + 1)"></span><span x-text="pic.stage + (pic.code ? ' · ' + reason(pic.code) : '')"></span><span class="text-muted" x-text="'重试 ' + pic.retries"></span><button type="button" class="btn btn-sm btn-ghost" x-show="pic.url" @click="lightbox([{src:pic.url}],0)">查看图片</button></div></template>
+                <div class="empty" x-show="!pictures.length"><ui-icon name="activity"></ui-icon>暂无图片进度</div>
+              </div>
+              <div class="modal-action">
+                <button type="button" class="btn btn-sm" x-show="entry" @click="openLog()">查看调用日志</button>
+                <button type="button" class="btn btn-sm btn-error btn-soft" x-show="!selected.result && !selected.ended" :disabled="!!cancelling || selected.cancelling" @click="cancelRequest(selected)">取消请求</button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </dialog>
     </div>
   </template>
 
@@ -1632,7 +1707,7 @@
               <template x-for="item in imageNumbers" :key="item.key">
                 <div class="setting-row">
                   <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p></div>
-                  <label class="input input-sm"><input type="number" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
+                  <label class="input input-sm"><input type="number" min="0" :step="item.step || 1" :aria-label="item.label" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
                 </div>
               </template>
               <div class="setting-row">
@@ -1656,6 +1731,12 @@
                 </div>
                 <label class="input input-sm"><input type="number" min="1" max="3600" step="1" aria-label="排队超时时间" x-model.number="config.request_queue_timeout_secs" :disabled="!config.request_concurrency || !config.request_queue_size"><span class="text-subtle">秒</span></label>
               </div>
+              <template x-for="[key, label] in [['image_api_partial','API 允许部分成功'],['image_task_partial','创作台允许部分成功']]" :key="key">
+                <div class="setting-row">
+                  <div class="setting-text"><div class="setting-name" x-text="label"></div><p class="setting-desc">同一请求部分图片失败时，返回已成功保存的图片。</p></div>
+                  <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, text] in onOff"><button type="button" class="tab" :class="{'tab-active': config[key] === value}" @click="config[key] = value" x-text="text"></button></template></div>
+                </div>
+              </template>
               <div class="setting-row">
                 <div class="setting-text"><div class="setting-name">任务结束后移除本地对话</div><p class="setting-desc">图片任务完成、失败或超时后，隐藏对应的对话记录。</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff"><button type="button" class="tab" :class="{ 'tab-active': config.remove_conversation_after_result === value }" @click="config.remove_conversation_after_result = value" x-text="label"></button></template></div>

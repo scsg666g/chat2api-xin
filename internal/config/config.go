@@ -80,6 +80,16 @@ type AccountSettings struct {
 }
 
 type ImageSettings struct {
+	APIBudget       int  `yaml:"api_budget_secs" json:"api_budget_secs"`
+	TaskBudget      int  `yaml:"task_budget_secs" json:"task_budget_secs"`
+	ResultReserve   int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
+	RetryMinimum    int  `yaml:"retry_min_secs" json:"retry_min_secs"`
+	PollRetries     int  `yaml:"poll_retries" json:"poll_retries"`
+	DownloadRetries int  `yaml:"download_retries" json:"download_retries"`
+	SaveRetries     int  `yaml:"save_retries" json:"save_retries"`
+	APIPartial      bool `yaml:"api_partial" json:"api_partial"`
+	TaskPartial     bool `yaml:"task_partial" json:"task_partial"`
+
 	RetentionDays          int          `yaml:"retention_days" json:"retention_days"`
 	PollTimeoutSeconds     int          `yaml:"poll_timeout_secs" json:"poll_timeout_secs"`
 	PollIntervalSeconds    float64      `yaml:"poll_interval_secs" json:"poll_interval_secs"`
@@ -136,7 +146,20 @@ func Load(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg := &Config{
+		DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{},
+		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
+		Image: ImageSettings{
+			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
+			RetryMinimum: 60, PollRetries: 1, DownloadRetries: 2, SaveRetries: 1,
+			APIPartial: false, TaskPartial: true, RetentionDays: 30,
+			PollTimeoutSeconds: 100, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10,
+			AccountConcurrency: 3, AccountRetries: 3,
+			CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500,
+			Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"},
+		},
+		Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true},
+	}
 	cfg.QueueTimeoutSeconds = 30
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -145,6 +168,9 @@ func Load(path string) (*Config, error) {
 		if err := yaml.Unmarshal(data, &cfg.raw); err != nil {
 			return nil, err
 		}
+	}
+	if err := cfg.Image.validateSchedule(); err != nil {
+		return nil, err
 	}
 	if err := cfg.RequestLimits.apply(cfg.raw); err != nil {
 		return nil, err
@@ -210,6 +236,29 @@ func (c *Config) Limits() RequestLimits {
 	return c.RequestLimits
 }
 
+var ErrImageSchedule = errors.New("图片调度设置无效")
+
+func (s ImageSettings) validateSchedule() error {
+	switch {
+	case s.APIBudget < 1 || s.TaskBudget < 1 || s.APIBudget > 3600 || s.TaskBudget > 3600:
+		return fmt.Errorf("%w：总预算须为 1 至 3600 秒", ErrImageSchedule)
+	case s.ResultReserve < 0 || s.ResultReserve >= min(s.APIBudget, s.TaskBudget) || s.RetryMinimum < 0 || s.RetryMinimum > 3600:
+		return fmt.Errorf("%w：预留时间须小于两项预算，重试门槛须为 0 至 3600 秒", ErrImageSchedule)
+	case s.PollTimeoutSeconds < 1 || s.PollIntervalSeconds <= 0 || s.PollInitialWaitSeconds < 0:
+		return fmt.Errorf("%w：轮询时间与间隔须为正数，首次等待不能为负", ErrImageSchedule)
+	case min(s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
+		return fmt.Errorf("%w：重试次数须为 0 至 100 的整数", ErrImageSchedule)
+	}
+	return nil
+}
+
+// ImageSnapshot pins scheduling settings for the whole request, including queue time.
+func (c *Config) ImageSnapshot() ImageSettings {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Image
+}
+
 func (c *Config) ImageAccountRetries() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -257,10 +306,43 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	if account == nil {
 		account = map[string]any{}
 	}
-	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
+	imageFields := map[string]string{
+		"image_api_budget_secs":        "api_budget_secs",
+		"image_task_budget_secs":       "task_budget_secs",
+		"image_result_reserve_secs":    "result_reserve_secs",
+		"image_retry_min_secs":         "retry_min_secs",
+		"image_poll_retries":           "poll_retries",
+		"image_download_retries":       "download_retries",
+		"image_save_retries":           "save_retries",
+		"image_api_partial":            "api_partial",
+		"image_task_partial":           "task_partial",
+		"image_retention_days":         "retention_days",
+		"image_poll_timeout_secs":      "poll_timeout_secs",
+		"image_poll_interval_secs":     "poll_interval_secs",
+		"image_poll_initial_wait_secs": "poll_initial_wait_secs",
+		"image_account_concurrency":    "account_concurrency",
+		"image_account_retries":        "account_retries",
+		"image_codex_model":            "codex_model",
+		"image_codex_image_model":      "codex_image_model",
+		"image_min_free_mb":            "min_free_mb",
+	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
+			switch key {
+			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
+				if _, ok := nonNegativeInteger(value); !ok {
+					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
+				}
+			case "api_partial", "task_partial":
+				if _, ok := value.(bool); !ok {
+					return nil, ErrImageSchedule
+				}
+			case "poll_initial_wait_secs", "poll_interval_secs":
+				if value == nil {
+					return nil, ErrImageSchedule
+				}
+			}
 			image[key] = value
 			delete(values, field)
 		}
@@ -295,8 +377,11 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var current Config
+	current := Config{Image: c.Image, Account: c.Account, DefaultModel: c.DefaultModel, ThinkingEffort: c.ThinkingEffort, Cache: c.Cache}
 	if err := yaml.Unmarshal(data, &current); err != nil {
+		return nil, fmt.Errorf("%w：请检查字段类型", ErrImageSchedule)
+	}
+	if err := current.Image.validateSchedule(); err != nil {
 		return nil, err
 	}
 	if err := replaceSettings(c.path, data); err != nil {
@@ -397,6 +482,16 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_poll_initial_wait_secs"] = c.Image.PollInitialWaitSeconds
 	result["image_account_concurrency"] = c.Image.AccountConcurrency
 	result["image_account_retries"] = c.Image.AccountRetries
+	result["image_api_budget_secs"] = c.Image.APIBudget
+	result["image_task_budget_secs"] = c.Image.TaskBudget
+	result["image_result_reserve_secs"] = c.Image.ResultReserve
+	result["image_retry_min_secs"] = c.Image.RetryMinimum
+	result["image_poll_retries"] = c.Image.PollRetries
+	result["image_download_retries"] = c.Image.DownloadRetries
+	result["image_save_retries"] = c.Image.SaveRetries
+	result["image_api_partial"] = c.Image.APIPartial
+	result["image_task_partial"] = c.Image.TaskPartial
+
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB

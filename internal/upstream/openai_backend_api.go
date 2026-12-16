@@ -63,7 +63,11 @@ type ClientProvider interface {
 }
 
 func NewOpenAIBackendAPI(token string, accountProxy string, proxy ClientProvider, cfg *config.Config) *OpenAIBackendAPI {
-	options := OpenAIBackendOptions{DefaultUpstreamModelName: cfg.DefaultModel, DefaultThinkingEffort: cfg.ThinkingEffort, ImagePollTimeoutSeconds: float64(cfg.Image.PollTimeoutSeconds), ImagePollIntervalSeconds: cfg.Image.PollIntervalSeconds, ImagePollInitialWait: cfg.Image.PollInitialWaitSeconds}
+	return NewOpenAIBackendWithSettings(token, accountProxy, proxy, cfg, cfg.ImageSnapshot())
+}
+
+func NewOpenAIBackendWithSettings(token, accountProxy string, proxy ClientProvider, cfg *config.Config, settings config.ImageSettings) *OpenAIBackendAPI {
+	options := OpenAIBackendOptions{DefaultUpstreamModelName: cfg.DefaultModel, DefaultThinkingEffort: cfg.ThinkingEffort, ImagePollTimeoutSeconds: float64(settings.PollTimeoutSeconds), ImagePollIntervalSeconds: settings.PollIntervalSeconds, ImagePollInitialWait: settings.PollInitialWaitSeconds}
 	return &OpenAIBackendAPI{baseURL: chatGPTBaseURL, accessToken: token, accountProxy: accountProxy, proxy: proxy, options: options, deviceID: uuid.NewString(), sessionID: uuid.NewString(), build: defaultBuildNumber, version: defaultDataBuild}
 }
 
@@ -292,27 +296,38 @@ func (u *OpenAIBackendAPI) DeleteConversation(ctx context.Context, id string) er
 	return err
 }
 
+var ErrImagePollTimeout = errors.New("ChatGPT 生图超时")
+
 func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string) ([]string, error) {
-	time.Sleep(time.Duration(u.options.ImagePollInitialWait * float64(time.Second)))
-	return u.PollImagesFor(ctx, conversationID, time.Duration(u.options.ImagePollTimeoutSeconds)*time.Second)
+	timer := time.NewTimer(time.Duration(u.options.ImagePollInitialWait * float64(time.Second)))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	case <-timer.C:
+	}
+	return u.PollImagesFor(ctx, conversationID, time.Duration(u.options.ImagePollTimeoutSeconds*float64(time.Second)))
 }
 func (u *OpenAIBackendAPI) PollImagesFor(ctx context.Context, conversationID string, timeout time.Duration) ([]string, error) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		ids, err := u.ImageIDs(ctx, conversationID)
-		if err != nil {
+	poll, cancel := context.WithTimeoutCause(ctx, timeout, ErrImagePollTimeout)
+	defer cancel()
+	for {
+		if err := context.Cause(poll); err != nil {
 			return nil, err
 		}
-		if len(ids) > 0 {
-			return ids, nil
+		ids, err := u.ImageIDs(poll, conversationID)
+		if cause := context.Cause(poll); cause != nil {
+			return nil, cause
+		}
+		if err != nil || len(ids) > 0 {
+			return ids, err
 		}
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-poll.Done():
+			return nil, context.Cause(poll)
 		case <-time.After(time.Duration(u.options.ImagePollIntervalSeconds * float64(time.Second))):
 		}
 	}
-	return nil, errors.New("ChatGPT 生图超时")
 }
 
 // ImageIDs 读取会话一次，返回其中已生成的图片 ID。

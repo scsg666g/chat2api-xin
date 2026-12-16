@@ -34,10 +34,27 @@ func TestMonitorClearBoundedByFilterAndSnapshot(t *testing.T) {
 		}
 		return res
 	}
+	slot, err := l.Reserve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	cancelPath := "requests/" + slot.ID + "/cancel"
 	role = "user"
+	call("POST", cancelPath, 403)
+	call("GET", "quality?period=1h", 403)
+	call("GET", "logs/"+slot.ID, 403)
 	call("GET", "live", 403)
 	call("DELETE", "records?scope=all&through=10", 403)
 	role = "admin"
+	call("GET", "quality?period=1h", 200)
+	call("GET", "quality?period=bad", 400)
+	call("GET", "logs/"+slot.ID, 404)
+	call("POST", cancelPath, 200)
+	if context.Cause(slot.Context()) != service.ErrAdminCancelled {
+		t.Fatal("cancel did not reach worker")
+	}
+	call("POST", cancelPath, 409)
 	for _, q := range []string{"", "?scope=all", "?through=1", "?through=1&scope=filtered", "?scope=all&through=1&result=full", "?scope=filtered&through=1&result=bad", "?scope=filtered&through=1&start=2026-12-15"} {
 		call("DELETE", "records"+q, 400)
 	}

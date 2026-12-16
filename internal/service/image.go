@@ -7,10 +7,11 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
-	"io"
 	"image"
 	"image/png"
+	"io"
 	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,10 +45,22 @@ func NewImageService(repo *repository.Repository, config *config.Config) *ImageS
 }
 
 func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (StoredImage, error) {
+	return s.saveAt(ctx, data, baseURL, time.Now(), s.config.ImageSnapshot().Storage)
+}
+
+type imageTransport struct{ ctx context.Context }
+
+func (t imageTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return http.DefaultTransport.RoundTrip(r.WithContext(t.ctx))
+}
+
+// Reuse the same file name and remote key on retries, even across midnight.
+func (s *ImageService) saveAt(ctx context.Context, data []byte, baseURL string, now time.Time, settings config.ImageStorage) (StoredImage, error) {
+	if err := context.Cause(ctx); err != nil {
+		return StoredImage{}, err
+	}
 	digest := md5.Sum(data)
-	now := time.Now()
 	rel := filepath.ToSlash(filepath.Join(now.Format("2006"), now.Format("01"), now.Format("02"), strconvTime(now)+"_"+hex.EncodeToString(digest[:])+".png"))
-	settings := s.config.Image.Storage
 	local, webdav := settings.Mode != "webdav", settings.Enabled && (settings.Mode == "webdav" || settings.Mode == "both")
 	remote := ""
 	if local {
@@ -63,7 +76,8 @@ func (s *ImageService) Save(ctx context.Context, data []byte, baseURL string) (S
 		}
 	}
 	if webdav {
-		client := s.webdav()
+		client := gowebdav.NewClient(settings.WebDAVURL, settings.WebDAVUsername, settings.WebDAVPassword)
+		client.SetTransport(imageTransport{ctx})
 		if err := client.MkdirAll(filepath.ToSlash(filepath.Dir(filepath.Join(settings.WebDAVRootPath, rel))), 0755); err != nil {
 			return StoredImage{}, err
 		}

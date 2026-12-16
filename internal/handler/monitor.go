@@ -18,6 +18,30 @@ func RegisterMonitor(admin *gin.RouterGroup, l *service.RequestLimiter, repo *re
 		c.JSON(http.StatusOK, gin.H{"waiting": waiting, "capacity": capacity})
 	})
 	g.GET("/live", func(c *gin.Context) { c.JSON(http.StatusOK, l.Snapshot()) })
+	g.POST("/requests/:id/cancel", func(c *gin.Context) {
+		if !l.CancelRequest(c.Param("id")) {
+			writeError(c, 409, errors.New("请求已结束或正在取消"))
+			return
+		}
+		c.JSON(200, gin.H{"ok": true})
+	})
+	g.GET("/logs/:id", func(c *gin.Context) {
+		item, err := repo.RequestLog(c.Request.Context(), c.Param("id"))
+		if errors.Is(err, repository.ErrNotFound) {
+			writeError(c, 404, errors.New("调用日志已清除或尚未生成"))
+			return
+		}
+		writeResult(c, toLogResponse(item), err)
+	})
+	g.GET("/quality", func(c *gin.Context) {
+		window := map[string]time.Duration{"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}[c.Query("period")]
+		if window == 0 {
+			writeError(c, 400, errors.New("无效的统计周期"))
+			return
+		}
+		rows, err := repo.ImageMetrics(c.Request.Context(), time.Now().Add(-window).Unix())
+		writeResult(c, service.SummarizeImages(rows), err)
+	})
 	g.GET("/trend", func(c *gin.Context) {
 		var window, step time.Duration
 		switch c.Query("period") {

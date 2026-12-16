@@ -27,9 +27,11 @@ type RequestLimiter struct {
 }
 
 type Reservation struct {
+	execution
 	limiter          *RequestLimiter
 	element          *list.Element
 	deadline         time.Time
+	deadlineErr      error
 	ready            chan struct{}
 	granted          bool
 	info             RequestInfo
@@ -49,6 +51,9 @@ func NewRequestLimiter(cfg *config.Config) *RequestLimiter {
 func (l *RequestLimiter) Reserve() (*Reservation, error) { return l.ReserveRequest(RequestInfo{}) }
 
 func (l *RequestLimiter) ReserveRequest(info RequestInfo) (*Reservation, error) {
+	return l.ReserveContext(context.Background(), info)
+}
+func (l *RequestLimiter) ReserveContext(parent context.Context, info RequestInfo) (*Reservation, error) {
 	if len(info.Model) > 128 {
 		info.Model = ""
 	}
@@ -57,26 +62,42 @@ func (l *RequestLimiter) ReserveRequest(info RequestInfo) (*Reservation, error) 
 	limits := l.config.Limits()
 	l.dispatchLocked(limits.RequestConcurrency)
 	now := time.Now()
+	r := &Reservation{limiter: l, info: info}
+	r.initExecution(parent, now)
+	if cause := context.Cause(r.ctx); cause != nil {
+		r.dispose()
+		return nil, cause
+	}
 	if limits.RequestConcurrency == 0 || len(l.running) < limits.RequestConcurrency {
-		r := &Reservation{limiter: l, granted: true, info: info, started: now}
+		r.granted = true
+		r.started = now
+		r.Stage = "执行中"
+		if r.Until > 0 {
+			r.Stage = "解析请求"
+		}
 		l.running[r] = struct{}{}
 		l.peakLocked(now)
 		return r, nil
 	}
 	if limits.QueueSize == 0 {
-		l.recordLocked(info, now, 0, "limited")
+		r.dispose()
+		l.recordLocked(r.ID, info, now, 0, "limited")
 		return nil, ErrRequestConcurrency
 	}
 	if l.pending.Len() >= limits.QueueSize {
-		l.recordLocked(info, now, 0, "full")
+		r.dispose()
+		l.recordLocked(r.ID, info, now, 0, "full")
 		return nil, ErrQueueFull
 	}
-	r := &Reservation{
-		limiter:  l,
-		info:     info,
-		entered:  now,
-		deadline: now.Add(time.Duration(limits.QueueTimeoutSeconds) * time.Second),
-		ready:    make(chan struct{}),
+	r.entered = now
+	r.ready = make(chan struct{})
+	r.deadline = now.Add(time.Duration(limits.QueueTimeoutSeconds) * time.Second)
+	if d, ok := r.ctx.Deadline(); ok && d.Before(r.deadline) {
+		r.deadline = d
+		r.deadlineErr = ErrImageBudget
+		if caller, ok := parent.Deadline(); ok && caller.Equal(d) {
+			r.deadlineErr = context.DeadlineExceeded
+		}
 	}
 	r.element = l.pending.PushBack(r)
 	l.stats.bucket(now).Queued++
@@ -95,6 +116,7 @@ func (r *Reservation) Wait(ctx context.Context) error {
 		select {
 		case <-r.ready:
 		case <-ctx.Done():
+		case <-r.ctx.Done():
 		case <-timer.C:
 		}
 	}
@@ -103,8 +125,19 @@ func (r *Reservation) Wait(ctx context.Context) error {
 	defer l.mu.Unlock()
 	// A grant can race both cancellation and the timer. Only the lock holder
 	// decides whether this slot belongs to the caller or returns to the FIFO.
-	if err := ctx.Err(); err != nil {
-		r.finishLocked("cancelled", time.Now())
+	err := context.Cause(r.ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && !r.granted {
+		err = r.deadlineErr
+	}
+	if err != nil {
+		result := "cancelled"
+		if errors.Is(err, ErrImageBudget) || errors.Is(err, context.DeadlineExceeded) {
+			result = "timeout"
+		}
+		r.finishLocked(result, time.Now())
 		r.discardLocked()
 		return err
 	}
@@ -127,7 +160,14 @@ func (r *Reservation) cancel(result string) {
 	r.discardLocked()
 }
 
+func (r *Reservation) dispose() {
+	r.execution.cancel(nil)
+	if r.stop != nil {
+		r.stop()
+	}
+}
 func (r *Reservation) discardLocked() {
+	r.dispose()
 	l := r.limiter
 	l.peakLocked(time.Now())
 	if r.element != nil {
@@ -170,6 +210,10 @@ func (l *RequestLimiter) dispatchLocked(limit int) {
 		now := time.Now()
 		if now.Before(r.deadline) {
 			r.started = now
+			r.Stage = "执行中"
+			if r.Until > 0 {
+				r.Stage = "解析请求"
+			}
 			l.running[r] = struct{}{}
 			l.peakLocked(now)
 			r.granted = true

@@ -61,6 +61,7 @@ type ImageRequest struct {
 	MaskMIMEs      []string
 }
 type ImageResult struct {
+	Position      int
 	B64           string
 	URL           string
 	RevisedPrompt string
@@ -278,7 +279,7 @@ func (retry *imageRetry) advance(ctx context.Context, err *ImageError, retryable
 }
 
 // generateImage selects one account and generates a single image.
-func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry) (ImageResult, bool, *ImageError) {
+func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry, p imagePlan, left *int) (ImageResult, bool, *ImageError) {
 	hasReferenceImages := len(request.Images) > 0
 	token, err := s.accounts.ImageToken(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, attempted)
 	if err != nil {
@@ -316,7 +317,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			encoded = append(encoded, base64.StdEncoding.EncodeToString(image))
 		}
 		callLog.Add("请求 Codex 图片生成", map[string]any{"position": index})
-		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, request.Prompt, s.config.Image.CodexModel, s.config.Image.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, request.Prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
 		}
@@ -326,7 +327,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			imageErr.AccountEmail = email
 			return ImageResult{}, false, imageErr
 		}
-		client := chatgpt.NewOpenAIBackendAPI(token, account.Proxy, s.proxy, s.config).WithAccountID(account.AccountID)
+		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
@@ -367,7 +368,15 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			ids, err = client.PollImages(ctx, conversationID)
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
-				data, err = client.Download(ctx, conversationID, ids[0])
+				callLog.Add("下载图片", map[string]any{"position": index})
+				err = retryTransfer(p.result, p.settings.DownloadRetries, left, "下载图片", callLog, index, func() error {
+					var e error
+					data, e = client.Download(p.result, conversationID, ids[0])
+					return e
+				})
+				if err != nil {
+					return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_download_failed", AccountEmail: email, ConversationID: conversationID}
+				}
 			}
 		}
 	}
@@ -386,11 +395,16 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
-	stored, err := s.images.Save(ctx, data, request.BaseURL)
+	callLog.Add("保存图片", map[string]any{"position": index})
+	now := time.Now()
+	var stored StoredImage
+	err = retryTransfer(p.result, p.settings.SaveRetries, left, "保存图片", callLog, index, func() error {
+		var e error
+		stored, e = s.images.saveAt(p.result, data, request.BaseURL, now, p.settings.Storage)
+		return e
+	})
 	if err != nil {
-		imageErr := newImageError(err)
-		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
-		return ImageResult{}, true, imageErr
+		return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_save_failed", AccountEmail: email, ConversationID: conversationID}
 	}
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
 	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})
@@ -414,51 +428,13 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
 	}
+	plan, stop := s.imagePlan(ctx, callLog, request.Count)
+	defer stop()
 	request.Images = applyMasks(request.Images, request.Masks)
-	results := make([]ImageResult, request.Count)
-	errs := make(chan error, request.Count)
-	var wait sync.WaitGroup
-	retryLimit := s.config.ImageAccountRetries()
-	for index := range request.Count {
-		wait.Add(1)
-		go func(index int) {
-			defer wait.Done()
-			attempted := make(map[string]bool)
-			retry := imageRetry{limit: retryLimit}
-			for {
-				result, retryable, err := s.generateImage(ctx, request, callLog, index, attempted, retry)
-				if err == nil {
-					results[index] = result
-					return
-				}
-				if !retry.advance(ctx, err, retryable) {
-					errs <- err
-					return
-				}
-			}
-		}(index)
-	}
-	wait.Wait()
-	close(errs)
-	if err := <-errs; err != nil {
-		detail := map[string]any{"error": err.Error()}
-		var imageErr *ImageError
-		if errors.As(err, &imageErr) {
-			detail["account_email"], detail["conversation_id"] = imageErr.AccountEmail, imageErr.ConversationID
-			detail["error_code"], detail["http_status"] = imageErr.Code, imageErr.Status
-			if !imageErr.RetryAt.IsZero() {
-				detail["retry_at"] = imageErr.RetryAt.Format(time.RFC3339)
-			}
-		}
-		callLog.Save("调用失败", "failed", detail)
-		return nil, err
-	}
-	urls := make([]string, 0, len(results))
-	for _, result := range results {
-		urls = append(urls, result.URL)
-	}
-	callLog.Save("调用完成", "success", map[string]any{"urls": urls})
-	return results, nil
+	results, first := plan.run(request.Count, callLog, func(ctx context.Context, index int, attempted map[string]bool, retry imageRetry, left *int) (ImageResult, bool, *ImageError) {
+		return s.generateImage(ctx, request, callLog, index, attempted, retry, plan, left)
+	})
+	return plan.finish(callLog, request.Count, results, first)
 }
 
 func (s *AIService) IsImageModel(model string) bool {
@@ -467,6 +443,15 @@ func (s *AIService) IsImageModel(model string) bool {
 }
 
 func newImageError(err error) *ImageError {
+	if errors.Is(err, chatgpt.ErrImagePollTimeout) {
+		return &ImageError{Err: err, Status: 504, Type: "server_error", Code: "image_poll_timeout"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ImageError{Err: err, Status: 504, Type: "server_error", Code: "upstream_timeout"}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrImageBudget) || errors.Is(err, ErrAdminCancelled) {
+		return ImageContextError(err)
+	}
 	var imageErr *ImageError
 	if errors.As(err, &imageErr) {
 		return imageErr
@@ -491,12 +476,18 @@ func newImageError(err error) *ImageError {
 }
 
 func imageRetryable(err *ImageError) bool {
+	var upstream *chatgpt.UpstreamHTTPError
+	if errors.As(err.Err, &upstream) && (upstream.StatusCode == 429 || upstream.RetryAfter != "") {
+		return false
+	}
 	switch err.Code {
 	case "insufficient_quota":
 		// A known account cooldown can be worked around by another eligible
 		// account. Pool-wide unavailability has no assigned account.
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
-	case "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
+	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
+		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
+		"upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
 		return false
 	default:
 		return true

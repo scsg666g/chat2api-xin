@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -54,19 +55,52 @@ func setRequestModel(c *gin.Context, model string) {
 
 func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		slot, err := limiter.ReserveRequest(service.RequestInfo{Kind: c.FullPath(), Source: "API"})
+		slot, err := limiter.ReserveContext(c.Request.Context(), service.RequestInfo{Kind: c.FullPath(), Source: "API"})
 		if err != nil {
 			writeRequestConcurrencyError(c, err)
 			c.Abort()
 			return
 		}
+		c.Header("X-Request-ID", slot.ID)
+		c.Request = c.Request.WithContext(slot.Context())
 		req := c.Request
+		var writer http.ResponseWriter = c.Writer
+		if w, ok := writer.(interface{ Unwrap() http.ResponseWriter }); ok {
+			writer = w.Unwrap()
+		}
+		controller := http.NewResponseController(writer)
+		// Interrupt stalled uploads as well as upstream I/O, and restore the connection on exit.
+		interrupted := make(chan struct{})
+		stopRead := context.AfterFunc(req.Context(), func() { defer close(interrupted); controller.SetReadDeadline(time.Now()) })
+		resetRead := func() {
+			if !stopRead() {
+				<-interrupted
+			}
+			controller.SetReadDeadline(time.Time{})
+		}
+		defer func() { resetRead(); slot.Release() }()
+		if d, ok := req.Context().Deadline(); ok {
+			controller.SetReadDeadline(d)
+		}
 		if req.ProtoMajor == 1 && req.Body != nil && req.Body != http.NoBody && !slot.Deadline().IsZero() {
-			controller := http.NewResponseController(c.Writer)
 			controller.SetReadDeadline(slot.Deadline())
 			body, err := bufferQueuedBody(req.Body)
-			controller.SetReadDeadline(time.Time{})
+			if d, ok := req.Context().Deadline(); ok {
+				controller.SetReadDeadline(d)
+			} else {
+				controller.SetReadDeadline(time.Time{})
+			}
 			if err != nil {
+				if cause := context.Cause(req.Context()); cause != nil {
+					if errors.Is(cause, service.ErrImageBudget) {
+						slot.Expire()
+					} else {
+						slot.Cancel()
+					}
+					writeRequestConcurrencyError(c, cause)
+					c.Abort()
+					return
+				}
 				if errors.Is(err, os.ErrDeadlineExceeded) {
 					slot.Expire()
 				} else {
@@ -101,7 +135,7 @@ func LimitInferenceRequests(limiter *service.RequestLimiter) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		defer slot.Release()
+
 		c.Set("monitorSlot", slot)
 		c.Next()
 	}
@@ -150,6 +184,9 @@ func (f *queuedUpload) Close() error {
 func writeRequestConcurrencyError(c *gin.Context, err error) {
 	var code string
 	switch err {
+	case service.ErrAdminCancelled, service.ErrImageBudget, context.DeadlineExceeded:
+		writeImageError(c, service.ImageContextError(err))
+		return
 	case service.ErrRequestConcurrency:
 		code = "project_concurrency_limit"
 	case service.ErrQueueFull:

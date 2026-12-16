@@ -20,6 +20,7 @@ type OverviewService struct {
 }
 
 type CallCounts struct {
+	Partial           int      `json:"partial"`
 	Total             int      `json:"total"`
 	Success           int      `json:"success"`
 	Failed            int      `json:"failed"`
@@ -59,6 +60,9 @@ func (counts *CallCounts) add(sample repository.CallSample) {
 	case "success":
 		counts.Success++
 		counts.durationMS += sample.DurationMS
+	case "partial":
+		counts.Partial++
+		counts.durationMS += sample.DurationMS
 	case "failed":
 		counts.Failed++
 		counts.durationMS += sample.DurationMS
@@ -71,7 +75,7 @@ func (counts *CallCounts) add(sample repository.CallSample) {
 }
 
 func (counts *CallCounts) finish() {
-	completed := counts.Success + counts.Failed
+	completed := counts.Success + counts.Failed + counts.Partial
 	if completed > 0 {
 		rate := float64(counts.Success) * 100 / float64(completed)
 		counts.SuccessRate = &rate

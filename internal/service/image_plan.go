@@ -1,0 +1,213 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/basketikun/chatgpt2api/internal/config"
+	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
+)
+
+func ImageContextError(cause error) *ImageError {
+	e := &ImageError{Err: cause, Type: "server_error", Status: http.StatusGatewayTimeout, Code: "request_budget_exceeded"}
+	switch {
+	case errors.Is(cause, ErrAdminCancelled):
+		e.Code = "admin_cancelled"
+		e.Status = http.StatusConflict
+	case errors.Is(cause, context.Canceled):
+		e.Code = "request_context_cancelled"
+		e.Status = http.StatusRequestTimeout
+	case errors.Is(cause, context.DeadlineExceeded):
+		e.Code = "request_deadline_exceeded"
+	}
+	return e
+}
+
+type imagePlan struct {
+	settings config.ImageSettings
+	result   context.Context
+	generate context.Context
+	partial  bool
+	arrived  time.Time
+}
+
+func (s *AIService) imagePlan(ctx context.Context, log *CallLog, count int) (imagePlan, func()) {
+	slot, _ := ctx.Value(slotKey{}).(*Reservation)
+	p := imagePlan{settings: s.config.ImageSnapshot(), arrived: time.Now()}
+	task := false
+	if slot != nil {
+		ctx = slot.EnableImageBudget()
+		p.settings = slot.settings
+		p.arrived = slot.at
+		task = slot.info.Source == "创作台"
+		slot.limiter.mu.Lock()
+		slot.Total = count
+		slot.LogID = log.id
+		slot.Stage = "选择账号"
+		slot.stages = make([]string, count)
+		for i := range slot.stages {
+			slot.stages[i] = slot.Stage
+		}
+		slot.limiter.mu.Unlock()
+		log.slot = slot
+		log.Update(map[string]any{"request_id": slot.ID, "queue_ms": slot.queueMillis(), "budget_until": slot.Until})
+	}
+	seconds := p.settings.APIBudget
+	p.partial = p.settings.APIPartial
+	if task {
+		seconds = p.settings.TaskBudget
+		p.partial = p.settings.TaskPartial
+	}
+	var stop, finish context.CancelFunc
+	p.result, stop = context.WithDeadlineCause(ctx, p.arrived.Add(time.Duration(seconds)*time.Second), ErrImageBudget)
+	end, _ := p.result.Deadline()
+	p.generate, finish = context.WithDeadlineCause(p.result, end.Add(-time.Duration(p.settings.ResultReserve)*time.Second), ErrImageBudget)
+	return p, func() { finish(); stop() }
+}
+
+func delayRetry(ctx context.Context, n int) error {
+	timer := time.NewTimer(time.Duration(1<<min(n, 3)) * 250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-timer.C:
+		return nil
+	}
+}
+
+// A transfer failure must never trigger a new generation. Both transfer stages
+// and generation retries share a per-picture ceiling.
+func retryTransfer(ctx context.Context, limit int, budget *int, name string, log *CallLog, index int, op func() error) error {
+	for n := 0; ; n++ {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		err := op()
+		if err == nil {
+			return nil
+		}
+		var upstream *chatgpt.UpstreamHTTPError
+		if n >= limit || *budget <= 0 || errors.Is(err, context.Canceled) || (errors.As(err, &upstream) && (upstream.StatusCode < 500 || upstream.RetryAfter != "")) {
+			return err
+		}
+		if e := delayRetry(ctx, n); e != nil {
+			return e
+		}
+		*budget--
+		log.Add(name+"重试", map[string]any{"position": index, "attempt": n + 1})
+	}
+}
+
+type imageAttempt func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError)
+
+func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResult, *ImageError) {
+	attempted := make(map[string]bool)
+	retry := imageRetry{limit: p.settings.AccountRetries}
+	left, polls := retry.limit, 0
+	for {
+		if cause := context.Cause(p.generate); cause != nil {
+			return ImageResult{}, ImageContextError(cause)
+		}
+		result, again, err := attempt(p.generate, index, attempted, retry, &left)
+		if err == nil {
+			result.Position = index
+			return result, nil
+		}
+		if cause := context.Cause(p.result); cause != nil {
+			return ImageResult{}, ImageContextError(cause)
+		}
+		if cause := context.Cause(p.generate); cause != nil && err.Code != "image_download_failed" && err.Code != "image_save_failed" {
+			return ImageResult{}, ImageContextError(cause)
+		}
+		if err.Code == "image_poll_timeout" {
+			log.Add("图片轮询超时", map[string]any{"position": index, "error_code": err.Code})
+			polls++
+		}
+		if !again {
+			return ImageResult{}, err
+		}
+		if left <= 0 || (err.Code == "image_poll_timeout" && polls > p.settings.PollRetries) {
+			log.Add("已达重试上限", map[string]any{"position": index, "error_code": err.Code})
+			return ImageResult{}, err
+		}
+		end, _ := p.generate.Deadline()
+		minimum := time.Duration(p.settings.RetryMinimum) * time.Second
+		if time.Until(end) >= minimum {
+			if e := delayRetry(p.generate, retry.number); e != nil {
+				return ImageResult{}, ImageContextError(e)
+			}
+		}
+		if time.Until(end) < minimum {
+			log.Add("剩余重试时间不足", map[string]any{"position": index, "error_code": err.Code})
+			return ImageResult{}, &ImageError{Status: 504, Type: "server_error", Code: "insufficient_retry_budget", Err: errors.New("剩余时间不足以重新生成图片")}
+		}
+		if !retry.advance(p.generate, err, again) {
+			return ImageResult{}, err
+		}
+		left--
+	}
+}
+
+// Keep original positions, even when an earlier picture failed or finished last.
+func (p imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
+	items := make([]ImageResult, count)
+	failures := make([]*ImageError, count)
+	var group sync.WaitGroup
+	for i := range count {
+		group.Go(func() {
+			items[i], failures[i] = p.one(i, log, attempt)
+			if e := failures[i]; e != nil {
+				log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
+			}
+		})
+	}
+	group.Wait()
+	var first *ImageError
+	saved := make([]ImageResult, 0, count)
+	for i, e := range failures {
+		if e == nil {
+			saved = append(saved, items[i])
+		} else if first == nil {
+			first = e
+		}
+	}
+	return saved, first
+}
+
+func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *ImageError) ([]ImageResult, error) {
+	if cause := context.Cause(p.result); errors.Is(cause, ErrAdminCancelled) || errors.Is(cause, context.Canceled) {
+		err = ImageContextError(cause)
+	}
+	urls := make([]string, 0, len(results))
+	for _, result := range results {
+		urls = append(urls, result.URL)
+	}
+	detail := map[string]any{"urls": urls, "requested_count": count, "saved_count": len(results), "total_ms": time.Since(p.arrived).Milliseconds()}
+	if err != nil {
+		detail["error"], detail["error_code"], detail["http_status"] = err.Error(), err.Code, err.Status
+		if err.AccountEmail != "" {
+			detail["account_email"] = err.AccountEmail
+		}
+		if err.ConversationID != "" {
+			detail["conversation_id"] = err.ConversationID
+		}
+		if !err.RetryAt.IsZero() {
+			detail["retry_at"] = err.RetryAt.Format(time.RFC3339)
+		}
+		if len(results) == 0 || !p.partial || err.Code == "admin_cancelled" || err.Code == "request_context_cancelled" {
+			log.Save("调用失败", "failed", detail)
+			return nil, err
+		}
+		detail["failed_http_status"] = err.Status
+		detail["http_status"] = 200
+		log.Save(fmt.Sprintf("部分成功 %d/%d", len(results), count), "partial", detail)
+	} else {
+		log.Save("调用完成", "success", detail)
+	}
+	return results, nil
+}

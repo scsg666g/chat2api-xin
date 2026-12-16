@@ -13,7 +13,7 @@ type CallSample struct {
 }
 
 func (r *Repository) CallSamples(ctx context.Context, start time.Time, end time.Time) ([]CallSample, error) {
-	query := r.db.WithContext(ctx).Model(&Log{}).Select("time", "status", "model", "duration_ms").Where("status IN ?", []string{"success", "failed", "interrupted", "running"})
+	query := r.db.WithContext(ctx).Model(&Log{}).Select("time", "status", "model", "duration_ms").Where("status IN ?", []string{"success", "partial", "failed", "interrupted", "running"})
 	if r.db.Dialector.Name() == "sqlite" {
 		// julianday rounds at sub-millisecond boundaries. Leave room for
 		// the exact time comparisons made while building the overview.

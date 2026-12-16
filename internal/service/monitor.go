@@ -24,6 +24,7 @@ type RequestInfo struct {
 }
 
 type LiveRequest struct {
+	progress
 	RequestInfo
 	Started  int64 `json:"started"`
 	Deadline int64 `json:"deadline,omitempty"`
@@ -66,7 +67,7 @@ func (l *RequestLimiter) peakLocked(now time.Time) {
 	b.Waiting = max(b.Waiting, l.pending.Len())
 }
 
-func (l *RequestLimiter) recordLocked(info RequestInfo, entered time.Time, wait time.Duration, result string) {
+func (l *RequestLimiter) recordLocked(id string, info RequestInfo, entered time.Time, wait time.Duration, result string) {
 	b := l.stats.bucket(entered)
 	switch result {
 	case "granted":
@@ -84,7 +85,7 @@ func (l *RequestLimiter) recordLocked(info RequestInfo, entered time.Time, wait 
 		l.stats.storageError = "排队记录缓冲已满，部分明细未保存"
 		return
 	}
-	l.stats.records = append(l.stats.records, repository.QueueRecord{Entered: entered.UnixMilli(), Kind: info.Kind, Source: info.Source, Model: info.Model, Result: result, WaitMS: max(0, wait.Milliseconds())})
+	l.stats.records = append(l.stats.records, repository.QueueRecord{RequestID: id, Entered: entered.UnixMilli(), Kind: info.Kind, Source: info.Source, Model: info.Model, Result: result, WaitMS: max(0, wait.Milliseconds())})
 }
 
 func (r *Reservation) finishLocked(result string, now time.Time) {
@@ -95,7 +96,7 @@ func (r *Reservation) finishLocked(result string, now time.Time) {
 	if result == "granted" {
 		now = r.started
 	}
-	r.limiter.recordLocked(r.info, r.entered, now.Sub(r.entered), result)
+	r.limiter.recordLocked(r.ID, r.info, r.entered, now.Sub(r.entered), result)
 }
 
 func (l *RequestLimiter) Counts() (int, int) {
@@ -116,11 +117,11 @@ func (l *RequestLimiter) Snapshot() MonitorSnapshot {
 		StorageError: l.stats.storageError,
 	}
 	for r := range l.running {
-		out.Running = append(out.Running, LiveRequest{RequestInfo: r.info, Started: r.started.UnixMilli()})
+		out.Running = append(out.Running, LiveRequest{progress: r.progress, RequestInfo: r.info, Started: r.started.UnixMilli()})
 	}
 	for e := l.pending.Front(); e != nil; e = e.Next() {
 		r := e.Value.(*Reservation)
-		out.Waiting = append(out.Waiting, LiveRequest{RequestInfo: r.info, Started: r.entered.UnixMilli(), Deadline: r.deadline.UnixMilli()})
+		out.Waiting = append(out.Waiting, LiveRequest{progress: r.progress, RequestInfo: r.info, Started: r.entered.UnixMilli(), Deadline: r.deadline.UnixMilli()})
 	}
 	for key, b := range l.stats.minutes {
 		if key < day {

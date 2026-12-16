@@ -38,6 +38,7 @@ func (h *TaskHandler) list(c *gin.Context) {
 	writeResult(c, gin.H{"items": result, "missing_ids": missing}, err)
 }
 func (h *TaskHandler) imageGeneration(c *gin.Context) {
+	c.Request = c.Request.WithContext(h.service.ImageArrival(c.Request.Context()))
 	var body ImageGenerationRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
 		writeError(c, http.StatusBadRequest, errors.New("请填写图片描述"))
@@ -57,6 +58,7 @@ func (h *TaskHandler) imageGeneration(c *gin.Context) {
 	writeTask(c, item, err)
 }
 func (h *TaskHandler) imageEdit(c *gin.Context) {
+	c.Request = c.Request.WithContext(h.service.ImageArrival(c.Request.Context()))
 	request, err := parseImageRequest(c)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
@@ -70,7 +72,7 @@ func (h *TaskHandler) imageEdit(c *gin.Context) {
 	writeTask(c, item, err)
 }
 func writeTask(c *gin.Context, item repository.Task, err error) {
-	if err == service.ErrRequestConcurrency || err == service.ErrQueueFull {
+	if err == service.ErrImageBudget || err == service.ErrRequestConcurrency || err == service.ErrQueueFull {
 		writeRequestConcurrencyError(c, err)
 		return
 	}

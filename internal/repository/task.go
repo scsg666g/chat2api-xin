@@ -138,11 +138,11 @@ func (r *Repository) FailRunningTasks(ctx context.Context, now time.Time) error 
 
 func (r *Repository) DeleteFinishedTasksBefore(ctx context.Context, cutoff time.Time) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		ids := tx.Model(&Task{}).Select("id").Where("status IN ? AND updated_at < ?", []string{"success", "error"}, cutoff)
+		ids := tx.Model(&Task{}).Select("id").Where("status IN ? AND updated_at < ?", []string{"success", "partial", "error"}, cutoff)
 		if err := tx.Where("task_id IN (?)", ids).Delete(&TaskResult{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("status IN ? AND updated_at < ?", []string{"success", "error"}, cutoff).Delete(&Task{}).Error
+		return tx.Where("status IN ? AND updated_at < ?", []string{"success", "partial", "error"}, cutoff).Delete(&Task{}).Error
 	})
 }
 

@@ -22,13 +22,14 @@ type QueueMinute struct {
 }
 
 type QueueRecord struct {
-	ID      int64  `gorm:"primaryKey;autoIncrement" json:"id"`
-	Entered int64  `gorm:"index" json:"entered"`
-	Kind    string `gorm:"size:64" json:"kind"`
-	Source  string `gorm:"size:16" json:"source"`
-	Model   string `gorm:"size:128" json:"model"`
-	Result  string `gorm:"size:16;index" json:"result"`
-	WaitMS  int64  `json:"wait_ms"`
+	RequestID string `gorm:"size:36" json:"request_id"`
+	ID        int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	Entered   int64  `gorm:"index" json:"entered"`
+	Kind      string `gorm:"size:64" json:"kind"`
+	Source    string `gorm:"size:16" json:"source"`
+	Model     string `gorm:"size:128" json:"model"`
+	Result    string `gorm:"size:16;index" json:"result"`
+	WaitMS    int64  `json:"wait_ms"`
 }
 
 func (r *Repository) QueueMinutes(ctx context.Context, since int64) ([]QueueMinute, error) {
@@ -50,6 +51,9 @@ func (r *Repository) SaveQueue(ctx context.Context, rows []QueueMinute, events [
 			}
 		}
 		if pruneBefore > 0 {
+			if err := tx.Where("finished < ?", pruneBefore).Delete(&ImageMetric{}).Error; err != nil {
+				return err
+			}
 			if err := tx.Where("minute < ?", pruneBefore).Delete(&QueueMinute{}).Error; err != nil {
 				return err
 			}
