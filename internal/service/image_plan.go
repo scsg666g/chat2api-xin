@@ -114,6 +114,16 @@ type imageRetryPool struct {
 	pending int
 }
 
+// Snapshot only: a lookup must not consume or reserve a shared retry.
+func (b *imageRetryPool) available(first bool) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.left > 0 && (first || b.left > b.pending)
+}
+
 func (b *imageRetryPool) take(first bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

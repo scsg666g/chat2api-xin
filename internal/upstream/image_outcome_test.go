@@ -126,3 +126,31 @@ func TestCancelTextConfirmation(t *testing.T) {
 		}
 	})
 }
+
+func TestImageProcessingRequiresLiveSignal(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{imageSnapshot(imageTurnUser, imageTurnRunning), true},
+		{`{"async_status":"in_progress"}`, true},
+		{`{"async_status":"unknown"}`, false},
+		{imageSnapshot(imageTurnRunning, imageTurnUser, imageTurnText), false},
+		{imageSnapshot(imageTurnCall), false},
+		{imageSnapshot(strings.Replace(imageTurnResult, `"generation":true`, `"generation":false`, 1)), false},
+		{imageSnapshot(`{"author":{"role":"tool","name":"other"},"status":"running"}`), false},
+	} {
+		m := &probeTransport{statuses: []int{200, 503, 200}, body: tc.body}
+		probe := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("task")
+		if _, err := probe.Check(t.Context(), true); err != nil || probe.ImageProcessing() != tc.want {
+			t.Fatal(tc, err)
+		}
+		if _, err := probe.Check(t.Context(), true); !TransientImageQuery(err) || probe.ImageProcessing() != tc.want {
+			t.Fatal("transient GET lost snapshot", tc, err)
+		}
+		m.body = imageSnapshot(imageTurnResult)
+		if ids, err := probe.Check(t.Context(), true); err != nil || len(ids) != 1 || probe.ImageProcessing() {
+			t.Fatal("completed turn", ids, err)
+		}
+	}
+}

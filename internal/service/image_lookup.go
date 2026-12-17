@@ -16,6 +16,7 @@ type imageLookup interface {
 	Poll(context.Context) ([]string, error)
 	Stats() (int, string)
 	ImageActive() bool
+	ImageProcessing() bool
 }
 
 type imageReply struct {
@@ -50,6 +51,7 @@ func imageRefusal(text string) bool {
 func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply imageReply, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
 	start := time.Now()
 	source := "正常轮询"
+	var extra *pollExtension
 	defer func() {
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {
@@ -66,6 +68,11 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			if errors.As(err, &failure) {
 				fields["http_status"] = failure.StatusCode
 			}
+		}
+		if extra != nil {
+			fields["extension_ms"] = time.Since(extra.start).Milliseconds()
+			fields["extension_checks"] = checks - extra.before
+			fields["retry_eligible"] = extra.retryEligible && p.shared.available(retry.number == 0)
 		}
 		log.Add("图片查询结束", fields)
 	}()
@@ -96,36 +103,54 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	source = "正常轮询"
 	log.Add("开始轮询上游图片", map[string]any{"position": index, "generation_round": retry.number + 1})
 	ids, err = probe.Poll(ctx)
-	if err == nil && len(ids) == 0 {
-		return nil, chatgpt.ErrImageStream
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
 	}
-	if !errors.Is(err, chatgpt.ErrImagePollTimeout) || !p.settings.PollRecheck {
+	if err == nil {
+		if len(ids) == 0 {
+			return nil, chatgpt.ErrImageStream
+		}
+		return ids, nil
+	}
+	timeout := errors.Is(err, chatgpt.ErrImagePollTimeout)
+	// After transport retries have run out, allow at most one single-shot GET.
+	// Never replay the generation POST or retry explicit refusals and rate limits.
+	if !timeout && (!p.settings.AdaptivePoll || !chatgpt.TransientImageQuery(err)) {
 		return ids, err
 	}
-
-	// If a regeneration would still be possible, do not spend its minimum
-	// budget or its retry backoff on this optional final check.
-	wait := time.Duration(p.settings.RecheckWait) * time.Second
-	const queryLimit = 3 * time.Second
-	end, _ := ctx.Deadline()
-	guard := time.Duration(p.settings.RetryMinimum)*time.Second + retryDelay(retry.number)
-	if retry.number < retry.limit && retry.polls < p.settings.PollRetries && time.Until(end) >= guard {
-		end = end.Add(-guard - 250*time.Millisecond)
+	end, eligible := p.lookupDeadline(ctx, retry, timeout)
+	if timeout && probe.ImageProcessing() {
+		log.Add("正常轮询超时，工具仍在处理", map[string]any{"position": index, "generation_round": retry.number + 1})
+		seconds := p.settings.ActivePollExtend
+		if retry.number > 0 {
+			seconds = p.settings.RetryPollExtend
+		}
+		if p.settings.AdaptivePoll && seconds > 0 && time.Until(end) >= time.Second {
+			source = "延长轮询"
+			before, _ := probe.Stats()
+			extra = &pollExtension{start: time.Now(), before: before, retryEligible: eligible}
+			deadline := extra.start.Add(time.Duration(seconds) * time.Second)
+			if end.Before(deadline) {
+				deadline = end
+			}
+			return p.extendImage(ctx, probe, index, retry, log, deadline)
+		}
 	}
+	if !p.settings.PollRecheck {
+		return nil, err
+	}
+	wait := time.Duration(p.settings.RecheckWait) * time.Second
 	if time.Until(end) < wait+queryLimit {
 		source = "预算不足，跳过复查"
 		return nil, err
 	}
-	log.Add("等待原会话复查", map[string]any{"position": index, "recheck_wait_secs": p.settings.RecheckWait})
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	case <-timer.C:
+	reason := "等待原会话复查"
+	if !timeout {
+		reason = "查询异常，等待原会话复查"
 	}
-	if ctx.Err() != nil {
-		return nil, context.Cause(ctx)
+	log.Add(reason, map[string]any{"position": index, "generation_round": retry.number + 1, "recheck_wait_secs": p.settings.RecheckWait})
+	if cause := waitLookup(ctx, wait); cause != nil {
+		return nil, cause
 	}
 	if time.Until(end) <= 0 {
 		source = "预算不足，跳过复查"
@@ -138,15 +163,91 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
-	if checkErr != nil {
-		// A transient read failure must not reset the poll retry ceiling.
-		if !imageRetryable(newImageError(checkErr)) {
-			return nil, checkErr
+	if len(ids) > 0 {
+		return ids, nil
+	}
+	if checkErr != nil && !imageRetryable(newImageError(checkErr)) {
+		return nil, checkErr
+	}
+	// A transient read failure must not reset the poll retry ceiling.
+	return nil, err
+}
+
+const queryLimit = 3 * time.Second
+
+type pollExtension struct {
+	start         time.Time
+	before        int
+	retryEligible bool
+}
+
+// The generation deadline already excludes time reserved for downloads/saves.
+// Protect a possible retry plus its backoff, but use the remaining generation
+// budget for the original task when another attempt is no longer possible.
+func (p imagePlan) lookupDeadline(ctx context.Context, retry imageRetry, timeout bool) (time.Time, bool) {
+	end, _ := ctx.Deadline()
+	guard := time.Duration(p.settings.RetryMinimum)*time.Second + retryDelay(retry.number)
+	if retry.number < retry.limit && (!timeout || retry.polls < p.settings.PollRetries) && time.Until(end) >= guard && p.shared.available(retry.number == 0) {
+		return end.Add(-guard - 250*time.Millisecond), true
+	}
+	return end, false
+}
+
+func waitLookup(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return context.Cause(ctx)
+}
+
+// Reuse the same probe, account and turn. No new initial wait, transport retry,
+// endpoint fallback or extra final recheck is stacked on this bounded window.
+func (p imagePlan) extendImage(ctx context.Context, probe imageLookup, index int, retry imageRetry, log *CallLog, end time.Time) ([]string, error) {
+	window, cancel := context.WithDeadlineCause(ctx, end, chatgpt.ErrImagePollTimeout)
+	defer cancel()
+	log.Add("开始延长轮询", map[string]any{"position": index, "generation_round": retry.number + 1, "extension_limit_ms": max(0, time.Until(end).Milliseconds())})
+	interval := max(250*time.Millisecond, time.Duration(p.settings.PollIntervalSeconds*float64(time.Second)))
+	for n := 1; ; n++ {
+		remaining := time.Until(end)
+		if remaining <= 0 {
+			break
 		}
-		return nil, chatgpt.ErrImagePollTimeout
+		// Leave room for the final GET even if the configured interval is longer
+		// than the window. Its latency counts against the same hard deadline.
+		wait := min(interval, remaining-min(time.Second, remaining/2))
+		last := remaining-wait <= time.Second
+		if err := waitLookup(window, wait); err != nil {
+			return nil, err
+		}
+		if time.Until(end) <= 0 {
+			break
+		}
+		check, stop := context.WithTimeout(window, queryLimit)
+		ids, err := probe.Check(check, true)
+		stop()
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		if len(ids) > 0 {
+			return ids, nil
+		}
+		if err != nil && !chatgpt.TransientImageQuery(err) {
+			if window.Err() != nil && errors.Is(err, context.Canceled) {
+				break
+			}
+			return nil, err
+		}
+		_, state := probe.Stats()
+		log.Add("延长轮询复查", map[string]any{"position": index, "generation_round": retry.number + 1, "extension_check": n, "lookup_state": state})
+		if last || (err == nil && !probe.ImageProcessing()) {
+			break
+		}
 	}
-	if len(ids) == 0 {
-		return nil, chatgpt.ErrImagePollTimeout
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
 	}
-	return ids, nil
+	return nil, chatgpt.ErrImagePollTimeout
 }

@@ -8,12 +8,13 @@ import (
 // One snapshot of the current user turn. Never log assistant text or use it
 // as a generated image. A final text answer needs a second matching read.
 type imageObservation struct {
-	ids     []string
-	state   string
-	err     error
-	task    bool
-	active  bool
-	textKey [sha256.Size]byte
+	ids        []string
+	state      string
+	err        error
+	task       bool
+	active     bool
+	processing bool
+	textKey    [sha256.Size]byte
 }
 
 func imageRole(m map[string]any) string {
@@ -100,6 +101,8 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	out := imageObservation{state: "未发现生成工具结果"}
 	switch detail["async_status"] {
 	case nil, "", false, "completed", "finished", "finished_successfully":
+	case "in_progress", "pending", "running", "processing", "queued":
+		out.active, out.processing = true, true
 	default:
 		out.active = true
 	}
@@ -141,6 +144,11 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		if (running && (tool || role == "tool" || imageToolName(recipient))) ||
 			(meta["image_gen_async"] == true && m["status"] == nil) {
 			out.active = true
+			// Unknown async states and incomplete pointers block early rejection,
+			// but only a live image tool warrants an additional polling window.
+			if tool || imageToolName(recipient) {
+				out.processing = true
+			}
 		}
 		out.collectPointers(content, tool || role == "tool", seen)
 	}

@@ -30,6 +30,7 @@ func (m *lookupStub) Check(ctx context.Context, once bool) ([]string, error) {
 	return m.early, nil
 }
 func (m *lookupStub) Poll(context.Context) ([]string, error) { m.polls++; return m.polled, m.pollErr }
+func (m *lookupStub) ImageProcessing() bool                  { return m.active }
 func (m *lookupStub) ImageActive() bool                      { return m.active }
 func (m *lookupStub) Stats() (int, string)                   { return m.checks + m.polls + m.rechecks, "test" }
 

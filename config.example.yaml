@@ -87,9 +87,13 @@ image:
   result_reserve_secs: 10
   retry_min_secs: 60
   poll_retries: 1
-  # 每轮超时后，原账号仅额外查一次；等待 0 至 30 秒，受生成预算约束。
+  # 仅在正常轮询超时且上游仍在处理时，继续查询同一会话。首轮和重试轮分别为 0 至 60 秒。
+  adaptive_poll_enabled: true
+  active_poll_extend_secs: 15
+  retry_poll_extend_secs: 0
+  # 未使用延长轮询时，超时后用原账号复查一次；等待 0 至 30 秒，受生成预算约束。
   poll_recheck: true
-  recheck_wait_secs: 5
+  recheck_wait_secs: 3
   # 同一多图请求共享重新生成次数。0 自动按请求张数分配，不影响单图、下载或保存。
   shared_retries: true
   multi_retries: 0

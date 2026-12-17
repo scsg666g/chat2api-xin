@@ -16,7 +16,8 @@ func (l *CallLog) saveMetric(status string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	err := l.service.repo.SaveImageMetric(ctx, repository.ImageMetric{
-		Finished: time.Now().Unix(), Duration: duration, Status: status, Reason: reason,
+		PollMetrics: l.polling,
+		Finished:    time.Now().Unix(), Duration: duration, Status: status, Reason: reason,
 		Retries: l.retries, PollTimeouts: l.pollTimeouts, Saved: saved,
 		DirectHits: l.directHits, Rechecks: l.rechecks, RecheckHits: l.recheckHits, SharedStops: l.sharedStops,
 	})
@@ -26,6 +27,7 @@ func (l *CallLog) saveMetric(status string) {
 }
 
 type ImageQuality struct {
+	repository.PollMetrics
 	DirectHits   int            `json:"direct_hits"`
 	Rechecks     int            `json:"rechecks"`
 	RecheckHits  int            `json:"recheck_hits"`
@@ -61,6 +63,18 @@ func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
 		q.Buckets[i]++
 		q.PollTimeouts += m.PollTimeouts
 		q.DirectHits += m.DirectHits
+		q.NormalHits += m.NormalHits
+		q.ActiveTimeouts += m.ActiveTimeouts
+		q.Extensions += m.Extensions
+		q.ExtensionHits += m.ExtensionHits
+		q.ExtensionMS += m.ExtensionMS
+		q.ExtensionTimeouts += m.ExtensionTimeouts
+		q.ExtensionRefusals += m.ExtensionRefusals
+		q.AvoidedRetries += m.AvoidedRetries
+		q.PollRetryImages += m.PollRetryImages
+		q.PollRetrySaved += m.PollRetrySaved
+		q.GenerationAttempts += m.GenerationAttempts
+		q.StoredImages += m.StoredImages
 		q.Rechecks += m.Rechecks
 		q.RecheckHits += m.RecheckHits
 		q.SharedStops += m.SharedStops

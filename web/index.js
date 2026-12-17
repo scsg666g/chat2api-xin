@@ -1706,7 +1706,18 @@ const LOG_STATUS = {
   success: { label: "完成", title: "调用完成", icon: "circle-check", tone: "text-success", badge: "badge-success", bar: "progress-success" },
 };
 
+function imageEventTitle(event) {
+  const d = event.detail;
+  const prefix = d?.position != null ? `图片 ${d.position + 1} · ` : "";
+  if (d?.lookup_source === "延长轮询") {
+    const result = d.error_code ? (imageReasons[d.error_code] || d.lookup_state) : "已获取图片";
+    return `${prefix}延长轮询 · ${result} · ${monitorSeconds(d.extension_ms)}`;
+  }
+  return prefix + event.message;
+}
+
 const LOG_FIELDS = {
+  extension_limit_ms: "延长上限（毫秒）", extension_ms: "实际延长（毫秒）", extension_check: "延长查询序号", extension_checks: "延长查询次数", retry_eligible: "具备重试预算",
   generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
   upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",
   request_id: "请求 ID", queue_ms: "排队（毫秒）", total_ms: "总耗时（毫秒）", budget_until: "截止时间（毫秒时间戳）",
@@ -1867,6 +1878,17 @@ Alpine.data("monitor", () => {
       const q = this.quality;
       if (!q) return [];
       const rate = (n, d) => d ? (n * 100 / d).toFixed(1) + "%" : "—";
+      if (this.section === "polling" && q.extensions == null) return [["智能轮询", "需升级后端"]];
+      if (this.section === "polling") return [
+        ["提前获取图片", q.direct_hits], ["正常轮询获取", q.normal_hits], ["超时仍在处理", q.active_timeouts], ["单次复查获取", q.recheck_hits],
+        ["延长轮询", q.extensions], ["延长后获取", q.extension_hits], ["延长命中率", rate(q.extension_hits, q.extensions)],
+        ["平均延长耗时", q.extensions ? monitorSeconds(q.extension_ms / q.extensions) : "—"],
+        ["延长后仍超时", q.extension_timeouts], ["延长中明确拒绝或无图", q.extension_refusals], ["预计避免重试", q.avoided_retries],
+        ["超时换号后保存率", rate(q.poll_retry_saved, q.poll_retry_images)],
+        ["上游生成尝试", q.generation_attempts], ["已保存图片", q.stored_images],
+        ["每张保存图生成尝试", q.stored_images ? (q.generation_attempts / q.stored_images).toFixed(2) : "—"],
+        ["超时换号后保存", `${q.poll_retry_saved} / ${q.poll_retry_images}`],
+      ];
       if (this.section === "retry") return [
         ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
         ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
@@ -1877,6 +1899,7 @@ Alpine.data("monitor", () => {
     },
     reason: (code) => imageReasons[code] || code,
     seconds: monitorSeconds,
+    eventTitle: imageEventTitle,
     percent(item) { return item.until ? Math.min(100, Math.max(0, (this.now - item.arrived) * 100 / Math.max(1, item.until - item.arrived))) : 0; },
     category(item) {
       if (this.percent(item) >= 90) return "即将超时";
@@ -2059,6 +2082,7 @@ Alpine.data("logs", () => {
     refreshedAt: "",
     loadedRange: "",
     deletingRange: false,
+    eventTitle: imageEventTitle,
     label: (key) => LOG_FIELDS[key] ?? key,
     status: (log) => LOG_STATUS[log.detail.status],
     cooldownLabel(log) {
@@ -2186,7 +2210,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -2206,10 +2230,14 @@ Alpine.data("settings", () => ({
   egressModes: [["direct", "直连"], ["single_proxy", "单代理 / WARP"]],
   clearanceModes: [["none", "不启用"], ["manual", "手动 Cookie"], ["flaresolverr", "FlareSolverr"]],
   imageSwitches: [
-    ["image_poll_recheck", "超时后原会话复查", "每轮超时后，用原账号确认一次图片是否已生成。"],
+    ["image_poll_recheck", "超时后原会话复查", "未延长的超时轮次复查一次。开启智能轮询时，临时查询故障也可复查一次。"],
     ["image_shared_retries", "多图共享重试限制", "仅同一请求中的多张图共享额度。创作台拆分的单图任务独立计算。"],
     ["image_api_partial", "API 允许部分成功"],
     ["image_task_partial", "创作台允许部分成功"],
+  ],
+  adaptiveNumbers: [
+    { key: "image_active_poll_extend_secs", label: "首轮延长上限", desc: "仅在上游仍在处理时延长，取得图片后立即结束。0 为不延长。", max: 60 },
+    { key: "image_retry_poll_extend_secs", label: "重试轮延长上限", desc: "每次重新生成后的延长上限。0 为不延长。", max: 60 },
   ],
   imageNumbers: [
     { key: "image_retention_days", label: "图片保留时间", desc: "超过该天数的生成图片会被自动清理。", unit: "天" },
@@ -2218,7 +2246,7 @@ Alpine.data("settings", () => ({
     { key: "image_result_reserve_secs", label: "结果处理预留", desc: "从总预算中预留给下载、保存和返回。", unit: "秒" },
     { key: "image_poll_initial_wait_secs", label: "首次轮询等待", desc: "上游提交完成至首次查询的等待时间。", unit: "秒", step: "any" },
     { key: "image_poll_interval_secs", label: "轮询间隔", desc: "相邻两次查询之间的等待时间。", unit: "秒", step: "any" },
-    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "不含首次等待与超时后的原会话复查。", unit: "秒" },
+    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "不含首次等待、延长轮询和单次复查。", unit: "秒" },
     { key: "image_account_concurrency", label: "单账号图片并发", desc: "同一账号同时进行的图片任务数量上限。", unit: "个" },
     { key: "image_account_retries", label: "单图重试总上限", desc: "重新生成、下载和保存共用次数。0 为禁用重试。", unit: "次" },
     { key: "image_retry_min_secs", label: "重试最小剩余时间", desc: "扣除预留后低于此值，不再重新生成。", unit: "秒" },
@@ -2244,6 +2272,9 @@ Alpine.data("settings", () => ({
   async load() {
     try {
       const { config } = await api("/api/settings");
+      // Minimal installations may start with only an admin key and no proxy block.
+      config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
+      config.proxy_runtime.clearance ??= { mode: "none" };
       this.config = config;
       this.saved = JSON.parse(JSON.stringify(config));
       this.results = {};
@@ -2283,7 +2314,7 @@ Alpine.data("settings", () => ({
     for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
     }
-    for (const { key, label, max } of this.imageNumbers) {
+    for (const { key, label, max } of [...this.imageNumbers, ...this.adaptiveNumbers]) {
       if (max != null && fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0 || this.config[key] > max)) {
         throw new Error(`${label}必须是 0 至 ${max} 之间的整数`);
       }

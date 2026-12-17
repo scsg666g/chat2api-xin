@@ -80,19 +80,22 @@ type AccountSettings struct {
 }
 
 type ImageSettings struct {
-	APIBudget       int  `yaml:"api_budget_secs" json:"api_budget_secs"`
-	TaskBudget      int  `yaml:"task_budget_secs" json:"task_budget_secs"`
-	ResultReserve   int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
-	RetryMinimum    int  `yaml:"retry_min_secs" json:"retry_min_secs"`
-	PollRetries     int  `yaml:"poll_retries" json:"poll_retries"`
-	PollRecheck     bool `yaml:"poll_recheck" json:"poll_recheck"`
-	RecheckWait     int  `yaml:"recheck_wait_secs" json:"recheck_wait_secs"`
-	SharedRetries   bool `yaml:"shared_retries" json:"shared_retries"`
-	MultiRetries    int  `yaml:"multi_retries" json:"multi_retries"`
-	DownloadRetries int  `yaml:"download_retries" json:"download_retries"`
-	SaveRetries     int  `yaml:"save_retries" json:"save_retries"`
-	APIPartial      bool `yaml:"api_partial" json:"api_partial"`
-	TaskPartial     bool `yaml:"task_partial" json:"task_partial"`
+	APIBudget        int  `yaml:"api_budget_secs" json:"api_budget_secs"`
+	TaskBudget       int  `yaml:"task_budget_secs" json:"task_budget_secs"`
+	ResultReserve    int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
+	RetryMinimum     int  `yaml:"retry_min_secs" json:"retry_min_secs"`
+	PollRetries      int  `yaml:"poll_retries" json:"poll_retries"`
+	AdaptivePoll     bool `yaml:"adaptive_poll_enabled" json:"adaptive_poll_enabled"`
+	ActivePollExtend int  `yaml:"active_poll_extend_secs" json:"active_poll_extend_secs"`
+	RetryPollExtend  int  `yaml:"retry_poll_extend_secs" json:"retry_poll_extend_secs"`
+	PollRecheck      bool `yaml:"poll_recheck" json:"poll_recheck"`
+	RecheckWait      int  `yaml:"recheck_wait_secs" json:"recheck_wait_secs"`
+	SharedRetries    bool `yaml:"shared_retries" json:"shared_retries"`
+	MultiRetries     int  `yaml:"multi_retries" json:"multi_retries"`
+	DownloadRetries  int  `yaml:"download_retries" json:"download_retries"`
+	SaveRetries      int  `yaml:"save_retries" json:"save_retries"`
+	APIPartial       bool `yaml:"api_partial" json:"api_partial"`
+	TaskPartial      bool `yaml:"task_partial" json:"task_partial"`
 
 	RetentionDays          int          `yaml:"retention_days" json:"retention_days"`
 	PollTimeoutSeconds     int          `yaml:"poll_timeout_secs" json:"poll_timeout_secs"`
@@ -155,7 +158,7 @@ func Load(path string) (*Config, error) {
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
-			PollRecheck: true, RecheckWait: 5, SharedRetries: true,
+			AdaptivePoll: true, ActivePollExtend: 15, PollRecheck: true, RecheckWait: 3, SharedRetries: true,
 			RetryMinimum: 60, PollRetries: 1, DownloadRetries: 2, SaveRetries: 1,
 			APIPartial: false, TaskPartial: true, RetentionDays: 30,
 			PollTimeoutSeconds: 100, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10,
@@ -251,6 +254,8 @@ func (s ImageSettings) validateSchedule() error {
 		return fmt.Errorf("%w：预留时间须小于两项预算，重试门槛须为 0 至 3600 秒", ErrImageSchedule)
 	case s.PollTimeoutSeconds < 1 || s.PollIntervalSeconds <= 0 || s.PollInitialWaitSeconds < 0:
 		return fmt.Errorf("%w：轮询时间与间隔须为正数，首次等待不能为负", ErrImageSchedule)
+	case min(s.ActivePollExtend, s.RetryPollExtend) < 0 || max(s.ActivePollExtend, s.RetryPollExtend) > 60:
+		return fmt.Errorf("%w：轮询延长时间须为 0 至 60 秒", ErrImageSchedule)
 	case s.RecheckWait < 0 || s.RecheckWait > 30:
 		return fmt.Errorf("%w：原会话复查等待须为 0 至 30 秒", ErrImageSchedule)
 	case min(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
@@ -314,38 +319,41 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		account = map[string]any{}
 	}
 	imageFields := map[string]string{
-		"image_api_budget_secs":        "api_budget_secs",
-		"image_task_budget_secs":       "task_budget_secs",
-		"image_result_reserve_secs":    "result_reserve_secs",
-		"image_retry_min_secs":         "retry_min_secs",
-		"image_poll_retries":           "poll_retries",
-		"image_poll_recheck":           "poll_recheck",
-		"image_recheck_wait_secs":      "recheck_wait_secs",
-		"image_shared_retries":         "shared_retries",
-		"image_multi_retries":          "multi_retries",
-		"image_download_retries":       "download_retries",
-		"image_save_retries":           "save_retries",
-		"image_api_partial":            "api_partial",
-		"image_task_partial":           "task_partial",
-		"image_retention_days":         "retention_days",
-		"image_poll_timeout_secs":      "poll_timeout_secs",
-		"image_poll_interval_secs":     "poll_interval_secs",
-		"image_poll_initial_wait_secs": "poll_initial_wait_secs",
-		"image_account_concurrency":    "account_concurrency",
-		"image_account_retries":        "account_retries",
-		"image_codex_model":            "codex_model",
-		"image_codex_image_model":      "codex_image_model",
-		"image_min_free_mb":            "min_free_mb",
+		"image_api_budget_secs":         "api_budget_secs",
+		"image_task_budget_secs":        "task_budget_secs",
+		"image_result_reserve_secs":     "result_reserve_secs",
+		"image_retry_min_secs":          "retry_min_secs",
+		"image_poll_retries":            "poll_retries",
+		"image_adaptive_poll_enabled":   "adaptive_poll_enabled",
+		"image_active_poll_extend_secs": "active_poll_extend_secs",
+		"image_retry_poll_extend_secs":  "retry_poll_extend_secs",
+		"image_poll_recheck":            "poll_recheck",
+		"image_recheck_wait_secs":       "recheck_wait_secs",
+		"image_shared_retries":          "shared_retries",
+		"image_multi_retries":           "multi_retries",
+		"image_download_retries":        "download_retries",
+		"image_save_retries":            "save_retries",
+		"image_api_partial":             "api_partial",
+		"image_task_partial":            "task_partial",
+		"image_retention_days":          "retention_days",
+		"image_poll_timeout_secs":       "poll_timeout_secs",
+		"image_poll_interval_secs":      "poll_interval_secs",
+		"image_poll_initial_wait_secs":  "poll_initial_wait_secs",
+		"image_account_concurrency":     "account_concurrency",
+		"image_account_retries":         "account_retries",
+		"image_codex_model":             "codex_model",
+		"image_codex_image_model":       "codex_image_model",
+		"image_min_free_mb":             "min_free_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
-			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
+			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
 				}
-			case "api_partial", "task_partial", "poll_recheck", "shared_retries":
+			case "api_partial", "task_partial", "adaptive_poll_enabled", "poll_recheck", "shared_retries":
 				if _, ok := value.(bool); !ok {
 					return nil, ErrImageSchedule
 				}
@@ -498,6 +506,9 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_result_reserve_secs"] = c.Image.ResultReserve
 	result["image_retry_min_secs"] = c.Image.RetryMinimum
 	result["image_poll_retries"] = c.Image.PollRetries
+	result["image_adaptive_poll_enabled"] = c.Image.AdaptivePoll
+	result["image_active_poll_extend_secs"] = c.Image.ActivePollExtend
+	result["image_retry_poll_extend_secs"] = c.Image.RetryPollExtend
 	result["image_poll_recheck"] = c.Image.PollRecheck
 	result["image_recheck_wait_secs"] = c.Image.RecheckWait
 	result["image_shared_retries"] = c.Image.SharedRetries

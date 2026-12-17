@@ -12,6 +12,8 @@ import (
 type LogService struct{ repo *repository.Repository }
 type CallLog struct {
 	slot         *Reservation
+	polling      repository.PollMetrics
+	pollRetried  map[int]bool
 	retries      int
 	pollTimeouts int
 	directHits   int
@@ -87,17 +89,51 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 	stage := message
 	if l.slot != nil {
 		retry, saved := 0, 0
+		position, ok := detail["position"].(int)
+		if !ok {
+			position = -1
+		}
 		if _, ok := detail["attempt"]; ok {
 			retry = 1
 			l.retries++
+			if detail["error_code"] == "image_poll_timeout" && position >= 0 && !l.pollRetried[position] {
+				if l.pollRetried == nil {
+					l.pollRetried = make(map[int]bool)
+				}
+				l.pollRetried[position] = true
+				l.polling.PollRetryImages++
+			}
 		}
 		switch message {
+		case "请求上游对话", "请求 Codex 图片生成":
+			l.polling.GenerationAttempts++
+		case "正常轮询超时，工具仍在处理":
+			l.polling.ActiveTimeouts++
 		case "图片轮询超时":
 			l.pollTimeouts++
 		case "多图共享重试额度不足":
 			l.sharedStops++
 		case "图片查询结束":
 			switch detail["lookup_source"] {
+			case "正常轮询":
+				if detail["error_code"] == nil {
+					l.polling.NormalHits++
+				}
+			case "延长轮询":
+				l.polling.Extensions++
+				ms, _ := detail["extension_ms"].(int64)
+				l.polling.ExtensionMS += ms
+				switch detail["error_code"] {
+				case nil:
+					l.polling.ExtensionHits++
+					if detail["retry_eligible"] == true {
+						l.polling.AvoidedRetries++
+					}
+				case "image_poll_timeout":
+					l.polling.ExtensionTimeouts++
+				case "content_policy_violation", "image_not_generated", "invalid_image_request":
+					l.polling.ExtensionRefusals++
+				}
 			case "提前查询":
 				if detail["error_code"] == nil {
 					l.directHits++
@@ -111,16 +147,20 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 		}
 		if message == "图片已保存" {
 			saved = 1
-		}
-		position, ok := detail["position"].(int)
-		if !ok {
-			position = -1
+			l.polling.StoredImages++
+			if l.pollRetried[position] {
+				l.polling.PollRetrySaved++
+			}
 		}
 		stage = l.slot.report(message, position, saved, retry)
 	}
 	l.events = append(l.events, event)
 	l.detail["updated_at"], l.detail["duration_ms"], l.detail["stage"], l.detail["events"] = event["time"], event["elapsed_ms"], stage, l.events
-	l.persist(l.summary + stage)
+	// Preserve individual reads in the timeline, but flush them together with
+	// the next stage rather than rewriting the whole JSON log on each GET.
+	if message != "延长轮询复查" {
+		l.persist(l.summary + stage)
+	}
 }
 
 func (l *CallLog) Update(detail map[string]any) {

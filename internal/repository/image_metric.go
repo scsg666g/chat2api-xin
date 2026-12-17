@@ -9,6 +9,7 @@ import (
 
 // Retain timings independently of prompt-bearing logs. No prompt, account or image URL.
 type ImageMetric struct {
+	PollMetrics  `gorm:"embedded"`
 	ID           int64 `gorm:"primaryKey"`
 	Finished     int64 `gorm:"index"`
 	Duration     int64
@@ -21,6 +22,23 @@ type ImageMetric struct {
 	RecheckHits  int `gorm:"default:0"`
 	SharedStops  int `gorm:"default:0"`
 	Saved        int
+}
+
+// Counters share the lifetime of ImageMetric. Defaults keep pre-upgrade rows
+// out of both sides of the new per-image ratios.
+type PollMetrics struct {
+	NormalHits         int   `gorm:"default:0" json:"normal_hits"`
+	ActiveTimeouts     int   `gorm:"default:0" json:"active_timeouts"`
+	Extensions         int   `gorm:"default:0" json:"extensions"`
+	ExtensionHits      int   `gorm:"default:0" json:"extension_hits"`
+	ExtensionMS        int64 `gorm:"default:0" json:"extension_ms"`
+	ExtensionTimeouts  int   `gorm:"default:0" json:"extension_timeouts"`
+	ExtensionRefusals  int   `gorm:"default:0" json:"extension_refusals"`
+	AvoidedRetries     int   `gorm:"default:0" json:"avoided_retries"`
+	PollRetryImages    int   `gorm:"default:0" json:"poll_retry_images"`
+	PollRetrySaved     int   `gorm:"default:0" json:"poll_retry_saved"`
+	GenerationAttempts int   `gorm:"default:0" json:"generation_attempts"`
+	StoredImages       int   `gorm:"default:0" json:"stored_images"`
 }
 
 func (r *Repository) SaveImageMetric(ctx context.Context, m ImageMetric) error {

@@ -69,17 +69,18 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 	return nil
 }
 
-// ImageProbe belongs to a single attempt. The last check uses exactly one GET
+// ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
-	client  *OpenAIBackendAPI
-	id      string
-	legacy  bool
-	checks  int
-	state   string
-	textKey [32]byte
-	sawTask bool
-	active  bool
+	client     *OpenAIBackendAPI
+	id         string
+	legacy     bool
+	checks     int
+	state      string
+	textKey    [32]byte
+	sawTask    bool
+	active     bool
+	processing bool
 }
 
 func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
@@ -96,7 +97,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		return nil, err
 	}
 	out := inspectImageTurn(data)
-	p.state, p.active = out.state, out.active
+	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
 	if out.textKey != ([32]byte{}) {
 		switch {
@@ -123,6 +124,19 @@ func (p *ImageProbe) nextWait(seconds float64) time.Duration {
 }
 
 func (p *ImageProbe) ImageActive() bool { return p.active }
+
+// ImageProcessing reports the most recent successfully decoded snapshot. A GET
+// interrupted by the round deadline must not erase a previously live task.
+func (p *ImageProbe) ImageProcessing() bool { return p.processing }
+
+// TransientImageQuery is for read-only checks, never for resubmitting a turn.
+func TransientImageQuery(err error) bool {
+	var failure *UpstreamHTTPError
+	if errors.As(err, &failure) {
+		return failure.RetryAfter == "" && failure.StatusCode >= 500 && failure.StatusCode < 600
+	}
+	return !errors.Is(err, ErrTokenInvalidated) && isTransientUpstreamError(err)
+}
 
 func (u *OpenAIBackendAPI) conversation(ctx context.Context, id string, legacy *bool, once bool) (map[string]any, error) {
 	get := u.requestRetry
