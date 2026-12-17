@@ -264,6 +264,7 @@ func (s *AIService) StoreProtocol(key string, stream bool, value any) {
 }
 
 type imageRetry struct {
+	polls    int
 	number   int
 	limit    int
 	previous *ImageError
@@ -310,6 +311,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	callLog.Update(map[string]any{"account_email": email})
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
 	var data []byte
+	var downloadMS int64
 	conversationID := ""
 	if codex {
 		encoded := make([]string, 0, len(request.Images))
@@ -328,6 +330,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
+		started := time.Now()
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
@@ -342,33 +345,32 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			policyText.WriteString(value)
 			return nil
 		})
-		if err == nil && policyText.Len() > 0 {
-			// 生成图片后助手也会附带说明文字，只有会话里没有图片时才视为拒绝
-			var ids []string
-			if ids, err = client.ImageIDs(ctx, conversationID); err == nil && len(ids) == 0 {
-				message := policyText.String()
-				if imageQuotaDenied(message) {
-					until := imageQuotaReset(message, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
-					if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
-						callLog.Add("生图额度冷却保存失败", map[string]any{"error": blockErr.Error()})
-					} else {
-						callLog.Add("上游生图额度不足，已暂停使用该账号生图", map[string]any{"retry_at": until.Format(time.RFC3339)})
-					}
-					err = &ImageError{Err: errors.New(message), Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", RetryAt: until}
-				} else {
-					err = &ImageError{Err: errors.New(message), Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "content_policy_violation"}
-				}
-			}
+		// A broken stream can still leave a valid, already submitted task.
+		if conversationID != "" && ctx.Err() == nil && chatgpt.InterruptedImageStream(err) {
+			callLog.Add("上游连接中断，查询原会话", map[string]any{"position": index})
+			err = nil
+		}
+		if err == nil && conversationID == "" {
+			err = chatgpt.ErrImageStream
 		}
 		if err == nil {
 			callLog.Update(map[string]any{"conversation_id": conversationID})
-			callLog.Add("上游对话已结束", map[string]any{"conversation_id": conversationID, "position": index})
-			callLog.Add("开始轮询上游图片", map[string]any{"conversation_id": conversationID, "position": index})
+			callLog.Add("上游对话已结束", map[string]any{"position": index, "conversation_id": conversationID, "upstream_ms": time.Since(started).Milliseconds()})
 			var ids []string
-			ids, err = client.PollImages(ctx, conversationID)
+			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), policyText.String(), index, retry, callLog)
+			if errors.Is(err, errImageQuotaText) {
+				until := imageQuotaReset(policyText.String(), time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
+				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
+					callLog.Add("生图额度冷却保存失败", map[string]any{"error": blockErr.Error()})
+				} else {
+					callLog.Add("上游生图额度不足，已暂停使用该账号生图", map[string]any{"retry_at": until.Format(time.RFC3339)})
+				}
+				err = &ImageError{Err: err, Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", RetryAt: until}
+			}
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
 				callLog.Add("下载图片", map[string]any{"position": index})
+				downloadAt := time.Now()
 				err = retryTransfer(p.result, p.settings.DownloadRetries, left, "下载图片", callLog, index, func() error {
 					var e error
 					data, e = client.Download(p.result, conversationID, ids[0])
@@ -377,6 +379,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				if err != nil {
 					return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_download_failed", AccountEmail: email, ConversationID: conversationID}
 				}
+				downloadMS = time.Since(downloadAt).Milliseconds()
 			}
 		}
 	}
@@ -395,7 +398,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
-	callLog.Add("保存图片", map[string]any{"position": index})
+	callLog.Add("保存图片", map[string]any{"position": index, "download_ms": downloadMS})
 	now := time.Now()
 	var stored StoredImage
 	err = retryTransfer(p.result, p.settings.SaveRetries, left, "保存图片", callLog, index, func() error {
@@ -465,6 +468,21 @@ func newImageError(err error) *ImageError {
 	if errors.As(err, &upstreamErr) && upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity) {
 		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
 	}
+	if upstreamErr != nil {
+		if signal := chatgpt.ImageRequestError(upstreamErr); signal != nil {
+			err = signal
+		}
+	}
+	switch {
+	case errors.Is(err, chatgpt.ErrImageInput):
+		return &ImageError{Err: err, Status: 422, Type: "invalid_request_error", Code: "invalid_image_request"}
+	case errors.Is(err, chatgpt.ErrImagePolicy):
+		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
+	case errors.Is(err, chatgpt.ErrImageRateLimit):
+		return &ImageError{Err: err, Status: 429, Type: "rate_limit_error", Code: "image_rate_limited"}
+	case errors.Is(err, chatgpt.ErrImageStream):
+		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_stream_error"}
+	}
 	message := strings.ToLower(err.Error())
 	if strings.Contains(message, "图片额度") || strings.Contains(message, "no available") && strings.Contains(message, "image quota") {
 		return &ImageError{Err: errors.New("no available image quota"), Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
@@ -487,7 +505,7 @@ func imageRetryable(err *ImageError) bool {
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
-		"upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
+		"invalid_image_request", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
 		return false
 	default:
 		return true

@@ -1,0 +1,146 @@
+package upstream
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	http "github.com/bogdanfinn/fhttp"
+)
+
+// Only explicit error signals are terminal. Never use generic assistant text,
+// an unfinished tool message or an unknown status as proof of rejection.
+var (
+	ErrImagePolicy    = errors.New("图片请求被上游内容策略拒绝")
+	ErrImageInput     = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
+	ErrImageRateLimit = errors.New("上游图片请求受限，请稍后重试")
+	ErrImageStream    = errors.New("上游图片任务返回错误，未确认生成结果")
+)
+
+func imageSignal(value any) error {
+	switch v := value.(type) {
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "content_policy_violation", "content_filter", "safety_violation", "moderation_blocked":
+			return ErrImagePolicy
+		case "invalid_request_error", "invalid_parameter", "invalid_argument", "invalid_image", "invalid_image_format", "invalid_image_size", "unsupported_image_format", "invalid_conversation_body", "invalid conversation body", "missing_required_parameter":
+			return ErrImageInput
+		case "rate_limit_exceeded", "rate_limit_error", "insufficient_quota":
+			return ErrImageRateLimit
+		}
+	case map[string]any:
+		for _, key := range []string{"error", "error_code", "code", "reason", "detail", "type"} {
+			if e := imageSignal(v[key]); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// An opaque 400/422 alone is not enough to identify an invalid parameter.
+func ImageRequestError(e *UpstreamHTTPError) error {
+	if e.StatusCode != 400 && e.StatusCode != 422 && e.StatusCode != 413 && e.StatusCode != 415 {
+		return nil
+	}
+	if e.StatusCode == 413 || e.StatusCode == 415 {
+		return ErrImageInput
+	}
+	var payload map[string]any
+	if json.Unmarshal([]byte(e.Body), &payload) != nil {
+		return imageSignal(e.Body)
+	}
+	if err := imageSignal(payload); err != nil {
+		return err
+	}
+	// Structured field validation, not an arbitrary error message containing a keyword.
+	if details, ok := payload["detail"].([]any); ok {
+		for _, item := range details {
+			field, _ := item.(map[string]any)
+			loc, _ := field["loc"].([]any)
+			if len(loc) > 0 && loc[0] == "body" && field["type"] != nil {
+				return ErrImageInput
+			}
+		}
+	}
+	return nil
+}
+
+// ImageProbe belongs to a single attempt. The last check uses exactly one GET
+// on the endpoint that worked, without transport retries or endpoint fallback.
+type ImageProbe struct {
+	client *OpenAIBackendAPI
+	id     string
+	legacy bool
+	checks int
+	state  string
+}
+
+func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
+	return &ImageProbe{client: u, id: id, state: "尚未查询"}
+}
+
+func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
+	p.checks++
+	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
+	if err != nil {
+		p.state = "查询异常"
+		return nil, err
+	}
+	if err := imageSignal(data["error"]); err != nil {
+		p.state = "明确拒绝"
+		return nil, err
+	}
+	if err := imageSignal(data["error_code"]); err != nil {
+		p.state = "明确拒绝"
+		return nil, err
+	}
+	ids, state, err := inspectGeneratedImages(data)
+	p.state = state
+	return ids, err
+}
+
+func (u *OpenAIBackendAPI) conversation(ctx context.Context, id string, legacy *bool, once bool) (map[string]any, error) {
+	get := u.requestRetry
+	if once {
+		get = u.request
+	}
+	read := func(old bool) (*http.Response, error) {
+		path := "/backend-api/conversations/" + id + "?num_turns=10&include_has_versions=true"
+		if old {
+			path = "/backend-api/conversation/" + id + "?include_model_switcher_metadata=false"
+		}
+		return get(ctx, http.MethodGet, path, nil, nil)
+	}
+	response, err := read(*legacy)
+	if err != nil && !once && ctx.Err() == nil && !errors.Is(err, ErrTokenInvalidated) {
+		var failure *UpstreamHTTPError
+		if errors.As(err, &failure) && (failure.StatusCode == 429 || failure.RetryAfter != "") {
+			return nil, err
+		}
+		if failure != nil && ImageRequestError(failure) != nil {
+			return nil, err
+		}
+		response, err = read(!*legacy)
+		if err == nil {
+			*legacy = !*legacy
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	var result map[string]any
+	err = json.NewDecoder(response.Body).Decode(&result)
+	return result, err
+}
+
+func (p *ImageProbe) Stats() (int, string) { return p.checks, p.state }
+
+// Only a transport interruption after the stream provided a conversation ID
+// can be recovered by reading the submitted task. Never override a refusal.
+func InterruptedImageStream(err error) bool {
+	var failure *UpstreamHTTPError
+	return !errors.As(err, &failure) && isTransientUpstreamError(err)
+}

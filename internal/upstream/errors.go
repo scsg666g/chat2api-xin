@@ -66,6 +66,9 @@ func isTransientUpstreamError(err error) bool {
 	}
 	var httpErr *UpstreamHTTPError
 	if errors.As(err, &httpErr) {
+		if strings.HasPrefix(httpErr.Context, "/backend-api/conversation") && (httpErr.StatusCode == http.StatusTooManyRequests || httpErr.RetryAfter != "") {
+			return false
+		}
 		return httpErr.StatusCode == http.StatusTooManyRequests || httpErr.StatusCode >= 500
 	}
 	message := strings.ToLower(err.Error())

@@ -1707,6 +1707,8 @@ const LOG_STATUS = {
 };
 
 const LOG_FIELDS = {
+  generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
+  upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",
   request_id: "请求 ID", queue_ms: "排队（毫秒）", total_ms: "总耗时（毫秒）", budget_until: "截止时间（毫秒时间戳）",
   retry_count: "重试次数", requested_count: "请求张数", saved_count: "保存张数", poll_timeouts: "轮询超时次数", failed_http_status: "失败项状态码",
   account_email: "上游账号",
@@ -1731,6 +1733,7 @@ const LOG_FIELDS = {
 
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
+  image_rate_limited: "上游图片限流", invalid_image_request: "图片参数错误", image_stream_error: "上游图片任务异常", upstream_image_poll_rate_limited: "查询图片限流",
   admin_cancelled: "管理员取消", request_context_cancelled: "连接或上下文取消", request_deadline_exceeded: "调用方截止时间已到",
   request_budget_exceeded: "图片预算耗尽", insufficient_retry_budget: "重试时间不足", image_poll_timeout: "轮询超时",
   upstream_timeout: "上游超时", upstream_error: "上游错误", image_download_failed: "下载失败", image_save_failed: "保存失败",
@@ -1865,7 +1868,8 @@ Alpine.data("monitor", () => {
       if (!q) return [];
       const rate = (n, d) => d ? (n * 100 / d).toFixed(1) + "%" : "—";
       if (this.section === "retry") return [
-        ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
+        ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
+        ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
         ["重试完全成功率", rate(q.recovered, q.retried)], ["单图轮询超时", q.poll_timeouts], ["重试时间不足", q.reasons.insufficient_retry_budget || 0], ["部分成功保留图片", q.saved],
       ];
       return [["完全成功", q.success], ["部分成功", q.partial], ["失败", q.failed], ["完全成功率", rate(q.success,q.total)],
@@ -2182,7 +2186,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -2201,6 +2205,12 @@ Alpine.data("settings", () => ({
   storageModes: [["local", "仅本机"], ["webdav", "仅 WebDAV"], ["both", "本机和 WebDAV"]],
   egressModes: [["direct", "直连"], ["single_proxy", "单代理 / WARP"]],
   clearanceModes: [["none", "不启用"], ["manual", "手动 Cookie"], ["flaresolverr", "FlareSolverr"]],
+  imageSwitches: [
+    ["image_poll_recheck", "超时后原会话复查", "每轮超时后，用原账号确认一次图片是否已生成。"],
+    ["image_shared_retries", "多图共享重试限制", "仅同一请求中的多张图共享额度。创作台拆分的单图任务独立计算。"],
+    ["image_api_partial", "API 允许部分成功"],
+    ["image_task_partial", "创作台允许部分成功"],
+  ],
   imageNumbers: [
     { key: "image_retention_days", label: "图片保留时间", desc: "超过该天数的生成图片会被自动清理。", unit: "天" },
     { key: "image_api_budget_secs", label: "API 图片总预算", desc: "含排队、生成与结果处理，仅对新请求生效。", unit: "秒" },
@@ -2208,11 +2218,13 @@ Alpine.data("settings", () => ({
     { key: "image_result_reserve_secs", label: "结果处理预留", desc: "从总预算中预留给下载、保存和返回。", unit: "秒" },
     { key: "image_poll_initial_wait_secs", label: "首次轮询等待", desc: "上游提交完成至首次查询的等待时间。", unit: "秒", step: "any" },
     { key: "image_poll_interval_secs", label: "轮询间隔", desc: "相邻两次查询之间的等待时间。", unit: "秒", step: "any" },
-    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "等待单次图片生成结果的最长时间。", unit: "秒" },
+    { key: "image_poll_timeout_secs", label: "图片轮询超时", desc: "不含首次等待与超时后的原会话复查。", unit: "秒" },
     { key: "image_account_concurrency", label: "单账号图片并发", desc: "同一账号同时进行的图片任务数量上限。", unit: "个" },
     { key: "image_account_retries", label: "单图重试总上限", desc: "重新生成、下载和保存共用次数。0 为禁用重试。", unit: "次" },
     { key: "image_retry_min_secs", label: "重试最小剩余时间", desc: "扣除预留后低于此值，不再重新生成。", unit: "秒" },
     { key: "image_poll_retries", label: "轮询超时重试", desc: "单张图片因轮询超时重新生成的次数上限。", unit: "次" },
+    { key: "image_recheck_wait_secs", label: "原会话复查等待", desc: "超时后等待 0 至 30 秒再查询一次，预算不足时跳过。", unit: "秒", enabledBy: "image_poll_recheck", max: 30 },
+    { key: "image_multi_retries", label: "多图额外重试额度", desc: "0 为按请求张数自动分配。仅限制重新生成，不含首次生成、下载和保存。", unit: "次", enabledBy: "image_shared_retries", max: 100 },
     { key: "image_download_retries", label: "下载重试", desc: "只重试下载，不重新生成。", unit: "次" },
     { key: "image_save_retries", label: "保存重试", desc: "只重试保存，复用同一文件路径。", unit: "次" },
   ],
@@ -2270,6 +2282,11 @@ Alpine.data("settings", () => ({
     if (!fields.length) return;
     for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
+    }
+    for (const { key, label, max } of this.imageNumbers) {
+      if (max != null && fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0 || this.config[key] > max)) {
+        throw new Error(`${label}必须是 0 至 ${max} 之间的整数`);
+      }
     }
     const timeout = this.config.request_queue_timeout_secs;
     if (fields.includes("request_queue_timeout_secs") && (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600)) {

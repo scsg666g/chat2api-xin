@@ -16,6 +16,10 @@ type ImageMetric struct {
 	Reason       string `gorm:"size:64"`
 	Retries      int
 	PollTimeouts int
+	DirectHits   int `gorm:"default:0"`
+	Rechecks     int `gorm:"default:0"`
+	RecheckHits  int `gorm:"default:0"`
+	SharedStops  int `gorm:"default:0"`
 	Saved        int
 }
 

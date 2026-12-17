@@ -14,6 +14,10 @@ type CallLog struct {
 	slot         *Reservation
 	retries      int
 	pollTimeouts int
+	directHits   int
+	rechecks     int
+	recheckHits  int
+	sharedStops  int
 	service      *LogService
 	identity     Identity
 	id           string
@@ -87,8 +91,23 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 			retry = 1
 			l.retries++
 		}
-		if message == "图片轮询超时" {
+		switch message {
+		case "图片轮询超时":
 			l.pollTimeouts++
+		case "多图共享重试额度不足":
+			l.sharedStops++
+		case "图片查询结束":
+			switch detail["lookup_source"] {
+			case "提前查询":
+				if detail["error_code"] == nil {
+					l.directHits++
+				}
+			case "原会话复查":
+				l.rechecks++
+				if detail["error_code"] == nil {
+					l.recheckHits++
+				}
+			}
 		}
 		if message == "图片已保存" {
 			saved = 1

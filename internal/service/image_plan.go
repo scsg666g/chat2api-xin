@@ -33,6 +33,7 @@ type imagePlan struct {
 	generate context.Context
 	partial  bool
 	arrived  time.Time
+	shared   *imageRetryPool
 }
 
 func (s *AIService) imagePlan(ctx context.Context, log *CallLog, count int) (imagePlan, func()) {
@@ -69,8 +70,10 @@ func (s *AIService) imagePlan(ctx context.Context, log *CallLog, count int) (ima
 	return p, func() { finish(); stop() }
 }
 
+func retryDelay(n int) time.Duration { return time.Duration(1<<min(n, 3)) * 250 * time.Millisecond }
+
 func delayRetry(ctx context.Context, n int) error {
-	timer := time.NewTimer(time.Duration(1<<min(n, 3)) * 250 * time.Millisecond)
+	timer := time.NewTimer(retryDelay(n))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -103,12 +106,54 @@ func retryTransfer(ctx context.Context, limit int, budget *int, name string, log
 	}
 }
 
+// Reserve a first retry for each pending picture when the limit allows.
+// Once a picture finishes, its unused reservation is available to other workers.
+type imageRetryPool struct {
+	mu      sync.Mutex
+	left    int
+	pending int
+}
+
+func (b *imageRetryPool) take(first bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.left == 0 || (!first && b.left <= b.pending) {
+		return false
+	}
+	if first {
+		b.pending--
+	}
+	b.left--
+	return true
+}
+
+func (b *imageRetryPool) release() {
+	b.mu.Lock()
+	b.pending--
+	b.mu.Unlock()
+}
+
+func repeatedInputFailure(previous, current *ImageError) bool {
+	if previous == nil || current.Code != "upstream_error" || previous.Code != current.Code {
+		return false
+	}
+	var a, b *chatgpt.UpstreamHTTPError
+	return errors.As(previous.Err, &a) && errors.As(current.Err, &b) && (a.StatusCode == 400 || a.StatusCode == 422) && a.StatusCode == b.StatusCode && a.Context == b.Context
+}
+
 type imageAttempt func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError)
 
 func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResult, *ImageError) {
 	attempted := make(map[string]bool)
 	retry := imageRetry{limit: p.settings.AccountRetries}
-	left, polls := retry.limit, 0
+	left := retry.limit
+	if p.shared != nil {
+		defer func() {
+			if retry.number == 0 {
+				p.shared.release()
+			}
+		}()
+	}
 	for {
 		if cause := context.Cause(p.generate); cause != nil {
 			return ImageResult{}, ImageContextError(cause)
@@ -126,12 +171,18 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		if err.Code == "image_poll_timeout" {
 			log.Add("图片轮询超时", map[string]any{"position": index, "error_code": err.Code})
-			polls++
+			retry.polls++
 		}
 		if !again {
 			return ImageResult{}, err
 		}
-		if left <= 0 || (err.Code == "image_poll_timeout" && polls > p.settings.PollRetries) {
+		// One chance for opaque 400/422 responses. Repeating the same client
+		// error at the same endpoint should not consume all account retries.
+		if repeatedInputFailure(retry.previous, err) {
+			log.Add("相同请求错误停止重试", map[string]any{"position": index, "error_code": err.Code})
+			return ImageResult{}, err
+		}
+		if left <= 0 || (err.Code == "image_poll_timeout" && retry.polls > p.settings.PollRetries) {
 			log.Add("已达重试上限", map[string]any{"position": index, "error_code": err.Code})
 			return ImageResult{}, err
 		}
@@ -146,15 +197,31 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			log.Add("剩余重试时间不足", map[string]any{"position": index, "error_code": err.Code})
 			return ImageResult{}, &ImageError{Status: 504, Type: "server_error", Code: "insufficient_retry_budget", Err: errors.New("剩余时间不足以重新生成图片")}
 		}
-		if !retry.advance(p.generate, err, again) {
+		if cause := context.Cause(p.generate); cause != nil {
+			return ImageResult{}, ImageContextError(cause)
+		}
+		next := retry
+		if !next.advance(p.generate, err, again) {
 			return ImageResult{}, err
 		}
+		if p.shared != nil && !p.shared.take(retry.number == 0) {
+			log.Add("多图共享重试额度不足", map[string]any{"position": index, "error_code": err.Code})
+			return ImageResult{}, err
+		}
+		retry = next
 		left--
 	}
 }
 
 // Keep original positions, even when an earlier picture failed or finished last.
 func (p imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
+	if count > 1 && p.settings.SharedRetries {
+		limit := p.settings.MultiRetries
+		if limit == 0 {
+			limit = count
+		}
+		p.shared = &imageRetryPool{left: limit, pending: count}
+	}
 	items := make([]ImageResult, count)
 	failures := make([]*ImageError, count)
 	var group sync.WaitGroup

@@ -108,14 +108,14 @@ func readConversationSSE(reader io.Reader, delta func(string) error) (string, er
 }
 
 func readConversationSSEWithTextRequirement(reader io.Reader, delta func(string) error, requireText bool, createdCallbacks ...func(string) error) (string, error) {
-	conversationID, _, err := readConversationSSEWithMessage(reader, delta, requireText, createdCallbacks...)
+	conversationID, _, err := readConversationSSEWithMessage(reader, delta, requireText, false, createdCallbacks...)
 	return conversationID, err
 }
 
 // readConversationSSEWithMessage also returns the assistant message id seen on
 // the stream, so callers that need to address that message afterwards (speech
 // synthesis) can skip a second round trip to fetch the conversation.
-func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, requireText bool, createdCallbacks ...func(string) error) (string, string, error) {
+func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, requireText, image bool, createdCallbacks ...func(string) error) (string, string, error) {
 	var created func(string) error
 	if len(createdCallbacks) > 0 {
 		created = createdCallbacks[0]
@@ -168,6 +168,19 @@ func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, 
 				if err := created(conversationID); err != nil {
 					return conversationID, messageID, err
 				}
+			}
+		}
+		if image {
+			for _, key := range []string{"error", "error_code"} {
+				if err := imageSignal(event[key]); err != nil {
+					return conversationID, messageID, err
+				}
+			}
+			if eventType == "error" {
+				if err := imageSignal(event); err != nil {
+					return conversationID, messageID, err
+				}
+				return conversationID, messageID, ErrImageStream
 			}
 		}
 		text := current

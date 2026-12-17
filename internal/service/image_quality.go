@@ -15,13 +15,21 @@ func (l *CallLog) saveMetric(status string) {
 	duration, _ := l.detail["total_ms"].(int64)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := l.service.repo.SaveImageMetric(ctx, repository.ImageMetric{Finished: time.Now().Unix(), Duration: duration, Status: status, Reason: reason, Retries: l.retries, PollTimeouts: l.pollTimeouts, Saved: saved})
+	err := l.service.repo.SaveImageMetric(ctx, repository.ImageMetric{
+		Finished: time.Now().Unix(), Duration: duration, Status: status, Reason: reason,
+		Retries: l.retries, PollTimeouts: l.pollTimeouts, Saved: saved,
+		DirectHits: l.directHits, Rechecks: l.rechecks, RecheckHits: l.recheckHits, SharedStops: l.sharedStops,
+	})
 	if err != nil {
 		log.Printf("保存图片统计失败: %v", err)
 	}
 }
 
 type ImageQuality struct {
+	DirectHits   int            `json:"direct_hits"`
+	Rechecks     int            `json:"rechecks"`
+	RecheckHits  int            `json:"recheck_hits"`
+	SharedStops  int            `json:"shared_stops"`
 	Total        int            `json:"total"`
 	Success      int            `json:"success"`
 	Partial      int            `json:"partial"`
@@ -52,6 +60,10 @@ func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
 		}
 		q.Buckets[i]++
 		q.PollTimeouts += m.PollTimeouts
+		q.DirectHits += m.DirectHits
+		q.Rechecks += m.Rechecks
+		q.RecheckHits += m.RecheckHits
+		q.SharedStops += m.SharedStops
 		if m.Reason != "" {
 			q.Reasons[m.Reason]++
 		}

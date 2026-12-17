@@ -167,6 +167,16 @@ func TestImageQualityAndRequestLog(t *testing.T) {
 	call := NewLogService(repo).NewCallLog(slot.Context(), Identity{}, "test", "test", "test", "", time.Now())
 	plan, stop := (&AIService{config: cfg}).imagePlan(slot.Context(), call, 2)
 	defer stop()
+	direct := &lookupStub{early: []string{"ready"}}
+	if _, err := plan.resolveImage(plan.generate, direct, "说明", 0, imageRetry{}, call); err != nil {
+		t.Fatal(err)
+	}
+	plan.settings.RecheckWait = 0
+	for _, late := range [][]string{{"recovered"}, nil} {
+		m := &lookupStub{pollErr: upstream.ErrImagePollTimeout, late: late}
+		_, _ = plan.resolveImage(plan.generate, m, "", 1, imageRetry{}, call)
+	}
+	call.Add("多图共享重试额度不足", map[string]any{"position": 1})
 	call.Add("下载图片", map[string]any{"position": 1})
 	call.Add("图片已保存", map[string]any{"position": 0})
 	if stage := l.Snapshot().Running[0].Stage; stage != "下载图片" || call.detail["stage"] != stage {
@@ -193,6 +203,9 @@ func TestImageQualityAndRequestLog(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	q := SummarizeImages(rows)
+	if q.DirectHits != 1 || q.Rechecks != 2 || q.RecheckHits != 1 || q.SharedStops != 1 {
+		t.Fatal("lookup metrics", q)
+	}
 	if q.Partial != 1 || q.RetryPartial != 1 || q.Saved != 1 || q.Reasons["image_poll_timeout"] != 1 {
 		t.Fatal(q)
 	}

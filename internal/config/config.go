@@ -85,6 +85,10 @@ type ImageSettings struct {
 	ResultReserve   int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
 	RetryMinimum    int  `yaml:"retry_min_secs" json:"retry_min_secs"`
 	PollRetries     int  `yaml:"poll_retries" json:"poll_retries"`
+	PollRecheck     bool `yaml:"poll_recheck" json:"poll_recheck"`
+	RecheckWait     int  `yaml:"recheck_wait_secs" json:"recheck_wait_secs"`
+	SharedRetries   bool `yaml:"shared_retries" json:"shared_retries"`
+	MultiRetries    int  `yaml:"multi_retries" json:"multi_retries"`
 	DownloadRetries int  `yaml:"download_retries" json:"download_retries"`
 	SaveRetries     int  `yaml:"save_retries" json:"save_retries"`
 	APIPartial      bool `yaml:"api_partial" json:"api_partial"`
@@ -151,6 +155,7 @@ func Load(path string) (*Config, error) {
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
+			PollRecheck: true, RecheckWait: 5, SharedRetries: true,
 			RetryMinimum: 60, PollRetries: 1, DownloadRetries: 2, SaveRetries: 1,
 			APIPartial: false, TaskPartial: true, RetentionDays: 30,
 			PollTimeoutSeconds: 100, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10,
@@ -246,7 +251,9 @@ func (s ImageSettings) validateSchedule() error {
 		return fmt.Errorf("%w：预留时间须小于两项预算，重试门槛须为 0 至 3600 秒", ErrImageSchedule)
 	case s.PollTimeoutSeconds < 1 || s.PollIntervalSeconds <= 0 || s.PollInitialWaitSeconds < 0:
 		return fmt.Errorf("%w：轮询时间与间隔须为正数，首次等待不能为负", ErrImageSchedule)
-	case min(s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
+	case s.RecheckWait < 0 || s.RecheckWait > 30:
+		return fmt.Errorf("%w：原会话复查等待须为 0 至 30 秒", ErrImageSchedule)
+	case min(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
 		return fmt.Errorf("%w：重试次数须为 0 至 100 的整数", ErrImageSchedule)
 	}
 	return nil
@@ -312,6 +319,10 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_result_reserve_secs":    "result_reserve_secs",
 		"image_retry_min_secs":         "retry_min_secs",
 		"image_poll_retries":           "poll_retries",
+		"image_poll_recheck":           "poll_recheck",
+		"image_recheck_wait_secs":      "recheck_wait_secs",
+		"image_shared_retries":         "shared_retries",
+		"image_multi_retries":          "multi_retries",
 		"image_download_retries":       "download_retries",
 		"image_save_retries":           "save_retries",
 		"image_api_partial":            "api_partial",
@@ -330,11 +341,11 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
-			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
+			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
 				}
-			case "api_partial", "task_partial":
+			case "api_partial", "task_partial", "poll_recheck", "shared_retries":
 				if _, ok := value.(bool); !ok {
 					return nil, ErrImageSchedule
 				}
@@ -487,6 +498,10 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_result_reserve_secs"] = c.Image.ResultReserve
 	result["image_retry_min_secs"] = c.Image.RetryMinimum
 	result["image_poll_retries"] = c.Image.PollRetries
+	result["image_poll_recheck"] = c.Image.PollRecheck
+	result["image_recheck_wait_secs"] = c.Image.RecheckWait
+	result["image_shared_retries"] = c.Image.SharedRetries
+	result["image_multi_retries"] = c.Image.MultiRetries
 	result["image_download_retries"] = c.Image.DownloadRetries
 	result["image_save_retries"] = c.Image.SaveRetries
 	result["image_api_partial"] = c.Image.APIPartial

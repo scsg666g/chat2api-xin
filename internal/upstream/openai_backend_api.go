@@ -192,7 +192,7 @@ func (u *OpenAIBackendAPI) startConversationWithMessage(ctx context.Context, mes
 		return "", "", err
 	}
 	defer response.Body.Close()
-	return readConversationSSEWithMessage(response.Body, delta, requireText, created)
+	return readConversationSSEWithMessage(response.Body, delta, requireText, containsString(hints, "picture_v2"), created)
 }
 
 // prepareConversation 在发起对话前换取 conduit token。
@@ -274,17 +274,8 @@ func conversationAttachments(messages []map[string]any) ([]string, []string) {
 // Conversation 读取会话详情。网页端主路径是复数接口并返回 messages；
 // 若该接口不可用再回退到 bundle 里的单数接口（返回 mapping 节点树）。
 func (u *OpenAIBackendAPI) Conversation(ctx context.Context, id string) (map[string]any, error) {
-	response, err := u.requestRetry(ctx, http.MethodGet, "/backend-api/conversations/"+id+"?num_turns=10&include_has_versions=true", nil, nil)
-	if err != nil {
-		response, err = u.requestRetry(ctx, http.MethodGet, "/backend-api/conversation/"+id+"?include_model_switcher_metadata=false", nil, nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	var result map[string]any
-	err = json.NewDecoder(response.Body).Decode(&result)
-	return result, err
+	legacy := false
+	return u.conversation(ctx, id, &legacy, false)
 }
 
 // DeleteConversation 调用网页端删除会话接口。
@@ -299,6 +290,10 @@ func (u *OpenAIBackendAPI) DeleteConversation(ctx context.Context, id string) er
 var ErrImagePollTimeout = errors.New("ChatGPT 生图超时")
 
 func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string) ([]string, error) {
+	return u.ImageProbe(conversationID).Poll(ctx)
+}
+func (p *ImageProbe) Poll(ctx context.Context) ([]string, error) {
+	u := p.client
 	timer := time.NewTimer(time.Duration(u.options.ImagePollInitialWait * float64(time.Second)))
 	defer timer.Stop()
 	select {
@@ -306,34 +301,43 @@ func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string
 		return nil, context.Cause(ctx)
 	case <-timer.C:
 	}
-	return u.PollImagesFor(ctx, conversationID, time.Duration(u.options.ImagePollTimeoutSeconds*float64(time.Second)))
+	return p.pollFor(ctx, time.Duration(u.options.ImagePollTimeoutSeconds*float64(time.Second)))
 }
 func (u *OpenAIBackendAPI) PollImagesFor(ctx context.Context, conversationID string, timeout time.Duration) ([]string, error) {
+	return u.ImageProbe(conversationID).pollFor(ctx, timeout)
+}
+func (p *ImageProbe) pollFor(ctx context.Context, timeout time.Duration) ([]string, error) {
 	poll, cancel := context.WithTimeoutCause(ctx, timeout, ErrImagePollTimeout)
 	defer cancel()
 	for {
 		if err := context.Cause(poll); err != nil {
 			return nil, err
 		}
-		ids, err := u.ImageIDs(poll, conversationID)
+		ids, err := p.Check(poll, false)
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		// A complete result or explicit refusal wins over the per-round timer.
+		if len(ids) > 0 || (err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)) {
+			return ids, err
+		}
 		if cause := context.Cause(poll); cause != nil {
 			return nil, cause
 		}
-		if err != nil || len(ids) > 0 {
-			return ids, err
+		if err != nil {
+			return nil, err
 		}
 		select {
 		case <-poll.Done():
 			return nil, context.Cause(poll)
-		case <-time.After(time.Duration(u.options.ImagePollIntervalSeconds * float64(time.Second))):
+		case <-time.After(time.Duration(p.client.options.ImagePollIntervalSeconds * float64(time.Second))):
 		}
 	}
 }
 
 // ImageIDs 读取会话一次，返回其中已生成的图片 ID。
 func (u *OpenAIBackendAPI) ImageIDs(ctx context.Context, conversationID string) ([]string, error) {
-	detail, err := u.Conversation(ctx, conversationID)
-	return generatedImageIDs(detail), err
+	return u.ImageProbe(conversationID).Check(ctx, false)
 }
 
 func (u *OpenAIBackendAPI) Upload(ctx context.Context, data []byte, width int, height int, contentType string, filenames ...string) (map[string]any, error) {
@@ -760,14 +764,41 @@ func messageCreateTime(message map[string]any) float64 {
 }
 
 func generatedImageIDs(detail map[string]any) []string {
+	ids, _, _ := inspectGeneratedImages(detail)
+	return ids
+}
+
+// Never accept an input image or a pointer without generation metadata.
+func inspectGeneratedImages(detail map[string]any) ([]string, string, error) {
+	state := "未发现生成工具结果"
+	terminal := false
 	result := []string{}
 	seen := map[string]bool{}
 	for _, message := range conversationMessages(detail) {
 		author, _ := message["author"].(map[string]any)
 		metadata, _ := message["metadata"].(map[string]any)
 		name, _ := author["name"].(string)
-		if author["role"] != "tool" && metadata["image_gen_async"] != true && !strings.HasPrefix(name, "t2uay3k") && name != "image_gen" {
+		imageTool := metadata["image_gen_async"] == true || strings.HasPrefix(name, "t2uay3k") || name == "image_gen"
+		if !imageTool && author["role"] != "tool" {
 			continue
+		}
+		if imageTool {
+			terminal = false
+			state = "工具消息尚无生成图片"
+			for _, m := range []map[string]any{message, metadata} {
+				if signal := imageSignal(m["error"]); signal != nil {
+					return nil, "上游明确拒绝", signal
+				}
+				if signal := imageSignal(m["error_code"]); signal != nil {
+					return nil, "上游明确拒绝", signal
+				}
+			}
+			switch message["status"] {
+			case "in_progress":
+				state = "工具处理中"
+			case "failed", "cancelled", "canceled":
+				terminal = true
+			}
 		}
 		content, _ := message["content"].(map[string]any)
 		parts, _ := content["parts"].([]any)
@@ -778,6 +809,7 @@ func generatedImageIDs(detail map[string]any) []string {
 				continue
 			}
 			if partMetadata["generation"] == nil || partMetadata["generation"] == false {
+				state = "图片指针缺少生成标记"
 				continue
 			}
 			pointer, _ := part["asset_pointer"].(string)
@@ -789,5 +821,11 @@ func generatedImageIDs(detail map[string]any) []string {
 			result = append(result, fileID)
 		}
 	}
-	return result
+	if len(result) > 0 {
+		return result, "已获取生成图片", nil
+	}
+	if terminal {
+		return nil, "图片工具执行终止", ErrImageStream
+	}
+	return result, state, nil
 }

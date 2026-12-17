@@ -1707,7 +1707,7 @@
               <template x-for="item in imageNumbers" :key="item.key">
                 <div class="setting-row">
                   <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p></div>
-                  <label class="input input-sm"><input type="number" min="0" :step="item.step || 1" :aria-label="item.label" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
+                  <label class="input input-sm"><input type="number" min="0" :step="item.step || 1" :max="item.max ?? null" :disabled="item.enabledBy && !config[item.enabledBy]" :aria-label="item.label" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
                 </div>
               </template>
               <div class="setting-row">
@@ -1731,9 +1731,9 @@
                 </div>
                 <label class="input input-sm"><input type="number" min="1" max="3600" step="1" aria-label="排队超时时间" x-model.number="config.request_queue_timeout_secs" :disabled="!config.request_concurrency || !config.request_queue_size"><span class="text-subtle">秒</span></label>
               </div>
-              <template x-for="[key, label] in [['image_api_partial','API 允许部分成功'],['image_task_partial','创作台允许部分成功']]" :key="key">
+              <template x-for="[key, label, desc] in imageSwitches" :key="key">
                 <div class="setting-row">
-                  <div class="setting-text"><div class="setting-name" x-text="label"></div><p class="setting-desc">同一请求部分图片失败时，返回已成功保存的图片。</p></div>
+                  <div class="setting-text"><div class="setting-name" x-text="label"></div><p class="setting-desc" x-text="desc || '同一请求部分图片失败时，返回已成功保存的图片。'"></p></div>
                   <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, text] in onOff"><button type="button" class="tab" :class="{'tab-active': config[key] === value}" @click="config[key] = value" x-text="text"></button></template></div>
                 </div>
               </template>
