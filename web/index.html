@@ -1707,7 +1707,7 @@
               <template x-for="item in imageNumbers" :key="item.key">
                 <div class="setting-row">
                   <div class="setting-text"><div class="setting-name" x-text="item.label"></div><p class="setting-desc" x-text="item.desc"></p></div>
-                  <label class="input input-sm"><input type="number" min="0" :step="item.step || 1" :max="item.max ?? null" :disabled="item.enabledBy && !config[item.enabledBy]" :aria-label="item.label" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
+                  <label class="input input-sm"><input type="number" min="0" :step="item.step || 1" :max="item.max ?? null" :disabled="item.enabledBy ? !config[item.enabledBy] : false" :aria-label="item.label" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
                 </div>
               </template>
               <div class="setting-row">
