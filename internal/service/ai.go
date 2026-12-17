@@ -287,7 +287,16 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		return ImageResult{}, false, newImageError(err)
 	}
 	success := false
-	defer func() { s.accounts.ReleaseImageToken(context.Background(), token, success) }()
+	// A completed non-image answer or a policy denial is not an account
+	// failure. Release its slot without marking success or charging quota.
+	var neutralID int64
+	defer func() {
+		if neutralID != 0 {
+			s.accounts.repo.ReleaseImageAccountByID(context.Background(), neutralID)
+			return
+		}
+		s.accounts.ReleaseImageToken(context.Background(), token, success)
+	}()
 	account, err := s.accounts.Account(ctx, token)
 	if err != nil {
 		return ImageResult{}, false, newImageError(err)
@@ -350,6 +359,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("上游连接中断，查询原会话", map[string]any{"position": index})
 			err = nil
 		}
+		// A stream policy signal is terminal unless this same turn already
+		// has an image or an active task. Check once before discarding it.
+		streamPolicy := errors.Is(err, chatgpt.ErrImagePolicy) && conversationID != "" && ctx.Err() == nil
+		if streamPolicy {
+			err = nil
+		}
 		if err == nil && conversationID == "" {
 			err = chatgpt.ErrImageStream
 		}
@@ -357,7 +372,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Update(map[string]any{"conversation_id": conversationID})
 			callLog.Add("上游对话已结束", map[string]any{"position": index, "conversation_id": conversationID, "upstream_ms": time.Since(started).Milliseconds()})
 			var ids []string
-			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), policyText.String(), index, retry, callLog)
+			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), imageReply{text: policyText.String(), policy: streamPolicy}, index, retry, callLog)
 			if errors.Is(err, errImageQuotaText) {
 				until := imageQuotaReset(policyText.String(), time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
 				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
@@ -395,6 +410,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		imageErr := newImageError(err)
+		if imageErr.Code == "content_policy_violation" || imageErr.Code == "image_not_generated" {
+			neutralID = account.ID
+		}
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
@@ -474,6 +492,8 @@ func newImageError(err error) *ImageError {
 		}
 	}
 	switch {
+	case errors.Is(err, chatgpt.ErrImageNotGenerated):
+		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "image_not_generated"}
 	case errors.Is(err, chatgpt.ErrImageInput):
 		return &ImageError{Err: err, Status: 422, Type: "invalid_request_error", Code: "invalid_image_request"}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
@@ -505,7 +525,7 @@ func imageRetryable(err *ImageError) bool {
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
-		"invalid_image_request", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
+		"invalid_image_request", "image_not_generated", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
 		return false
 	default:
 		return true

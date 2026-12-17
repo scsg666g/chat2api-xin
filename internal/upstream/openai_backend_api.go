@@ -294,7 +294,7 @@ func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string
 }
 func (p *ImageProbe) Poll(ctx context.Context) ([]string, error) {
 	u := p.client
-	timer := time.NewTimer(time.Duration(u.options.ImagePollInitialWait * float64(time.Second)))
+	timer := time.NewTimer(p.nextWait(u.options.ImagePollInitialWait))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -330,7 +330,7 @@ func (p *ImageProbe) pollFor(ctx context.Context, timeout time.Duration) ([]stri
 		select {
 		case <-poll.Done():
 			return nil, context.Cause(poll)
-		case <-time.After(time.Duration(p.client.options.ImagePollIntervalSeconds * float64(time.Second))):
+		case <-time.After(p.nextWait(p.client.options.ImagePollIntervalSeconds)):
 		}
 	}
 }
@@ -768,64 +768,7 @@ func generatedImageIDs(detail map[string]any) []string {
 	return ids
 }
 
-// Never accept an input image or a pointer without generation metadata.
 func inspectGeneratedImages(detail map[string]any) ([]string, string, error) {
-	state := "未发现生成工具结果"
-	terminal := false
-	result := []string{}
-	seen := map[string]bool{}
-	for _, message := range conversationMessages(detail) {
-		author, _ := message["author"].(map[string]any)
-		metadata, _ := message["metadata"].(map[string]any)
-		name, _ := author["name"].(string)
-		imageTool := metadata["image_gen_async"] == true || strings.HasPrefix(name, "t2uay3k") || name == "image_gen"
-		if !imageTool && author["role"] != "tool" {
-			continue
-		}
-		if imageTool {
-			terminal = false
-			state = "工具消息尚无生成图片"
-			for _, m := range []map[string]any{message, metadata} {
-				if signal := imageSignal(m["error"]); signal != nil {
-					return nil, "上游明确拒绝", signal
-				}
-				if signal := imageSignal(m["error_code"]); signal != nil {
-					return nil, "上游明确拒绝", signal
-				}
-			}
-			switch message["status"] {
-			case "in_progress":
-				state = "工具处理中"
-			case "failed", "cancelled", "canceled":
-				terminal = true
-			}
-		}
-		content, _ := message["content"].(map[string]any)
-		parts, _ := content["parts"].([]any)
-		for _, rawPart := range parts {
-			part, _ := rawPart.(map[string]any)
-			partMetadata, _ := part["metadata"].(map[string]any)
-			if part["content_type"] != "image_asset_pointer" {
-				continue
-			}
-			if partMetadata["generation"] == nil || partMetadata["generation"] == false {
-				state = "图片指针缺少生成标记"
-				continue
-			}
-			pointer, _ := part["asset_pointer"].(string)
-			fileID := strings.TrimPrefix(strings.TrimPrefix(pointer, "sediment://"), "file-service://")
-			if fileID == "" || seen[fileID] {
-				continue
-			}
-			seen[fileID] = true
-			result = append(result, fileID)
-		}
-	}
-	if len(result) > 0 {
-		return result, "已获取生成图片", nil
-	}
-	if terminal {
-		return nil, "图片工具执行终止", ErrImageStream
-	}
-	return result, state, nil
+	out := inspectImageTurn(detail)
+	return out.ids, out.state, out.err
 }

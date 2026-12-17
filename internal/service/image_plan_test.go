@@ -168,13 +168,13 @@ func TestImageQualityAndRequestLog(t *testing.T) {
 	plan, stop := (&AIService{config: cfg}).imagePlan(slot.Context(), call, 2)
 	defer stop()
 	direct := &lookupStub{early: []string{"ready"}}
-	if _, err := plan.resolveImage(plan.generate, direct, "说明", 0, imageRetry{}, call); err != nil {
+	if _, err := plan.resolveImage(plan.generate, direct, imageReply{text: "说明"}, 0, imageRetry{}, call); err != nil {
 		t.Fatal(err)
 	}
 	plan.settings.RecheckWait = 0
 	for _, late := range [][]string{{"recovered"}, nil} {
 		m := &lookupStub{pollErr: upstream.ErrImagePollTimeout, late: late}
-		_, _ = plan.resolveImage(plan.generate, m, "", 1, imageRetry{}, call)
+		_, _ = plan.resolveImage(plan.generate, m, imageReply{}, 1, imageRetry{}, call)
 	}
 	call.Add("多图共享重试额度不足", map[string]any{"position": 1})
 	call.Add("下载图片", map[string]any{"position": 1})

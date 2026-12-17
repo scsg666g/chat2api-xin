@@ -171,6 +171,15 @@ func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, 
 			}
 		}
 		if image {
+			// Image errors also arrive as completed commentary messages. Do
+			// not forward these messages through the ordinary chat callback.
+			nested, _ := event["v"].(map[string]any)
+			for _, src := range []map[string]any{event, nested} {
+				m, _ := src["message"].(map[string]any)
+				if signal := imageAssistantError(m); signal != nil {
+					return conversationID, messageID, signal
+				}
+			}
 			for _, key := range []string{"error", "error_code"} {
 				if err := imageSignal(event[key]); err != nil {
 					return conversationID, messageID, err

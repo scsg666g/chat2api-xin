@@ -15,28 +15,46 @@ type imageLookup interface {
 	Check(context.Context, bool) ([]string, error)
 	Poll(context.Context) ([]string, error)
 	Stats() (int, string)
+	ImageActive() bool
+}
+
+type imageReply struct {
+	text   string
+	policy bool
 }
 
 func imageRefusal(text string) bool {
-	text = strings.ToLower(text)
-	for _, signal := range []string{"content_policy_violation",
-		"violates our content polic", "violates the content polic",
-		"does not comply with our content polic", "doesn't comply with our content polic",
-		"违反了我们的内容政策", "违反内容政策", "违反了内容政策"} {
-		if strings.Contains(text, signal) {
-			return true
+	// Compatibility with legacy final replies that lack is_error. Do not
+	// treat arbitrary descriptions/quotations of a policy as a refusal.
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "content_policy_violation" {
+		return true
+	}
+	for _, prefix := range []string{
+		"your request ", "this request ", "this image generation request ", "this prompt ",
+		"i'm sorry", "i’m sorry", "sorry,", "i can't generate", "i can’t generate", "i cannot generate",
+		"抱歉", "很抱歉", "非常抱歉", "该请求", "该提示", "你的请求", "您的请求",
+	} {
+		if !strings.HasPrefix(text, prefix) {
+			continue
 		}
+		return strings.Contains(text, "violates our content polic") || strings.Contains(text, "violates the content polic") ||
+			strings.Contains(text, "does not comply with our content polic") || strings.Contains(text, "doesn't comply with our content polic") ||
+			(strings.Contains(text, "违反") && strings.Contains(text, "内容政策"))
 	}
 	return false
 }
 
 // resolveImage never submits a new generation. All lookups happen before the
 // original account is released and use the generation (not download) deadline.
-func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, text string, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
+func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply imageReply, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
 	start := time.Now()
 	source := "正常轮询"
 	defer func() {
 		checks, state := probe.Stats()
+		if errors.Is(err, chatgpt.ErrImagePolicy) {
+			state = "上游内容策略拒绝"
+		}
 		fields := map[string]any{
 			"position": index, "generation_round": retry.number + 1,
 			"lookup_count": checks, "lookup_state": state, "lookup_source": source,
@@ -51,7 +69,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, text str
 		}
 		log.Add("图片查询结束", fields)
 	}()
-	if text != "" {
+	if reply.text != "" || reply.policy {
 		source = "提前查询"
 		ids, err = probe.Check(ctx, false)
 		if ctx.Err() != nil {
@@ -64,9 +82,13 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, text str
 			return nil, err
 		}
 		switch {
-		case imageQuotaDenied(text):
+		case probe.ImageActive():
+			// A pending image or unresolved pointer beats a text hint.
+		case reply.policy:
+			return nil, chatgpt.ErrImagePolicy
+		case imageQuotaDenied(reply.text):
 			return nil, errImageQuotaText
-		case imageRefusal(text):
+		case imageRefusal(reply.text):
 			return nil, chatgpt.ErrImagePolicy
 		}
 		// A transient early read failure is not a new generation: poll the same task.

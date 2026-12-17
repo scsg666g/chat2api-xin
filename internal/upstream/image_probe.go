@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	http "github.com/bogdanfinn/fhttp"
 )
@@ -12,10 +13,11 @@ import (
 // Only explicit error signals are terminal. Never use generic assistant text,
 // an unfinished tool message or an unknown status as proof of rejection.
 var (
-	ErrImagePolicy    = errors.New("图片请求被上游内容策略拒绝")
-	ErrImageInput     = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
-	ErrImageRateLimit = errors.New("上游图片请求受限，请稍后重试")
-	ErrImageStream    = errors.New("上游图片任务返回错误，未确认生成结果")
+	ErrImagePolicy       = errors.New("图片请求被上游内容策略拒绝，请调整提示词或参考图片")
+	ErrImageNotGenerated = errors.New("上游仅返回文字，未生成图片，请明确描述需要生成的图片")
+	ErrImageInput        = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
+	ErrImageRateLimit    = errors.New("上游图片请求受限，请稍后重试")
+	ErrImageStream       = errors.New("上游图片任务返回错误，未确认生成结果")
 )
 
 func imageSignal(value any) error {
@@ -70,11 +72,14 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // ImageProbe belongs to a single attempt. The last check uses exactly one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
-	client *OpenAIBackendAPI
-	id     string
-	legacy bool
-	checks int
-	state  string
+	client  *OpenAIBackendAPI
+	id      string
+	legacy  bool
+	checks  int
+	state   string
+	textKey [32]byte
+	sawTask bool
+	active  bool
 }
 
 func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
@@ -83,23 +88,41 @@ func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
 
 func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.checks++
+	previous := p.textKey
+	p.textKey = [32]byte{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
 		return nil, err
 	}
-	if err := imageSignal(data["error"]); err != nil {
-		p.state = "明确拒绝"
-		return nil, err
+	out := inspectImageTurn(data)
+	p.state, p.active = out.state, out.active
+	p.sawTask = p.sawTask || out.task || out.active
+	if out.textKey != ([32]byte{}) {
+		switch {
+		case p.sawTask:
+			p.state = "已发现生成任务，等待图片"
+		case previous == out.textKey:
+			p.state = "上游仅返回文字，未生成图片"
+			return nil, ErrImageNotGenerated
+		default:
+			p.textKey = out.textKey
+		}
 	}
-	if err := imageSignal(data["error_code"]); err != nil {
-		p.state = "明确拒绝"
-		return nil, err
-	}
-	ids, state, err := inspectGeneratedImages(data)
-	p.state = state
-	return ids, err
+	return out.ids, out.err
 }
+
+// A text-only candidate shortens just the next wait, never the generation
+// deadline. The normal poll loop still owns cancellation and the GET budget.
+func (p *ImageProbe) nextWait(seconds float64) time.Duration {
+	if p.textKey != ([32]byte{}) {
+		// Even with an initial wait of zero, do not confirm the same instant.
+		return time.Second
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
+
+func (p *ImageProbe) ImageActive() bool { return p.active }
 
 func (u *OpenAIBackendAPI) conversation(ctx context.Context, id string, legacy *bool, once bool) (map[string]any, error) {
 	get := u.requestRetry

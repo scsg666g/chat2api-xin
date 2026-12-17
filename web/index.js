@@ -1733,7 +1733,7 @@ const LOG_FIELDS = {
 
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
-  image_rate_limited: "上游图片限流", invalid_image_request: "图片参数错误", image_stream_error: "上游图片任务异常", upstream_image_poll_rate_limited: "查询图片限流",
+  image_rate_limited: "上游图片限流", invalid_image_request: "图片参数错误", image_not_generated: "仅返回文字，未生成图片", image_stream_error: "上游图片任务异常", upstream_image_poll_rate_limited: "查询图片限流",
   admin_cancelled: "管理员取消", request_context_cancelled: "连接或上下文取消", request_deadline_exceeded: "调用方截止时间已到",
   request_budget_exceeded: "图片预算耗尽", insufficient_retry_budget: "重试时间不足", image_poll_timeout: "轮询超时",
   upstream_timeout: "上游超时", upstream_error: "上游错误", image_download_failed: "下载失败", image_save_failed: "保存失败",

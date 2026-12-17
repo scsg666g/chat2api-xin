@@ -14,7 +14,7 @@ type lookupStub struct {
 	early, polled, late     []string
 	pollErr, lateErr        error
 	checks, polls, rechecks int
-	block                   bool
+	block, active           bool
 }
 
 func (m *lookupStub) Check(ctx context.Context, once bool) ([]string, error) {
@@ -30,6 +30,7 @@ func (m *lookupStub) Check(ctx context.Context, once bool) ([]string, error) {
 	return m.early, nil
 }
 func (m *lookupStub) Poll(context.Context) ([]string, error) { m.polls++; return m.polled, m.pollErr }
+func (m *lookupStub) ImageActive() bool                      { return m.active }
 func (m *lookupStub) Stats() (int, string)                   { return m.checks + m.polls + m.rechecks, "test" }
 
 func TestImageLookupEarlyResultAndText(t *testing.T) {
@@ -42,6 +43,7 @@ func TestImageLookupEarlyResultAndText(t *testing.T) {
 	}{
 		{"这是生成的图片", true, nil, 0},
 		{"正在生成，请稍等", false, nil, 1},
+		{"海报上的文字是：违反了我们的内容政策", false, nil, 1},
 		{"Your request violates the content policy.", false, upstream.ErrImagePolicy, 0},
 		{"套餐目前额度不足，无法创建图像", false, errImageQuotaText, 0},
 	} {
@@ -49,7 +51,7 @@ func TestImageLookupEarlyResultAndText(t *testing.T) {
 		if tc.early {
 			m.early = []string{"ready"}
 		}
-		ids, err := plan.resolveImage(plan.generate, m, tc.text, 0, imageRetry{}, nil)
+		ids, err := plan.resolveImage(plan.generate, m, imageReply{text: tc.text}, 0, imageRetry{}, nil)
 		if !errors.Is(err, tc.want) || m.checks != 1 || m.polls != tc.polls || m.rechecks != 0 || (tc.early && ids[0] != "ready") || (tc.polls == 1 && ids[0] != "later") {
 			t.Fatal(tc, ids, err, m)
 		}
@@ -82,7 +84,7 @@ func TestImageFinalCheck(t *testing.T) {
 			start := time.Now()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Duration(tc.budget)*time.Second)
 			m := &lookupStub{pollErr: upstream.ErrImagePollTimeout, late: tc.late, lateErr: tc.failure, block: tc.block}
-			ids, err := plan.resolveImage(ctx, m, "", 0, imageRetry{limit: 3}, nil)
+			ids, err := plan.resolveImage(ctx, m, imageReply{}, 0, imageRetry{limit: 3}, nil)
 			cancel()
 			if !errors.Is(err, tc.want) || m.polls != 1 || m.rechecks != tc.checks || len(ids) != len(tc.late) || time.Since(start) != time.Duration(tc.seconds)*time.Second {
 				t.Fatal(tc.name, ids, err, m, time.Since(start))
@@ -98,13 +100,13 @@ func TestImageRecheckCancellationAndDisabled(t *testing.T) {
 		m := &lookupStub{pollErr: upstream.ErrImagePollTimeout}
 		ctx, done := context.WithTimeout(t.Context(), time.Minute)
 		defer done()
-		if _, err := p.resolveImage(ctx, m, "", 0, imageRetry{}, nil); err != upstream.ErrImagePollTimeout || m.rechecks != 0 {
+		if _, err := p.resolveImage(ctx, m, imageReply{}, 0, imageRetry{}, nil); err != upstream.ErrImagePollTimeout || m.rechecks != 0 {
 			t.Fatal(err, m)
 		}
 		p.settings.PollRecheck = true
 		ctx, cancel := context.WithCancelCause(ctx)
 		time.AfterFunc(time.Second, func() { cancel(ErrAdminCancelled) })
-		if _, err := p.resolveImage(ctx, m, "", 0, imageRetry{}, nil); err != ErrAdminCancelled || m.rechecks != 0 {
+		if _, err := p.resolveImage(ctx, m, imageReply{}, 0, imageRetry{}, nil); err != ErrAdminCancelled || m.rechecks != 0 {
 			t.Fatal(err, m)
 		}
 	})
@@ -189,6 +191,62 @@ func TestRepeatedOpaqueInputFailure(t *testing.T) {
 			if err == nil || calls != tc.calls {
 				t.Fatal(tc, calls, err)
 			}
+		}
+	})
+}
+
+func TestStreamPolicyStillChecksForAnImage(t *testing.T) {
+	plan := testImagePlan(t)
+	for _, tc := range []struct {
+		stub  lookupStub
+		want  error
+		polls int
+	}{
+		{lookupStub{}, upstream.ErrImagePolicy, 0},
+		{lookupStub{early: []string{"ready"}}, nil, 0},
+		{lookupStub{active: true, polled: []string{"late"}}, nil, 1},
+	} {
+		m := tc.stub
+		ids, err := plan.resolveImage(plan.generate, &m, imageReply{policy: true}, 0, imageRetry{}, nil)
+		if !errors.Is(err, tc.want) || m.checks != 1 || m.polls != tc.polls || m.rechecks != 0 || (err == nil && len(ids) != 1) {
+			t.Fatal(ids, err, m)
+		}
+	}
+}
+
+func TestTerminalImageOutcomesPreservePartialAndRetryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		plan := testImagePlan(t)
+		plan.settings.SharedRetries = true
+		plan.settings.MultiRetries = 1
+		plan.partial = true
+		calls := [4]int{}
+		items, first := plan.run(4, nil, func(_ context.Context, i int, _ map[string]bool, r imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+			calls[i]++
+			var failure error
+			switch {
+			case i == 0:
+				failure = upstream.ErrImagePolicy
+			case i == 1:
+				failure = upstream.ErrImageNotGenerated
+			case i == 2 && r.number == 0:
+				failure = upstream.ErrImagePollTimeout
+			default:
+				return ImageResult{URL: "saved"}, false, nil
+			}
+			e := newImageError(failure)
+			return ImageResult{}, imageRetryable(e), e
+		})
+		if calls != [4]int{1, 1, 2, 1} || first == nil || first.Status != 400 || first.Code != "content_policy_violation" {
+			t.Fatal(calls, first)
+		}
+		got, err := plan.finish(nil, 4, items, first)
+		if err != nil || len(got) != 2 || got[0].Position != 2 || got[1].Position != 3 {
+			t.Fatal(got, err)
+		}
+		text := newImageError(upstream.ErrImageNotGenerated)
+		if text.Status != 422 || text.Code != "image_not_generated" || text.Type != "invalid_request_error" || imageRetryable(text) {
+			t.Fatal(text)
 		}
 	})
 }
