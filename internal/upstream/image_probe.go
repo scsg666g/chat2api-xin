@@ -89,17 +89,21 @@ func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
 }
 
 func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
+	if p.checks == 0 {
+		p.diagnostics.trace.start = time.Now()
+	}
 	p.checks++
 	previous := p.textKey
 	p.textKey = [32]byte{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
+		p.diagnostics.trace.runStart = time.Time{}
 		return nil, err
 	}
 	out := inspectImageTurn(data)
 	raw, present := data["async_status"]
-	p.diagnostics.observe(raw, present, out.info)
+	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
 	if out.textKey != ([32]byte{}) {

@@ -3,8 +3,11 @@ package upstream
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestImageDiagnosticsPrivacyAndRecovery(t *testing.T) {
@@ -64,9 +67,10 @@ func TestImageDiagnosticsOrdinaryTurnAndRefusal(t *testing.T) {
 	}
 	d := map[string]any{}
 	p.AddDiagnostics(d)
-	if len(d) != 0 {
-		t.Fatal("ordinary success should not gain extra fields", d)
+	if len(d) != 2 || d["async_path"] != "missing:未提供" || d["async_changes"] != 0 {
+		t.Fatal("ordinary success should only log its compact trace", d)
 	}
+	d = map[string]any{}
 	m.body = `{"async_status":"waiting","error":{"code":"content_policy_violation"}}`
 	p = api.ImageProbe("second")
 	if _, err := p.Check(t.Context(), true); !errors.Is(err, ErrImagePolicy) {
@@ -75,5 +79,69 @@ func TestImageDiagnosticsOrdinaryTurnAndRefusal(t *testing.T) {
 	p.AddDiagnostics(d)
 	if d["async_changes"] != 0 || d["async_first_unknown"] != "string: waiting" {
 		t.Fatal(d)
+	}
+}
+
+func TestNumericFourTrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &probeTransport{statuses: []int{200, 200, 200, 503, 200, 200}}
+		p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("trace")
+		for i, s := range []string{"3", "4", "4", "4", "4", "completed"} {
+			if i > 0 {
+				time.Sleep(time.Second)
+			}
+			m.body = `{"async_status":` + s + `,"messages":[` + imageTurnUser + `]}`
+			if s == "completed" {
+				m.body = `{"async_status":"completed","messages":[` + imageTurnUser + `,` + imageTurnResult + `]}`
+			}
+			ids, err := p.Check(t.Context(), true)
+			if (err != nil) != (i == 3) || (len(ids) > 0) != (i == 5) {
+				t.Fatalf("step %d: %v %v", i, ids, err)
+			}
+		}
+		d := map[string]any{}
+		p.AddDiagnostics(d)
+		if d["async_path"] != "number:3 → number:4 → string:completed" || d["async_changes"] != 2 || d["async_4_reads"] != 3 || d["async_4_first_ms"] != int64(1000) || d["async_4_span_ms"] != int64(1000) || d["async_4_to_image_ms"] != int64(4000) || d["image_generation_marker"] != true {
+			t.Fatal(d)
+		}
+	})
+}
+
+func TestNumericFourIsNotAResult(t *testing.T) {
+	for _, tc := range []struct {
+		state           string
+		result, tracked bool
+	}{
+		{"4", false, true}, {"4", true, true}, {`"4"`, false, false}, {`{"code":"4"}`, false, false},
+	} {
+		msg := imageTurnUser
+		if tc.result {
+			msg += "," + imageTurnResult
+		}
+		m := &probeTransport{statuses: []int{200}, body: `{"async_status":` + tc.state + `,"messages":[` + msg + `]}`}
+		p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("trace")
+		ids, err := p.Check(t.Context(), true)
+		if err != nil || (len(ids) > 0) != tc.result || p.ImageProcessing() {
+			t.Fatal(tc, ids, err)
+		}
+		d := map[string]any{}
+		p.AddDiagnostics(d)
+		if (d["async_4_reads"] != nil) != tc.tracked || (d["async_4_to_image_ms"] != nil) != tc.result || (tc.result && d["async_4_to_image_ms"] != int64(0)) {
+			t.Fatal(tc, d)
+		}
+	}
+}
+
+func TestAsyncTraceBoundedAndPrivate(t *testing.T) {
+	var d imageDiagnostics
+	for i := 0; i < 100; i++ {
+		d.observe("secret-"+strconv.Itoa(i), true, imageTurnInfo{unknown: true}, false)
+	}
+	d.observe(float64(3), true, imageTurnInfo{unknown: true}, false)
+	fields := map[string]any{}
+	(&ImageProbe{diagnostics: d}).AddDiagnostics(fields)
+	b, err := json.Marshal(fields)
+	if err != nil || strings.Contains(string(b), "secret") || len(d.trace.path) > 8 || fields["async_changes"] != 100 || !strings.HasSuffix(fields["async_path"].(string), "… → number:3") {
+		t.Fatal(string(b), err)
 	}
 }

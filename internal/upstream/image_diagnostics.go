@@ -3,6 +3,8 @@ package upstream
 import (
 	"crypto/sha256"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // Diagnostics are local to one generation attempt. Keep only bounded labels;
@@ -15,6 +17,8 @@ type imageTurnInfo struct {
 }
 
 type imageDiagnostics struct {
+	trace        asyncTrace
+	resultAt     time.Time
 	latest       imageTurnInfo
 	firstUnknown string
 	changes      int
@@ -74,7 +78,7 @@ func asyncLabel(raw any, present bool) (string, string) {
 	return "other", "已隐藏"
 }
 
-func (d *imageDiagnostics) observe(raw any, present bool, info imageTurnInfo) {
+func (d *imageDiagnostics) observe(raw any, present bool, info imageTurnInfo, hasImage bool) {
 	info.asyncType, info.asyncValue = asyncLabel(raw, present)
 	// Distinguish changes between redacted string states in memory only.
 	key := info.asyncValue
@@ -88,7 +92,13 @@ func (d *imageDiagnostics) observe(raw any, present bool, info imageTurnInfo) {
 		key = k + "=" + s
 	}
 	fingerprint := sha256.Sum256([]byte(key))
-	if d.latest.asyncType != "" && (info.asyncType != d.latest.asyncType || fingerprint != d.previous) {
+	changed := d.latest.asyncType != "" && (info.asyncType != d.latest.asyncType || fingerprint != d.previous)
+	now := time.Now()
+	d.trace.observe(now, raw, info, changed)
+	if hasImage {
+		d.resultAt = now
+	}
+	if changed {
 		d.changes++
 	}
 	if info.unknown && d.firstUnknown == "" {
@@ -103,12 +113,16 @@ func (d *imageDiagnostics) observe(raw any, present bool, info imageTurnInfo) {
 func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 	d := p.diagnostics
 	last := d.latest
-	if last.asyncType == "" || (d.firstUnknown == "" && fields["error_code"] == nil) {
+	if last.asyncType == "" {
+		return
+	}
+	d.trace.addFields(fields, d.resultAt)
+	fields["async_changes"] = d.changes
+	if d.firstUnknown == "" && fields["error_code"] == nil && d.trace.fourReads == 0 {
 		return
 	}
 	fields["async_type"] = last.asyncType
 	fields["async_value"] = last.asyncValue
-	fields["async_changes"] = d.changes
 	if d.firstUnknown != "" {
 		fields["async_first_unknown"] = d.firstUnknown
 	}
@@ -116,4 +130,59 @@ func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 	fields["tool_status"] = last.tool
 	fields["image_pointer_seen"] = last.pointer
 	fields["image_generation_marker"] = last.generation
+}
+
+// One trace per generation attempt. Only safe, typed labels are persisted.
+// A gap in successful reads breaks the observed run of numeric 4.
+type asyncTrace struct {
+	start, firstFour, runStart time.Time
+	fourReads                  int
+	longestRun                 time.Duration
+	path                       []string
+}
+
+func (t *asyncTrace) observe(now time.Time, raw any, info imageTurnInfo, changed bool) {
+	if len(t.path) == 0 || changed {
+		const maxEntries = 8
+		label := info.asyncType + ":" + info.asyncValue
+		if len(t.path) < maxEntries {
+			t.path = append(t.path, label)
+		} else {
+			// Preserve the prefix and the last state without growing the log.
+			t.path[maxEntries-2] = "…"
+			t.path[maxEntries-1] = label
+		}
+	}
+	if n, ok := raw.(float64); !ok || n != 4 {
+		t.runStart = time.Time{}
+		return
+	}
+	if t.fourReads == 0 {
+		t.firstFour = now
+	}
+	if t.runStart.IsZero() {
+		t.runStart = now
+	}
+	t.fourReads++
+	t.longestRun = max(t.longestRun, now.Sub(t.runStart))
+}
+
+func (t *asyncTrace) addFields(fields map[string]any, resultAt time.Time) {
+	fields["async_path"] = strings.Join(t.path, " → ")
+	if t.fourReads == 0 {
+		return
+	}
+	fields["async_4_reads"] = t.fourReads
+	fields["async_4_first_ms"] = t.firstFour.Sub(t.start).Milliseconds()
+	fields["async_4_span_ms"] = t.longestRun.Milliseconds()
+	switch {
+	case resultAt.IsZero():
+		fields["async_4_result"] = "本轮未发现生成图片"
+	case resultAt.Equal(t.firstFour):
+		fields["async_4_result"] = "首次观察到 4 时已有图片"
+		fields["async_4_to_image_ms"] = int64(0)
+	default:
+		fields["async_4_result"] = "后续查询发现图片"
+		fields["async_4_to_image_ms"] = resultAt.Sub(t.firstFour).Milliseconds()
+	}
 }
