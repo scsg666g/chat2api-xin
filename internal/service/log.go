@@ -81,10 +81,16 @@ func (l *CallLog) SaveImageInputFailure(ctx context.Context, failure *ImageError
 		started = l.slot.at
 		l.Update(map[string]any{"queue_ms": l.slot.queueMillis()})
 	}
-	l.Save("图片请求解析失败", "failed", map[string]any{
+	stage := "图片请求解析失败"
+	detail := map[string]any{
 		"error": failure.Error(), "error_code": failure.Code, "http_status": failure.Status,
 		"saved_count": 0, "total_ms": time.Since(started).Milliseconds(),
-	})
+	}
+	if failure.Param == "n" {
+		detail["error_param"] = "n"
+		stage = failure.Error()
+	}
+	l.Save(stage, "failed", detail)
 }
 
 func (l *CallLog) Add(message string, detail map[string]any) {

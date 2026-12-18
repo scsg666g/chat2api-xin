@@ -1728,6 +1728,7 @@ const LOG_FIELDS = {
   endpoint: "调用地址",
   error: "失败原因",
   error_code: "错误代码",
+  error_param: "错误参数",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -2401,7 +2402,7 @@ const docs = [
   },
   {
     title: "图片生成", method: "POST", path: "/v1/images/generations",
-    input: [["prompt", "string", "图片生成提示词。"], ["model", "string", "可选，默认为生图模型。"], ["n", "number", "可选，生成数量，当前限制 1-4。"], ["size", "string", "可选，图片尺寸。"], ["quality", "string", "可选，默认 auto。"], ["response_format", "string", "可选，默认 b64_json。"]],
+    input: [["prompt", "string", "图片生成提示词。"], ["model", "string", "可选，默认为生图模型。"], ["n", "integer", "可选，1–10 张，默认 1 张。兼容整数字符串，0 和空值按 1 张处理。每次最多并行 4 张，共享时间预算；指定 SVG 时限 1 张。"], ["size", "string", "可选，图片尺寸。"], ["quality", "string", "可选，默认 auto。"], ["response_format", "string", "可选，默认 b64_json。"]],
     output: [["data", "array", "图片结果列表。"], ["data[].b64_json", "string", "base64 图片内容。"], ["data[].url", "string", "部分配置下返回图片 URL。"]],
     example: (base, key) => `curl ${base}/v1/images/generations \\
   -H "Content-Type: application/json" \\
@@ -2410,7 +2411,7 @@ const docs = [
   },
   {
     title: "图片编辑", method: "POST", path: "/v1/images/edits",
-    input: [["image", "file | file[] | URL", "参考图，支持 multipart 上传，也支持 JSON 图片链接。"], ["prompt", "string", "编辑提示词。"], ["model", "string", "可选，默认为生图模型。"], ["n", "number", "可选，生成数量，当前限制 1-4。"], ["size", "string", "可选，图片尺寸。"], ["quality", "string", "可选，默认 auto。"]],
+    input: [["image", "file | file[] | URL", "参考图，支持 multipart 上传，也支持 JSON 图片链接。"], ["prompt", "string", "编辑提示词。"], ["model", "string", "可选，默认为生图模型。"], ["n", "integer", "可选，1–10 张，默认 1 张。兼容整数字符串，0 和空值按 1 张处理。每次最多并行 4 张，共享时间预算；指定 SVG 时限 1 张。"], ["size", "string", "可选，图片尺寸。"], ["quality", "string", "可选，默认 auto。"]],
     output: [["data", "array", "编辑后的图片结果列表。"], ["data[].b64_json", "string", "base64 图片内容。"], ["data[].url", "string", "部分配置下返回图片 URL。"]],
     example: (base, key) => `curl ${base}/v1/images/edits \\
   -H "Authorization: Bearer ${key}" \\

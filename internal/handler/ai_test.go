@@ -75,7 +75,7 @@ func TestParseImageRequestValidation(t *testing.T) {
 		body       map[string]any
 	}{
 		{"prompt", "/v1/images/generations", map[string]any{}},
-		{"count", "/v1/images/generations", map[string]any{"prompt": "draw", "n": 5}},
+		{"count", "/v1/images/generations", map[string]any{"prompt": "draw", "n": 11}},
 		{"edit image", "/v1/images/edits", map[string]any{"prompt": "edit"}},
 		{"invalid image", "/v1/images/edits", map[string]any{"prompt": "edit", "image": image + "!"}},
 	} {

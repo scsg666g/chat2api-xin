@@ -441,9 +441,10 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 		return nil, err
 	}
 	request.Model = model
-	if request.Count < 1 || request.Count > 4 {
-		err := errors.New("n must be between 1 and 4")
-		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
+	if request.Count < 1 || request.Count > MaxImageCount {
+		err := &ImageError{Status: 400, Type: "invalid_request_error", Code: "invalid_image_request", Param: "n",
+			Err: fmt.Errorf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount)}
+		callLog.Save("图片数量超出范围", "failed", map[string]any{"error": err.Error(), "error_code": err.Code, "http_status": err.Status, "error_param": "n"})
 		return nil, err
 	}
 	if s.config.BaseURL != "" {

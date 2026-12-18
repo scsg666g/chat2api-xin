@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"mime/multipart"
 	"net/http"
@@ -23,7 +24,7 @@ func TestImageMultipartCleanup(t *testing.T) {
 	for _, key := range []string{"TMPDIR", "TEMP", "TMP"} {
 		t.Setenv(key, dir)
 	}
-	for _, count := range []string{"1", "invalid", "5"} {
+	for _, count := range []string{"1", "invalid", "11", "0", " 10 "} {
 		var body bytes.Buffer
 		w := multipart.NewWriter(&body)
 		w.WriteField("prompt", "test")
@@ -43,7 +44,8 @@ func TestImageMultipartCleanup(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
 		req.Header.Set("Content-Type", w.FormDataContentType())
 		got, err := parseImageRequest(testContext(req.WithContext(t.Context())))
-		if (err == nil) != (count == "1") {
+		want := map[string]int{"1": 1, "0": 1, " 10 ": 10}[count]
+		if (err == nil) != (want != 0) || (err == nil && got.Count != want) {
 			t.Fatalf("n=%s: %v", count, err)
 		}
 		if err == nil && (string(got.Images[0]) != "image" || string(got.Masks[0]) != "mask") {
@@ -52,6 +54,29 @@ func TestImageMultipartCleanup(t *testing.T) {
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 			t.Fatalf("n=%s: leftover uploads %v, err=%v", count, entries, err)
 		}
+	}
+}
+
+func TestCompatibleImageCounts(t *testing.T) {
+	for _, tc := range []struct {
+		raw  any
+		want int
+	}{
+		{nil, 1}, {0, 1}, {"0", 1}, {"", 1}, {" 02 ", 2}, {5, 5}, {10, 10}, {"10", 10},
+		{-1, 0}, {11, 0}, {1.5, 0}, {"2.5", 0}, {false, 0}, {[]int{1}, 0}, {map[string]int{"n": 2}, 0},
+		{"private-value", 0}, {"999999999999999999999999", 0},
+	} {
+		req, err := parseJSONImageRequest(t, "/v1/images/generations", map[string]any{"prompt": "test", "n": tc.raw})
+		if tc.want == 0 {
+			if err == nil || strings.Contains(err.Error(), "private-value") || imageParseError(nil, err).Param != "n" {
+				t.Fatalf("n=%v: %v", tc.raw, err)
+			}
+		} else if err != nil || req.Count != tc.want {
+			t.Fatalf("n=%v: got %d, %v", tc.raw, req.Count, err)
+		}
+	}
+	if _, err := parseJSONImageRequest(t, "/v1/images/generations", map[string]any{"prompt": "test", "output_format": "svg", "n": 2}); err == nil {
+		t.Fatal("multiple SVG outputs accepted")
 	}
 }
 
@@ -88,14 +113,24 @@ func TestRejectedImageRecordedOnce(t *testing.T) {
 	router := gin.New()
 	group := router.Group("/v1", func(c *gin.Context) { c.Set("identity", service.Identity{}) }, LimitInferenceRequests(service.NewRequestLimiter(cfg)))
 	NewAIHandler(nil, service.NewLogService(repo)).RegisterRoutes(group)
-	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"prompt":"private","n":1.5}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"prompt":"private","n":11}`))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
 	if response.Code != 400 {
 		t.Fatal(response.Code, response.Body)
 	}
+	var body struct {
+		Error  struct{ Param, Message string }
+		Detail struct{ Error string }
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error.Param != "n" || !strings.Contains(body.Error.Message, "n=11") || body.Detail.Error != body.Error.Message {
+		t.Fatal(response.Body)
+	}
 	item, err := repo.RequestLog(t.Context(), response.Header().Get("X-Request-ID"))
+	if item.Detail["stage"] != body.Error.Message || item.Detail["error_param"] != "n" {
+		t.Fatal(item.Detail)
+	}
 	if err != nil || item.Detail["status"] != "failed" || item.Detail["error_code"] != "invalid_image_request" || item.Detail["request_text"] != nil {
 		t.Fatal(err, item.Detail)
 	}

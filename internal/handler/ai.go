@@ -62,7 +62,15 @@ func (h *AIHandler) chat(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("messages or prompt is required"))
 		return
 	}
-	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
+	imageMode := h.service.IsImageModel(model) || imageModalityRequested(body["modalities"])
+	var count int
+	if imageMode {
+		var err error
+		count, err = jsonImageCount(body)
+		if err != nil {
+			h.rejectImageInput(c, "聊天生图", time.Now(), imageParseError(nil, err))
+			return
+		}
 		if v, ok := c.Get("monitorSlot"); ok {
 			c.Request = c.Request.WithContext(v.(*service.Reservation).EnableImageBudget())
 		}
@@ -89,9 +97,9 @@ func (h *AIHandler) chat(c *gin.Context) {
 	setRequestModel(c, model)
 	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "文本生成", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
-	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
+	if imageMode {
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
-		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
+		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c), count)
 		results, err := h.service.Images(c.Request.Context(), request, callLog)
 		if err != nil {
 			writeImageError(c, err)
@@ -237,7 +245,15 @@ func (h *AIHandler) responses(c *gin.Context) {
 		body["model"] = model
 	}
 	messages := protocol.MessagesFromInput(body["input"], body["instructions"])
-	if imageGenerationRequested(body["tools"]) {
+	imageMode := imageGenerationRequested(body["tools"])
+	var count int
+	if imageMode {
+		var err error
+		count, err = jsonImageCount(body)
+		if err != nil {
+			h.rejectImageInput(c, "Responses 生图", time.Now(), imageParseError(nil, err))
+			return
+		}
 		if v, ok := c.Get("monitorSlot"); ok {
 			c.Request = c.Request.WithContext(v.(*service.Reservation).EnableImageBudget())
 		}
@@ -262,9 +278,9 @@ func (h *AIHandler) responses(c *gin.Context) {
 	setRequestModel(c, model)
 	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "Responses", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
-	if imageGenerationRequested(body["tools"]) {
+	if imageMode {
 		id, created := service.NewID("resp_"), time.Now().Unix()
-		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
+		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c), count)
 		request.ResponseFormat = "b64_json"
 		results, err := h.service.Images(c.Request.Context(), request, callLog)
 		if err != nil {
@@ -499,15 +515,7 @@ func (h *AIHandler) images(c *gin.Context) {
 	request, err := parseImageRequest(c)
 	ctx := c.Request.Context()
 	if cause := context.Cause(ctx); cause != nil || err != nil {
-		failure := imageParseError(cause, err)
-		// Untrusted multipart headers and signed image URLs must not enter the log.
-		call := h.logs.NewCallLog(ctx, identity(c), c.Request.URL.Path, "", summary, "", started)
-		call.SaveImageInputFailure(ctx, failure)
-		if failure.Status == http.StatusBadRequest {
-			writeError(c, failure.Status, failure.Err)
-		} else {
-			writeImageError(c, failure)
-		}
+		h.rejectImageInput(c, summary, started, imageParseError(cause, err))
 		return
 	}
 	setRequestModel(c, request.Model)
@@ -552,7 +560,10 @@ func imageParseError(cause, err error) *service.ImageError {
 	}
 	var limit *http.MaxBytesError
 	var file *os.PathError
+	var failure *service.ImageError
 	switch {
+	case errors.As(err, &failure) && failure.Param == "n":
+		return failure
 	case errors.Is(err, syscall.ENOSPC):
 		return &service.ImageError{Status: http.StatusInsufficientStorage, Type: "server_error", Code: "image_temp_storage_full", Err: errors.New("上传临时空间不足")}
 	case errors.As(err, &file):
@@ -562,7 +573,7 @@ func imageParseError(cause, err error) *service.ImageError {
 	}
 	// Only retain known validation messages. Other errors can include raw input.
 	switch err.Error() {
-	case "n must be an integer", "n must be between 1 and 4", "stream must be a boolean",
+	case "stream must be a boolean",
 		"history_id must be an integer", "turn_id must be an integer", "prompt is required",
 		"image file or image_url is required", "image file is empty", "invalid data image URL",
 		"image_url must point to a public address", "image_url must point to an image",
@@ -591,9 +602,9 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 			return result, err
 		}
 		result.Prompt, result.Model, result.Size, result.Quality, result.ResponseFormat = c.PostForm("prompt"), c.DefaultPostForm("model", result.Model), c.PostForm("size"), c.DefaultPostForm("quality", result.Quality), c.DefaultPostForm("response_format", result.ResponseFormat)
-		count, err := strconv.Atoi(c.DefaultPostForm("n", "1"))
+		count, err := parseImageCount(c.PostForm("n"), c.PostForm("output_format"))
 		if err != nil {
-			return result, errors.New("n must be an integer")
+			return result, err
 		}
 		result.Count = count
 		result.Stream, err = strconv.ParseBool(c.DefaultPostForm("stream", "false"))
@@ -699,13 +710,11 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 	if value, ok := body["response_format"].(string); ok && value != "" {
 		result.ResponseFormat = value
 	}
-	if raw, exists := body["n"]; exists {
-		value, ok := raw.(float64)
-		if !ok || float64(int(value)) != value {
-			return result, errors.New("n must be an integer")
-		}
-		result.Count = int(value)
+	count, err := jsonImageCount(body)
+	if err != nil {
+		return result, err
 	}
+	result.Count = count
 	if value, ok := body["history_id"].(float64); ok {
 		id := int64(value)
 		result.HistoryID = &id
@@ -736,9 +745,6 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 func validateImageRequest(c *gin.Context, result service.ImageRequest) (service.ImageRequest, error) {
 	if result.Prompt == "" {
 		return result, errors.New("prompt is required")
-	}
-	if result.Count < 1 || result.Count > 4 {
-		return result, errors.New("n must be between 1 and 4")
 	}
 	if strings.HasSuffix(c.Request.URL.Path, "/edits") && len(result.Images) == 0 {
 		return result, errors.New("image file or image_url is required")
@@ -1058,7 +1064,7 @@ func decodeMessageImages(ctx context.Context, messages []map[string]any) error {
 	}
 	return nil
 }
-func imageRequestFromMessages(messages []map[string]any, model string, body map[string]any, baseURL string) service.ImageRequest {
+func imageRequestFromMessages(messages []map[string]any, model string, body map[string]any, baseURL string, count int) service.ImageRequest {
 	prompt := strings.Builder{}
 	images := [][]byte{}
 	names, mimeTypes := []string{}, []string{}
@@ -1079,10 +1085,6 @@ func imageRequestFromMessages(messages []map[string]any, model string, body map[
 				}
 			}
 		}
-	}
-	count := 1
-	if value, ok := body["n"].(float64); ok {
-		count = int(value)
 	}
 	size, _ := body["size"].(string)
 	quality, _ := body["quality"].(string)

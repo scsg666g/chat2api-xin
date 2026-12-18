@@ -4,13 +4,38 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/repository"
 	upstream "github.com/basketikun/chatgpt2api/internal/upstream"
 )
+
+func TestTenImagesBoundedAndOrdered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testImagePlan(t)
+		var active, peak atomic.Int32
+		items, failure := p.run(10, nil, func(ctx context.Context, i int, _ map[string]bool, _ imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
+			}
+			time.Sleep(time.Duration(10-i) * time.Millisecond)
+			return ImageResult{}, false, nil
+		})
+		if failure != nil || len(items) != 10 || peak.Load() != 4 {
+			t.Fatal(failure, len(items), peak.Load())
+		}
+		for i, item := range items {
+			if item.Position != i {
+				t.Fatal(i, item.Position)
+			}
+		}
+	})
+}
 
 func TestBudgetPinnedBeforeQueueAndAdminCancellation(t *testing.T) {
 	cfg, l := queueFixture(t, 2, 300)

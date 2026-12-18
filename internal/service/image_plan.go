@@ -12,6 +12,11 @@ import (
 	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
 )
 
+const (
+	MaxImageCount            = 10
+	parallelImagesPerRequest = 4
+)
+
 func ImageContextError(cause error) *ImageError {
 	e := &ImageError{Err: cause, Type: "server_error", Status: http.StatusGatewayTimeout, Code: "request_budget_exceeded"}
 	switch {
@@ -237,12 +242,21 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 	}
 	items := make([]ImageResult, count)
 	failures := make([]*ImageError, count)
-	var group sync.WaitGroup
+	// Bound concurrent generations independently of the requested output count.
+	// Workers share the original deadline, retry pool and ordered result slots.
+	jobs := make(chan int, count)
 	for i := range count {
+		jobs <- i
+	}
+	close(jobs)
+	var group sync.WaitGroup
+	for range min(count, parallelImagesPerRequest) {
 		group.Go(func() {
-			items[i], failures[i] = p.one(i, log, attempt)
-			if e := failures[i]; e != nil {
-				log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
+			for i := range jobs {
+				items[i], failures[i] = p.one(i, log, attempt)
+				if e := failures[i]; e != nil {
+					log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
+				}
 			}
 		})
 	}
