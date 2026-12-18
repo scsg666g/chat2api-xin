@@ -43,6 +43,7 @@ type OpenAIBackendOptions struct {
 }
 
 type OpenAIBackendAPI struct {
+	trace        *ConversationTrace
 	baseURL      string
 	accessToken  string
 	accountID    string
@@ -184,6 +185,7 @@ func (u *OpenAIBackendAPI) startConversationWithMessage(ctx context.Context, mes
 	payload := u.conversationPayload(converted, model, effort, hints, search)
 	applySystemHints(converted, hints)
 	mimeTypes, uploadIDs := conversationAttachments(converted)
+	u.trace.phase("准备上游会话")
 	conduit, err := u.prepareConversation(ctx, model, hints, mimeTypes, uploadIDs, traceID)
 	if err != nil {
 		return "", "", err
@@ -192,12 +194,13 @@ func (u *OpenAIBackendAPI) startConversationWithMessage(ctx context.Context, mes
 	if conduit != "" {
 		headers["X-Conduit-Token"] = conduit
 	}
+	u.trace.phase("等待上游响应头")
 	response, err := u.request(ctx, http.MethodPost, "/backend-api/f/conversation", payload, headers)
 	if err != nil {
 		return "", "", err
 	}
 	defer response.Body.Close()
-	return readConversationSSEWithMessage(response.Body, delta, requireText, containsString(hints, "picture_v2"), created)
+	return readConversationSSEWithMessage(u.trace.stream(response.Body), delta, requireText, containsString(hints, "picture_v2"), created)
 }
 
 // prepareConversation 在发起对话前换取 conduit token。
@@ -316,11 +319,17 @@ func (u *OpenAIBackendAPI) PollImagesFor(ctx context.Context, conversationID str
 	return u.ImageProbe(conversationID).pollFor(ctx, timeout)
 }
 func (p *ImageProbe) pollFor(ctx context.Context, timeout time.Duration) ([]string, error) {
-	poll, cancel := context.WithTimeoutCause(ctx, timeout, ErrImagePollTimeout)
+	end := time.Now().Add(timeout)
+	poll, cancel := context.WithDeadlineCause(ctx, end, ErrImagePollTimeout)
 	defer cancel()
 	for {
 		if err := context.Cause(poll); err != nil {
 			return nil, err
+		}
+		// The interval timer can win the select at the exact deadline,
+		// before the context timer has delivered cancellation.
+		if !time.Now().Before(end) {
+			return nil, ErrImagePollTimeout
 		}
 		ids, err := p.Check(poll, false)
 		if cause := context.Cause(ctx); cause != nil {

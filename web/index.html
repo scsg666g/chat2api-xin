@@ -1391,7 +1391,11 @@
                     <td class="monitor-model" x-text="item.model || '—'"></td><td x-text="item.source"></td>
                     <td class="num" x-text="time(item.entered ?? item.started)"></td><td class="num" x-text="elapsed(item)"></td>
                     <td class="num" x-show="tab === 'waiting'" x-text="item.deadline ? remaining(item) : ''"></td>
-                    <td x-show="tab === 'running'"><span x-text="item.stage || '—'"></span><div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 重试 ${item.retries}`"></div></td>
+                    <td x-show="tab === 'running'">
+                      <span x-text="conversationLabel(item) || item.stage || '—'"></span>
+                      <template x-if="oldestConversation(item)"><div class="text-muted text-xs" x-text="activityLabel(oldestConversation(item))"></div></template>
+                      <div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 重试 ${item.retries}`"></div>
+                    </td>
                     <td x-show="tab === 'running'">
                       <div class="monitor-budget" x-show="item.until"><span class="num" x-text="item.until ? seconds(item.until - now) : ''"></span>
                         <progress class="progress" aria-label="已用时间预算" :class="percent(item) >= 90 ? 'progress-error' : percent(item) >= 80 ? 'progress-warning' : percent(item) >= 60 ? 'progress-info' : 'progress-success'" :value="percent(item)" max="100"></progress></div>
@@ -1449,6 +1453,13 @@
                 <div class="logs-item"><dt>排队耗时</dt><dd x-text="selected.result || selected.deadline ? elapsed(selected) : seconds(entry?.detail.queue_ms ?? Math.max(0,selected.started - selected.arrived))"></dd></div>
                 <div class="logs-item"><dt>总预算</dt><dd x-text="selected.until ? seconds(selected.until - selected.arrived) : '—'"></dd></div>
                 <div class="logs-item"><dt>重试次数</dt><dd x-text="entry?.detail.retry_count ?? selected.retries ?? '—'"></dd></div>
+                <template x-for="c in (selected.ended ? [] : selected.conversations || [])" :key="c.position">
+                  <div class="logs-item">
+                    <dt x-text="conversationLabel(selected, c)"></dt>
+                    <dd x-text="'当前阶段 ' + seconds(now - c.phase_started)"></dd>
+                    <dd x-text="activityLabel(c) + (c.last_data ? ' · ' + time(c.last_data) : '')"></dd>
+                  </div>
+                </template>
                 <div class="logs-item" x-show="entry?.detail.error_code"><dt>异常原因</dt><dd x-text="reason(entry?.detail.error_code)"></dd></div>
               </dl>
               <div class="vstack vstack-md" x-show="detailTab === 'events'">

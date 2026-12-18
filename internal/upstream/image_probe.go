@@ -82,7 +82,8 @@ type ImageProbe struct {
 	sawTask       bool
 	active        bool
 	processing    bool
-	previousThree bool
+	fourCandidate bool
+	fourDecision  string
 	confirmFourAt time.Time
 }
 
@@ -101,7 +102,10 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	if err != nil {
 		p.state = "查询异常"
 		p.diagnostics.trace.runStart = time.Time{}
-		p.previousThree, p.confirmFourAt = false, time.Time{}
+		if p.fourCandidate && p.diagnostics.trace.fourReads > 0 {
+			p.fourDecision = "查询中断，取消确认"
+		}
+		p.fourCandidate, p.confirmFourAt = false, time.Time{}
 		return nil, err
 	}
 	out := inspectImageTurn(data)
@@ -109,7 +113,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
-	if p.client.options.ImageAsync4QuickConfirm && !once && p.confirmEmptyFour(raw, out) {
+	if p.confirmEmptyFour(raw, out, once) {
 		p.state = "状态 4 持续无图"
 		return nil, ErrImageAsync4Confirmed
 	}
@@ -127,20 +131,49 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	return out.ids, out.err
 }
 
-// Only a numeric 3 → 4 transition can arm this attempt. A changed snapshot
-// disarms it; an isolated 4 or a redacted diagnostic label is never evidence.
-func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation) bool {
-	three := p.previousThree
-	p.previousThree = raw == float64(3) && out.err == nil && len(out.ids) == 0
-	if raw != float64(4) || !out.emptyImageTool || out.err != nil || len(out.ids) != 0 {
+// A tool may still be running on the first numeric 4 after 3. In that case
+// wait for completion before starting the full five-second empty window.
+// A change after the window starts disarms it until another numeric 3.
+func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation, once bool) bool {
+	if !p.client.options.ImageAsync4QuickConfirm || once {
+		if raw == float64(4) && p.fourDecision == "" {
+			p.fourDecision = "单次复查不触发快速确认"
+			if !p.client.options.ImageAsync4QuickConfirm {
+				p.fourDecision = "未启用快速确认"
+			}
+		}
+		return false
+	}
+	if raw != float64(4) {
+		if p.fourCandidate && p.diagnostics.trace.fourReads > 0 {
+			p.fourDecision = "异步状态变化，取消确认"
+		}
+		p.fourCandidate = raw == float64(3) && out.err == nil && len(out.ids) == 0
 		p.confirmFourAt = time.Time{}
 		return false
 	}
-	if three {
+	if !p.fourCandidate {
+		if p.fourDecision == "" {
+			p.fourDecision = "未观察到连续的数字 3 → 4"
+		}
+		return false
+	}
+	if out.fourBlock != "" {
+		p.fourDecision = out.fourBlock
+		p.fourCandidate = p.confirmFourAt.IsZero() && out.fourPending
+		p.confirmFourAt = time.Time{}
+		return false
+	}
+	if p.confirmFourAt.IsZero() {
+		p.fourDecision = "等待满 5 秒后复查"
 		p.confirmFourAt = time.Now().Add(5 * time.Second)
 		return false
 	}
-	return !p.confirmFourAt.IsZero() && time.Until(p.confirmFourAt) <= 0
+	if time.Until(p.confirmFourAt) > 0 {
+		return false
+	}
+	p.fourDecision = "已确认连续 5 秒无图"
+	return true
 }
 
 // Shorten only the next wait, never the generation deadline. Keep earlier

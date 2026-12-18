@@ -117,6 +117,9 @@ func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 		return
 	}
 	d.trace.addFields(fields, d.resultAt)
+	if p.fourDecision != "" {
+		fields["async_4_decision"] = p.fourDecision
+	}
 	fields["async_changes"] = d.changes
 	if d.firstUnknown == "" && fields["error_code"] == nil && d.trace.fourReads == 0 {
 		return

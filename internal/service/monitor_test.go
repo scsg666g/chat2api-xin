@@ -7,7 +7,39 @@ import (
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
 )
+
+func TestMonitorConversationIsolation(t *testing.T) {
+	cfg, limiter := queueFixture(t, 2, 30)
+	slot, err := limiter.ReserveRequest(RequestInfo{Kind: "/v1/images/edits", Source: "API"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	log := &CallLog{detail: map[string]any{}}
+	_, stop := (&AIService{config: cfg}).imagePlan(slot.Context(), log, 2)
+	defer stop()
+	trace := (&upstream.OpenAIBackendAPI{}).TrackConversation()
+	log.setConversation(0, trace)
+	log.setConversation(1, (&upstream.OpenAIBackendAPI{}).TrackConversation())
+	first := limiter.Snapshot().Running[0]
+	trace.Write([]byte("sample"))
+	second := limiter.Snapshot().Running[0]
+	if len(first.Conversations) != 2 || first.Conversations[0].LastData != 0 ||
+		second.Conversations[0].LastData == 0 || second.Conversations[1].LastData != 0 {
+		t.Fatalf("live snapshot mixed image attempts: %+v %+v", first, second)
+	}
+	log.setConversation(0, nil)
+	if live := limiter.Snapshot().Running[0].Conversations; len(live) != 1 || live[0].Position != 1 {
+		t.Fatalf("wrong active image: %+v", live)
+	}
+	log.setConversation(0, (&upstream.OpenAIBackendAPI{}).TrackConversation())
+	retry := limiter.Snapshot().Running[0]
+	if retry.Conversations[0].LastData != 0 || retry.Until != first.Until {
+		t.Fatalf("retry inherited activity or changed budget: %+v", retry)
+	}
+}
 
 func TestMonitorPersistenceAndIsolation(t *testing.T) {
 	cfg, l := queueFixture(t, 2, 30)

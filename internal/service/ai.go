@@ -339,7 +339,6 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
-		started := time.Now()
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
@@ -350,10 +349,24 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			message["image_generation_settings"] = settings
 		}
 		policyText := strings.Builder{}
+		trace := client.TrackConversation()
+		callLog.setConversation(index, trace)
 		conversationID, err = client.StartConversation(ctx, []map[string]any{message}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
 			policyText.WriteString(value)
 			return nil
 		})
+		callLog.setConversation(index, nil)
+		activity := trace.Snapshot()
+		end := time.Now().UnixMilli()
+		timing := map[string]any{
+			"position": index, "upstream_ms": end - activity.Started,
+			"upstream_phase": activity.Phase, "upstream_phase_ms": end - activity.PhaseStarted,
+		}
+		if activity.FirstData != 0 {
+			timing["upstream_first_data_ms"] = activity.FirstData - activity.Started
+			timing["upstream_last_data_at"] = activity.LastData
+			timing["upstream_idle_ms"] = end - activity.LastData
+		}
 		// A broken stream can still leave a valid, already submitted task.
 		if conversationID != "" && ctx.Err() == nil && chatgpt.InterruptedImageStream(err) {
 			callLog.Add("上游连接中断，查询原会话", map[string]any{"position": index})
@@ -368,9 +381,14 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		if err == nil && conversationID == "" {
 			err = chatgpt.ErrImageStream
 		}
+		if err != nil {
+			timing["error_code"] = newImageError(err).Code
+			callLog.Add("上游对话失败", timing)
+		}
 		if err == nil {
 			callLog.Update(map[string]any{"conversation_id": conversationID})
-			callLog.Add("上游对话已结束", map[string]any{"position": index, "conversation_id": conversationID, "upstream_ms": time.Since(started).Milliseconds()})
+			timing["conversation_id"] = conversationID
+			callLog.Add("上游对话已结束", timing)
 			var ids []string
 			reply := imageReply{text: policyText.String(), policy: streamPolicy, reference: hasReferenceImages}
 			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), reply, index, retry, callLog)

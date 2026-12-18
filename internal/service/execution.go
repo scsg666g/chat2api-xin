@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
 	"github.com/google/uuid"
 )
 
@@ -39,11 +40,26 @@ type progress struct {
 
 type execution struct {
 	progress
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	stop   context.CancelFunc
-	stages []string
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	stop          context.CancelFunc
+	stages        []string
+	conversations []*upstream.ConversationTrace
 	arrival
+}
+
+// Each image worker owns one position, including across retries. Snapshot
+// takes the limiter lock only to locate the traces, never on a stream read.
+func (l *CallLog) setConversation(position int, trace *upstream.ConversationTrace) {
+	if l == nil || l.slot == nil {
+		return
+	}
+	r := l.slot
+	r.limiter.mu.Lock()
+	defer r.limiter.mu.Unlock()
+	if position >= 0 && position < len(r.conversations) {
+		r.conversations[position] = trace
+	}
 }
 
 func (r *Reservation) initExecution(parent context.Context, now time.Time) {

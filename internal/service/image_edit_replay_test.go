@@ -162,6 +162,10 @@ func TestAsync4QuickConfirmation(t *testing.T) {
 		{"disabled", []string{three, four, four, four, four, four}, 27, upstream.ErrImagePollTimeout, false},
 		{"first four has result", []string{three, ready}, 5, nil, false},
 		{"delayed result", []string{three, four, ready}, 10, nil, false},
+		{"tool finishes after four", []string{three, running, four, four}, 15, upstream.ErrImagePollTimeout, true},
+		{"image arrives at confirmation", []string{three, running, four, ready}, 15, nil, false},
+		{"pending until image arrives", []string{three, running, running, ready}, 15, nil, false},
+		{"pointer disarms pending", []string{three, running, pointer, four, ready}, 25, nil, false},
 		{"processing resets confirmation", []string{three, four, running, four, ready}, 25, nil, false},
 		{"unresolved pointer", []string{three, four, pointer, ready}, 15, nil, false},
 		{"no transition", []string{four, four, four, ready}, 15, nil, false},
@@ -211,6 +215,9 @@ func TestAsync4QuickConfirmation(t *testing.T) {
 				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), reply, 0, imageRetry{limit: 3}, log)
 				elapsed := time.Since(m.started)
 				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if d["async_4_reads"] != nil && d["async_4_decision"] == nil {
+					t.Fatalf("missing quick confirmation decision: %v", d)
+				}
 				if !errors.Is(err, tc.want) || elapsed != time.Duration(tc.seconds)*time.Second || m.reads != len(tc.snapshots) ||
 					(d["lookup_source"] == "状态 4 快速确认") != tc.quick || (err == nil && (len(ids) != 1 || ids[0] != "output")) {
 					t.Fatalf("GET=%d elapsed=%v ids=%v err=%v detail=%v", m.reads, elapsed, ids, err, d)

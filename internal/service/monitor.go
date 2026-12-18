@@ -8,6 +8,7 @@ import (
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
 )
 
 var Beijing = time.FixedZone("CST", 8*3600)
@@ -26,8 +27,14 @@ type RequestInfo struct {
 type LiveRequest struct {
 	progress
 	RequestInfo
-	Started  int64 `json:"started"`
-	Deadline int64 `json:"deadline,omitempty"`
+	Conversations []LiveConversation `json:"conversations,omitempty"`
+	Started       int64              `json:"started"`
+	Deadline      int64              `json:"deadline,omitempty"`
+}
+
+type LiveConversation struct {
+	upstream.ConversationState
+	Position int `json:"position"`
 }
 
 type MonitorSnapshot struct {
@@ -117,7 +124,13 @@ func (l *RequestLimiter) Snapshot() MonitorSnapshot {
 		StorageError: l.stats.storageError,
 	}
 	for r := range l.running {
-		out.Running = append(out.Running, LiveRequest{progress: r.progress, RequestInfo: r.info, Started: r.started.UnixMilli()})
+		item := LiveRequest{progress: r.progress, RequestInfo: r.info, Started: r.started.UnixMilli()}
+		for i, trace := range r.conversations {
+			if trace != nil {
+				item.Conversations = append(item.Conversations, LiveConversation{ConversationState: trace.Snapshot(), Position: i})
+			}
+		}
+		out.Running = append(out.Running, item)
 	}
 	for e := l.pending.Front(); e != nil; e = e.Next() {
 		r := e.Value.(*Reservation)

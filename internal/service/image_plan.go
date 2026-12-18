@@ -55,6 +55,7 @@ func (s *AIService) imagePlan(ctx context.Context, log *CallLog, count int) (ima
 		slot.LogID = log.id
 		slot.Stage = "选择账号"
 		slot.stages = make([]string, count)
+		slot.conversations = make([]*chatgpt.ConversationTrace, count)
 		for i := range slot.stages {
 			slot.stages[i] = slot.Stage
 		}

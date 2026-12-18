@@ -8,15 +8,16 @@ import (
 // One snapshot of the current user turn. Never log assistant text or use it
 // as a generated image. A final text answer needs a second matching read.
 type imageObservation struct {
-	info           imageTurnInfo
-	ids            []string
-	state          string
-	err            error
-	task           bool
-	active         bool
-	processing     bool
-	emptyImageTool bool
-	textKey        [sha256.Size]byte
+	info        imageTurnInfo
+	ids         []string
+	state       string
+	err         error
+	task        bool
+	active      bool
+	processing  bool
+	fourBlock   string
+	fourPending bool
+	textKey     [sha256.Size]byte
 }
 
 func imageRole(m map[string]any) string {
@@ -186,9 +187,25 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	}
 	rootErr := imageSignal(detail)
 	assistantErr := imageAssistantError(last)
-	out.emptyImageTool = imageToolDone && out.info.tool == "finished_successfully" && !unfinished &&
-		!out.processing && !out.info.pointer && !out.info.generation && !ambiguous &&
-		rootErr == nil && toolErr == nil && assistantErr == nil
+	if detail["async_status"] == float64(4) {
+		switch {
+		case len(out.ids) > 0:
+			out.fourBlock = "已获取生成图片"
+		case out.info.pointer || out.info.generation:
+			out.fourBlock = "存在图片指针或生成标记"
+		case rootErr != nil || toolErr != nil || assistantErr != nil || ambiguous:
+			out.fourBlock = "存在异常信号"
+		case out.processing:
+			out.fourBlock = "图片工具仍在处理"
+			out.fourPending = true
+		case unfinished:
+			out.fourBlock = "仍有未完成的消息"
+		case !imageToolDone:
+			out.fourBlock = "未确认图片工具已完成"
+		case out.info.tool != "finished_successfully":
+			out.fourBlock = "最近工具未确认完成"
+		}
+	}
 	switch {
 	case len(out.ids) > 0:
 		out.state = "已获取生成图片"

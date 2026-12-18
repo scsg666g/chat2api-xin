@@ -1715,12 +1715,16 @@ function imageEventTitle(event) {
   }
   if (event.message === "图片查询结束" && d?.error_code === "image_poll_timeout") {
     if (d.lookup_source === "状态 4 快速确认") return `${prefix}状态 4 快速确认 · 仍未出图，提前结束本轮`;
+    if (d.async_4_decision) return `${prefix}轮询超时 · 状态 4：${d.async_4_decision}`;
     return `${prefix}轮询超时 · ${d.lookup_state || "未获取图片"}`;
   }
   return prefix + event.message;
 }
 
 const LOG_FIELDS = {
+  upstream_phase: "上游最后阶段", upstream_phase_ms: "最后阶段耗时（毫秒）", upstream_first_data_ms: "对话开始至首包（毫秒）",
+  upstream_last_data_at: "最近收数时间（毫秒时间戳）", upstream_idle_ms: "最后收数至结束（毫秒）",
+  async_4_decision: "状态 4 快速确认判断",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
   async_path: "异步状态轨迹", async_4_reads: "数字 4 观测次数", async_4_first_ms: "首次查询至出现 4（毫秒）",
@@ -1770,6 +1774,7 @@ const monitorKinds = {
 const queueResults = { granted: "已获得名额", timeout: "排队超时", full: "队列已满", limited: "并发受限", cancelled: "已取消" };
 const monitorTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const monitorSeconds = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1)} 秒`;
+const slowConversationMS = 45000;
 
 // On the monitor page the live snapshot already includes the sidebar count.
 Alpine.data("queueBadge", () => {
@@ -1913,13 +1918,30 @@ Alpine.data("monitor", () => {
     seconds: monitorSeconds,
     eventTitle: imageEventTitle,
     percent(item) { return item.until ? Math.min(100, Math.max(0, (this.now - item.arrived) * 100 / Math.max(1, item.until - item.arrived))) : 0; },
+    oldestConversation(item) {
+      if (item.ended) return null;
+      return item.conversations?.reduce((oldest, c) => !oldest || c.started < oldest.started ? c : oldest, null);
+    },
+    conversationLabel(item, c = this.oldestConversation(item)) {
+      if (!c) return "";
+      const prefix = item.total > 1 ? `图 ${c.position + 1} · ` : "";
+      return `${prefix}${c.phase} · ${monitorSeconds(this.now - c.started)}`;
+    },
+    activityLabel(c) {
+      if (!c) return "";
+      if (!c.last_data) return "尚未收到对话数据";
+      const idle = this.now - c.last_data;
+      return idle >= slowConversationMS ? `${monitorSeconds(idle)}未收到新数据` : `最近收数：${monitorSeconds(idle)}前`;
+    },
     category(item) {
       if (this.percent(item) >= 90) return "即将超时";
+      const c = this.oldestConversation(item);
+      if (c && this.now - c.started >= slowConversationMS) return "上游响应较慢";
       if (this.percent(item) >= 80 || (!item.until && this.now - item.started >= 180000)) return "执行较久";
       return item.retries ? "已重试" : "正常执行";
     },
     get groups() {
-      return ["正常执行", "已重试", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]);
+      return ["正常执行", "已重试", "上游响应较慢", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]);
     },
     showRequest(item) {
       this.entry = null; this.entryError = ""; this.selected = item; this.detailTab = "info"; this.loadEntry();
@@ -2004,7 +2026,7 @@ Alpine.data("monitor", () => {
       if (item.cancelling) return ["取消中", "badge-warning"];
       if (!item.deadline) {
         const label = this.category(item);
-        return [label, { "即将超时": "badge-error", "执行较久": "badge-warning", "已重试": "badge-info" }[label] || "badge-success"];
+        return [label, { "即将超时": "badge-error", "上游响应较慢": "badge-warning", "执行较久": "badge-warning", "已重试": "badge-info" }[label] || "badge-success"];
       }
       return this.urgent(item) ? ["即将超时", "badge-error"] : ["排队中", "badge-info"];
     },

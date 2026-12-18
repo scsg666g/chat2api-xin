@@ -54,6 +54,7 @@ func (u *OpenAIBackendAPI) convertMessage(ctx context.Context, message map[strin
 				text.WriteString(fmt.Sprint(item["text"]))
 			}
 			if item["type"] == "image" {
+				u.trace.phase("解析参考图")
 				data, ok := item["data"].([]byte)
 				if !ok {
 					return nil, errors.New("image data must be bytes")
@@ -66,6 +67,7 @@ func (u *OpenAIBackendAPI) convertMessage(ctx context.Context, message map[strin
 				if name == "" {
 					name = "image.png"
 				}
+				u.trace.phase("上传参考图")
 				uploaded, err := u.Upload(ctx, data, width, height, mimeType, name)
 				if err != nil {
 					return nil, err
