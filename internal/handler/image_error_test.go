@@ -112,3 +112,25 @@ func TestWriteImageErrorUploadRateLimited(t *testing.T) {
 		t.Fatalf("unexpected response: %s", body)
 	}
 }
+
+func TestPartialImageResponse(t *testing.T) {
+	response := gin.H{"data": []string{"ok"}}
+	addPartialImages(response, 2, 1, []service.ImageFailure{
+		{Index: 0, Status: 400, Error: service.ImageErrorBody{Code: "invalid_image_prompt", Type: "invalid_request_error", Param: "prompt", Message: "请标明位置。"}},
+	})
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.JSON(200, response)
+	var body struct {
+		Partial   bool `json:"partial"`
+		Completed int  `json:"completed_count"`
+		Errors    []struct {
+			Index  int
+			Status int `json:"http_status"`
+			Error  struct{ Message, Code string }
+		}
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || !body.Partial || body.Completed != 1 || len(body.Errors) != 1 || body.Errors[0].Status != 400 || body.Errors[0].Error.Message != "请标明位置。" || body.Errors[0].Error.Code != "invalid_image_prompt" {
+		t.Fatal(recorder.Body)
+	}
+}

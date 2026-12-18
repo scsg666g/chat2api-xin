@@ -11,6 +11,7 @@ const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
 type imageReplyError struct {
 	error
 	message string
+	source  string
 }
 
 func (e *imageReplyError) Unwrap() error { return e.error }
@@ -37,16 +38,27 @@ func ImageInputError(param, hint string) *ImageError {
 // PublicMessage is shared by image API responses and new studio tasks.
 // Keep Error() for diagnostics. Unknown failures can contain private request data.
 func (e *ImageError) PublicMessage() string {
+	message, _ := e.publicHint()
+	return message
+}
+
+func (e *ImageError) publicHint() (string, string) {
+	if e != nil {
+		if e.inputHint != "" {
+			return e.inputHint, "本地校验"
+		}
+		var reply *imageReplyError
+		if errors.As(e.Err, &reply) {
+			return reply.message, reply.source
+		}
+	}
+	return e.defaultMessage(), "系统提示"
+}
+
+func (e *ImageError) defaultMessage() string {
 	const fallback = "图片生成失败，请稍后重试"
 	if e == nil {
 		return fallback
-	}
-	if e.inputHint != "" {
-		return e.inputHint
-	}
-	var reply *imageReplyError
-	if errors.As(e.Err, &reply) {
-		return reply.message
 	}
 	if errors.Is(e.Err, errTextOnlyPrompt) {
 		return errTextOnlyPrompt.Error()
@@ -102,4 +114,27 @@ func imageRetryHint(at time.Time) string {
 		return "，请稍后重试"
 	}
 	return "，预计 " + at.In(imageQuotaClockZone).Format("2006-01-02 15:04:05") + "（北京时间）后可重试"
+}
+
+// ImageFailure contains only client-visible fields. Index is zero-based in
+// the original request, even when successful results have been compacted.
+type ImageFailure struct {
+	Index  int            `json:"index"`
+	Status int            `json:"http_status"`
+	Error  ImageErrorBody `json:"error"`
+}
+
+type ImageErrorBody struct {
+	Message string `json:"message"`
+	Code    string `json:"code"`
+	Type    string `json:"type"`
+	Param   any    `json:"param"`
+}
+
+func (e *ImageError) failure(index int) ImageFailure {
+	return ImageFailure{Index: index, Status: e.Status, Error: ImageErrorBody{Message: e.PublicMessage(), Code: e.Code, Type: e.Type, Param: e.Param}}
+}
+
+func (e *ImageError) logHint(detail map[string]any) {
+	detail["public_message"], detail["message_source"] = e.publicHint()
 }

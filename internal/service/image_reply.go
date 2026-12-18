@@ -30,17 +30,18 @@ func redactImageReply(text string) string {
 
 // Keep structured payloads, internal endpoints and operational diagnostics
 // out of client errors even if they appear inside an assistant message.
+var imageReplyURL = regexp.MustCompile(`(?i)https?://[^\s，。！？、；<>“”]+`)
 var privateImageReply = regexp.MustCompile(
 	`(?i)[{}<>\x00-\x08\x0b\x0c\x0e-\x1f]|://|[\w.+-]+@[\w.-]+|\b(?:localhost|[\w.-]+\.(?:internal|local|lan))\b|` +
 		`\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]+|/backend-api/|\b(?:tool_calls?|image_gen|traceback|request_id|conversation_id|account_id)\b|` +
-		`\b(?:content_policy_violation|rate_limit_exceeded|insufficient_quota|internal server error|bad gateway|gateway timeout|too many requests)\b|额度不足|请求过于频繁`)
+		`\b(?:content_policy_violation|rate_limit_exceeded|insufficient_quota|internal server error|bad gateway|gateway timeout)\b|(?:[a-z]:[\\/]|/(?:home|var|etc|tmp|root|data|usr|opt|mnt)/)|\b(?:account|organization|workspace|project|user|org)[-_](?:id|[a-z0-9]{8,})\b|(?:账号|账户|组织|用户)(?:编号|ID)`)
 
 func publicImageReply(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" || !utf8.ValidString(text) || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "```") {
 		return ""
 	}
-	text = redactImageReply(text)
+	text = imageReplyURL.ReplaceAllString(redactImageReply(text), "[已隐藏]")
 	if privateImageReply.MatchString(text) || strings.TrimSpace(strings.ReplaceAll(text, "[已隐藏]", "")) == "" {
 		return ""
 	}
@@ -69,9 +70,6 @@ func imageLogError(e *ImageError) string {
 	var h *upstream.UpstreamHTTPError
 	if errors.As(e.Err, &h) {
 		return fmt.Sprintf("上游 HTTP %d", h.StatusCode)
-	}
-	if strings.HasPrefix(e.Error(), "Codex 图片生成失败: ") {
-		return e.PublicMessage()
 	}
 	return e.Error()
 }
@@ -127,4 +125,65 @@ func recordImageReplies(fields map[string]any, err error, final, stream upstream
 		add("HTTP 错误", upstream.ImageReplyText{Text: imageReplyBody(h.Body), IsError: true})
 	}
 	fields["upstream_replies"] = replies
+}
+
+// Only attach text from the same failed attempt. Keep the underlying error
+// available for retry, quota, status mapping and diagnostics.
+func withImageReply(err error, text, source string) error {
+	if err == nil {
+		return nil
+	}
+	var existing *imageReplyError
+	if errors.As(err, &existing) {
+		return err
+	}
+	if message := publicImageReply(text); message != "" {
+		return &imageReplyError{error: err, message: message, source: source}
+	}
+	return err
+}
+
+// Diagnostic payloads are not assistant messages. Accept a human-readable
+// explanation only for an identified image business error.
+var imageBusinessText = regexp.MustCompile(`(?i)(?:图片|图像|参考图|原图|提示词|安全策略|内容政策|内容安全|审核|图生图|生图|额度|请求过于频繁|\b(?:image|images|prompt|mask|content policy|safety policy|rate limit|quota|moderation|resolution|aspect ratio)\b)`)
+var imageDiagnosticText = regexp.MustCompile(`(?i)(?:\b(?:debug|trace|exception|stack|internal|failed to connect|database|proxy|authorization|password|secret|token|cookie|upstream|backend|organization|account|workspace|billing|balance|api key)\b|内部|余额|账号|账户|密钥|令牌|代理|数据库|[\\/]|[a-f0-9]{24,})`)
+
+func withBusinessReply(err error, text string) error {
+	switch {
+	case errors.Is(err, upstream.ErrImagePolicy), errors.Is(err, upstream.ErrImagePrompt),
+		errors.Is(err, upstream.ErrImageReference), errors.Is(err, upstream.ErrImageCapability),
+		errors.Is(err, upstream.ErrImageInput), errors.Is(err, upstream.ErrImageRateLimit), errors.Is(err, upstream.ErrImageQuota):
+		if imageBusinessText.MatchString(text) && !imageDiagnosticText.MatchString(imageReplyURL.ReplaceAllString(text, "")) {
+			return withImageReply(err, text, "上游错误说明")
+		}
+	}
+	return err
+}
+
+func withStreamReply(err error, r upstream.ImageReplyText) error {
+	if r.Partial || err == nil {
+		return err
+	}
+	if !r.Assistant {
+		if r.IsError {
+			return withBusinessReply(err, r.Text)
+		}
+		return err
+	}
+	if r.Status != "finished_successfully" || (r.Finish != "stop" && r.Finish != "content_filter" && !(r.IsError && r.Finish == "")) {
+		return err
+	}
+	// A completion from a different stage must never replace a later
+	// transport error or a different final verdict.
+	text := strings.TrimSpace(r.Text)
+	switch {
+	case errors.Is(err, upstream.ErrImagePolicy) && (finalImageRefusal(r) || r.Finish == "content_filter" || imageRefusal(text)):
+	case errors.Is(err, errImageQuotaText) && imageQuotaDenied(text):
+	case errors.Is(err, upstream.ErrImageRateLimit) && imageLimitReply.MatchString(text):
+	case errors.Is(err, upstream.ErrImageReference) && badReferenceReply.MatchString(text):
+	case errors.Is(err, upstream.ErrImagePrompt) && clarifyImagePrompt.MatchString(text):
+	default:
+		return err
+	}
+	return withImageReply(err, text, "AI 流式回复")
 }

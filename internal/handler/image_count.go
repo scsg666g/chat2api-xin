@@ -2,7 +2,6 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -17,8 +16,7 @@ import (
 // Only report numeric values or a fixed description. Arbitrary strings from
 // clients must never end up in the log summary or in an error response.
 func invalidCount(message string) *service.ImageError {
-	return &service.ImageError{Status: http.StatusBadRequest, Type: "invalid_request_error",
-		Code: "invalid_image_request", Param: "n", Err: errors.New(message)}
+	return service.ImageInputError("n", message)
 }
 
 func parseImageCount(raw any, format string) (int, error) {

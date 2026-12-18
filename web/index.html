@@ -1626,7 +1626,7 @@
                 </dl>
               </div>
 
-              <div class="alert alert-soft alert-warning" x-show="replyError && ['events', 'raw'].includes(detailTab)">
+              <div class="alert alert-soft alert-warning" x-show="replyError && ['overview', 'events', 'raw'].includes(detailTab)">
                 <span x-text="replyError"></span>
                 <button type="button" class="btn btn-sm" @click="loadReplies()">重新加载回复</button>
               </div>

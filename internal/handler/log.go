@@ -129,10 +129,16 @@ func (h *LogHandler) list(c *gin.Context) {
 // List rows come from fresh JSON-decoded records. Only the single-log admin
 // endpoint sends bodies. A null marker requests lazy loading, [] means no text.
 func omitImageReplies(detail map[string]any) {
+	if _, ok := detail["public_message"]; ok {
+		detail["public_message"] = nil
+	}
 	events, _ := detail["events"].([]any)
 	for _, raw := range events {
 		event, _ := raw.(map[string]any)
 		fields, _ := event["detail"].(map[string]any)
+		if _, ok := fields["public_message"]; ok {
+			fields["public_message"] = nil
+		}
 		if replies, ok := fields["upstream_replies"].([]any); ok && len(replies) > 0 {
 			fields["upstream_replies"] = nil
 		}

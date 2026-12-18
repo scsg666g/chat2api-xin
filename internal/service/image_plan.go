@@ -34,6 +34,7 @@ func ImageContextError(cause error) *ImageError {
 
 type imagePlan struct {
 	outcome  imageOutcome
+	failures []ImageFailure
 	settings config.ImageSettings
 	result   context.Context
 	generate context.Context
@@ -248,6 +249,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 // Keep original positions, even when an earlier picture failed or finished last.
 func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
 	p.outcome = imageOutcome{}
+	p.failures = nil
 	// The attempt closure also reads this plan when deciding how much of
 	// the deadline to reserve. Publish the same pool before workers start.
 	p.shared, p.batch = nil, nil
@@ -271,7 +273,9 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 			defer func() { <-slots }()
 			items[i], failures[i] = p.one(i, log, attempt)
 			if e := failures[i]; e != nil {
-				log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
+				detail := map[string]any{"position": i, "error_code": e.Code, "http_status": e.Status}
+				e.logHint(detail)
+				log.Add("单图失败", detail)
 			}
 		})
 	}
@@ -283,6 +287,7 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 			saved = append(saved, items[i])
 		} else {
 			p.outcome.record(e.Code)
+			p.failures = append(p.failures, e.failure(i))
 			if first == nil {
 				first = e
 			}
@@ -324,6 +329,7 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 			detail["retry_at"] = err.RetryAt.Format(time.RFC3339)
 		}
 		if len(results) == 0 || !p.partial || err.Code == "admin_cancelled" || err.Code == "request_context_cancelled" {
+			err.logHint(detail)
 			status, stage := "failed", "调用失败"
 			if kind := neutralImageStatus(err.Code); kind == "interrupted" || kind != "" && p.outcome.failed == 0 {
 				status = kind
@@ -342,4 +348,12 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 		log.Save("调用完成", "success", detail)
 	}
 	return results, nil
+}
+
+func (p imagePlan) finishAPI(log *CallLog, count int, results []ImageResult, failure *ImageError) ([]ImageResult, []ImageFailure, error) {
+	saved, err := p.finish(log, count, results, failure)
+	if err != nil {
+		return nil, nil, err
+	}
+	return saved, p.failures, nil
 }

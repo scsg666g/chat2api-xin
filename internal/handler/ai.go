@@ -100,7 +100,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 	if imageMode {
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c), count)
-		results, err := h.service.Images(c.Request.Context(), request, callLog)
+		results, failures, err := h.service.ImagesWithFailures(c.Request.Context(), request, callLog)
 		if err != nil {
 			writeImageError(c, err)
 			return
@@ -111,13 +111,16 @@ func (h *AIHandler) chat(c *gin.Context) {
 			"choices": []any{map[string]any{"index": 0, "message": map[string]string{"role": "assistant", "content": content}, "finish_reason": "stop"}},
 			"usage":   service.ChatImageUsage(request, results),
 		}
+		addPartialImages(response, request.Count, len(results), failures)
 		if !stream {
 			c.JSON(http.StatusOK, response)
 			return
 		}
 		startSSE(c)
 		writeSSE(c, map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant", "content": content}, "finish_reason": nil}}})
-		writeSSE(c, map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
+		last := gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}}
+		addPartialImages(last, request.Count, len(results), failures)
+		writeSSE(c, last)
 		if includeUsage {
 			writeSSE(c, map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{}, "usage": service.ChatImageUsage(request, results)})
 		}
@@ -282,7 +285,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 		id, created := service.NewID("resp_"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c), count)
 		request.ResponseFormat = "b64_json"
-		results, err := h.service.Images(c.Request.Context(), request, callLog)
+		results, failures, err := h.service.ImagesWithFailures(c.Request.Context(), request, callLog)
 		if err != nil {
 			writeImageError(c, err)
 			return
@@ -292,6 +295,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 			output = append(output, gin.H{"id": service.NewID("ig_"), "type": "image_generation_call", "status": "completed", "result": result.B64, "revised_prompt": result.RevisedPrompt})
 		}
 		response := completedResponse(id, model, created, output, service.ImageUsage(request, results), false)
+		addPartialImages(response, request.Count, len(results), failures)
 		if stream {
 			startSSE(c)
 			writeSSE(c, responseCreated(id, model, created))
@@ -521,7 +525,7 @@ func (h *AIHandler) images(c *gin.Context) {
 	setRequestModel(c, request.Model)
 	callLog := h.logs.NewCallLog(ctx, identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, started)
 	defer callLog.FinishIfRunning()
-	results, err := h.service.Images(c.Request.Context(), request, callLog)
+	results, failures, err := h.service.ImagesWithFailures(c.Request.Context(), request, callLog)
 	if err != nil {
 		writeImageError(c, err)
 		return
@@ -537,11 +541,7 @@ func (h *AIHandler) images(c *gin.Context) {
 		data = append(data, item)
 	}
 	response := gin.H{"created": time.Now().Unix(), "data": data, "usage": service.ImageUsage(request, results)}
-	if len(results) < request.Count {
-		response["partial"] = true
-		response["requested_count"] = request.Count
-		response["completed_count"] = len(results)
-	}
+	addPartialImages(response, request.Count, len(results), failures)
 	if request.Stream {
 		startSSE(c)
 		response["object"] = "image.generation.result"
@@ -552,6 +552,18 @@ func (h *AIHandler) images(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+func addPartialImages(response map[string]any, requested, completed int, failures []service.ImageFailure) {
+	if completed >= requested {
+		return
+	}
+	response["partial"] = true
+	response["requested_count"] = requested
+	response["completed_count"] = completed
+	if len(failures) > 0 {
+		response["errors"] = failures
+	}
 }
 
 func imageParseError(cause, err error) *service.ImageError {

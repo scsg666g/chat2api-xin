@@ -85,6 +85,25 @@ func (c *CodexAPI) StartImageGen(ctx context.Context, prompt string, model strin
 	return c.ReadImage(response.Body)
 }
 
+// CodexImageError preserves a typed signal and an explanation separately.
+// Do not expose the provider payload through Error().
+type CodexImageError struct {
+	Signal    error
+	Message   string
+	Assistant bool
+}
+
+func (e *CodexImageError) Error() string { return e.Signal.Error() }
+func (e *CodexImageError) Unwrap() error { return e.Signal }
+
+func codexImageFailure(value map[string]any) error {
+	signal := imageSignal(value)
+	if signal == nil {
+		signal = ErrImageStream
+	}
+	return &CodexImageError{Signal: signal, Message: ImageErrorText(value)}
+}
+
 // ReadImage 读取 Codex Responses 流里的图片结果。
 // 新版本把结果放在 response.output_item.done 的 image_generation_call 里，
 // 也可能在 response.completed 的 output 数组里返回。
@@ -105,11 +124,11 @@ func (c *CodexAPI) ReadImage(reader io.Reader) ([]byte, error) {
 			continue
 		}
 		if message, ok := event["error"].(map[string]any); ok {
-			return nil, errors.New("Codex 图片生成失败: " + messageString(message))
+			return nil, codexImageFailure(message)
 		}
 		eventType, _ := event["type"].(string)
 		if strings.Contains(eventType, "error") {
-			return nil, errors.New("Codex 图片生成失败: " + messageString(event))
+			return nil, codexImageFailure(event)
 		}
 		switch eventType {
 		case "response.output_item.done":
@@ -117,14 +136,41 @@ func (c *CodexAPI) ReadImage(reader io.Reader) ([]byte, error) {
 			if data, ok := decodeCodexImageItem(item); ok {
 				return data, nil
 			}
+		case "response.failed":
+			response, _ := event["response"].(map[string]any)
+			return nil, codexImageFailure(response)
 		case "response.completed":
 			response, _ := event["response"].(map[string]any)
+			if response["error"] != nil {
+				return nil, codexImageFailure(response)
+			}
+			var final string
 			output, _ := response["output"].([]any)
 			for _, raw := range output {
 				item, _ := raw.(map[string]any)
 				if data, ok := decodeCodexImageItem(item); ok {
 					return data, nil
 				}
+				if item["type"] != "message" || item["role"] != "assistant" || item["status"] != "completed" {
+					continue
+				}
+				parts, _ := item["content"].([]any)
+				var text strings.Builder
+				for _, part := range parts {
+					p, _ := part.(map[string]any)
+					switch p["type"] {
+					case "output_text":
+						value, _ := p["text"].(string)
+						text.WriteString(value)
+					case "refusal":
+						value, _ := p["refusal"].(string)
+						text.WriteString(value)
+					}
+				}
+				final = strings.TrimSpace(text.String())
+			}
+			if final != "" && (response["status"] == nil || response["status"] == "completed") {
+				return nil, &CodexImageError{Signal: ErrImageNotGenerated, Message: final, Assistant: true}
 			}
 		}
 	}
@@ -151,14 +197,4 @@ func decodeCodexImageItem(item map[string]any) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
-}
-
-func messageString(value map[string]any) string {
-	for _, key := range []string{"message", "detail", "code"} {
-		if text, ok := value[key].(string); ok && text != "" {
-			return text
-		}
-	}
-	data, _ := json.Marshal(value)
-	return string(data)
 }

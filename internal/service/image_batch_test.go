@@ -119,3 +119,33 @@ func TestInvalidReferenceBeforeBatch(t *testing.T) {
 		t.Fatal(err, log.detail)
 	}
 }
+
+func TestPartialImageHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testImagePlan(t)
+		p.partial = true
+		log := &CallLog{started: time.Now(), detail: map[string]any{}}
+		items, first := p.run(3, log, func(_ context.Context, i int, _ map[string]bool, _ imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+			switch i {
+			case 0:
+				time.Sleep(time.Second)
+				return ImageResult{}, false, newImageError(withImageReply(upstream.ErrImageReference, "请重新上传。", "AI 最终回复"))
+			case 2:
+				return ImageResult{}, false, newImageError(errors.New("private storage information"))
+			}
+			return ImageResult{URL: "ok"}, false, nil
+		})
+		saved, failures, err := p.finishAPI(log, 3, items, first)
+		if err != nil || len(saved) != 1 || saved[0].Position != 1 || len(failures) != 2 || failures[0].Index != 0 || failures[1].Index != 2 || failures[0].Error.Message != "请重新上传。" || failures[1].Error.Message != "图片生成失败，请稍后重试" || log.detail["http_status"] != 200 || log.detail["public_message"] != nil {
+			t.Fatal(saved, failures, err, log.detail)
+		}
+		for _, event := range log.events {
+			if event["message"] == "单图失败" {
+				d := event["detail"].(map[string]any)
+				if d["position"] == 0 && (d["public_message"] != failures[0].Error.Message || d["message_source"] != "AI 最终回复") {
+					t.Fatal(d)
+				}
+			}
+		}
+	})
+}

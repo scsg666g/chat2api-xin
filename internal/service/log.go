@@ -94,6 +94,7 @@ func (l *CallLog) SaveImageInputFailure(ctx context.Context, failure *ImageError
 		"error": failure.Error(), "error_code": failure.Code, "http_status": failure.Status,
 		"saved_count": 0, "total_ms": time.Since(started).Milliseconds(),
 	}
+	failure.logHint(detail)
 	if failure.Param != nil {
 		detail["error_param"] = failure.Param
 	}

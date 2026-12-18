@@ -1766,7 +1766,7 @@ const LOG_FIELDS = {
   endpoint: "调用地址",
   error: "失败原因",
   error_code: "错误代码",
-  error_param: "错误参数",
+  error_param: "错误参数", public_message: "返回提示", message_source: "提示来源",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -2150,11 +2150,12 @@ Alpine.data("logs", () => {
     detailTab: "overview",
     replyError: "",
     repliesLoading: false,
-    eventFields: (event) => Object.entries(event.detail ?? {}).filter(([key]) => key !== "position" && key !== "upstream_replies"),
+    eventFields: (event) => Object.entries(event.detail ?? {}).filter(([key]) => key !== "position" && key !== "upstream_replies" && !(key === "public_message" && event.detail.public_message === null)),
     longReply: (text) => text.length > 360 || text.split("\n").length > 6,
     async loadReplies() {
       const log = this.detail;
-      if (!log || this.repliesLoading || !log.detail.events.some((e) => e.detail?.upstream_replies === null)) return;
+      if (!log || this.repliesLoading) return;
+      if (log.detail.public_message !== null && !log.detail.events.some((e) => e.detail?.upstream_replies === null || e.detail?.public_message === null)) return;
       const version = ++replyVersion;
       this.repliesLoading = true;
       this.replyError = "";
@@ -2172,7 +2173,10 @@ Alpine.data("logs", () => {
     },
     mergeReplies(log, source) {
       if (source?.id !== log.id) return;
+      if (log.detail.public_message === null && typeof source.detail.public_message === "string") log.detail.public_message = source.detail.public_message;
       log.detail.events.forEach((event, i) => {
+        const message = source.detail.events[i]?.detail?.public_message;
+        if (event.detail?.public_message === null && typeof message === "string") event.detail.public_message = message;
         const replies = source.detail.events[i]?.detail?.upstream_replies;
         if (event.detail?.upstream_replies === null && Array.isArray(replies)) event.detail.upstream_replies = replies;
       });

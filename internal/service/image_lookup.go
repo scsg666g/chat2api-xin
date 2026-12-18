@@ -212,6 +212,10 @@ var badReferenceReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我)?
 
 var imageLimitReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:当前|您的|你的)?(?:生图|图片生成|图像生成)?(?:请求过于频繁|请求频率过高|触发限流)|(?:sorry,\s*)?(?:too many requests|rate limit exceeded))`)
 
+// Require a concrete request for missing input, not a suggestion after
+// a failure or an offer to make another picture.
+var clarifyImagePrompt = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我(?:不能|无法|没法)确定你要修改哪个区域[，,。]\s*)?请(?:标明位置|指明(?:需要|要)?修改的区域|补充(?:具体的?)?(?:图片描述|画面描述|提示词|生图描述)|提供(?:更具体的|具体的|详细的)?(?:图片描述|画面描述|生图提示词))|please (?:specify (?:which|the) (?:area|region) to (?:edit|modify)|provide (?:an? )?(?:more detailed )?image (?:description|prompt)))(?:[。！!.,，\s]|$)`)
+
 func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
 	if !ok {
@@ -227,21 +231,8 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 			return err
 		}
 		text := strings.TrimSpace(r.Text)
-		switch {
-		case imageQuotaDenied(text):
-			return errImageQuotaText
-		case imageLimitReply.MatchString(text):
-			err = chatgpt.ErrImageRateLimit
-		case finalImageRefusal(r):
-			err = chatgpt.ErrImagePolicy
-		case !reply.policy && requestsOnlyText(reply.prompt, text):
-			err = errTextOnlyPrompt
-		case badReferenceReply.MatchString(text):
-			err = chatgpt.ErrImageReference
-		}
+		err = reply.classifyFinalText(text, r, err)
 	case errors.Is(err, chatgpt.ErrImagePolicy):
-		// An explicit assistant policy error may omit finish_details.
-		// A stream signal alone cannot make unrelated text public.
 		if r.IsError {
 			if r.Finish != "" && r.Finish != "stop" && r.Finish != "content_filter" {
 				return err
@@ -252,8 +243,23 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 	default:
 		return err
 	}
-	if message := publicImageReply(r.Text); message != "" {
-		return &imageReplyError{error: err, message: message}
+	return withImageReply(err, r.Text, "AI 最终回复")
+}
+
+func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText, err error) error {
+	switch {
+	case imageQuotaDenied(text):
+		return errImageQuotaText
+	case imageLimitReply.MatchString(text):
+		err = chatgpt.ErrImageRateLimit
+	case finalImageRefusal(r):
+		err = chatgpt.ErrImagePolicy
+	case !reply.policy && requestsOnlyText(reply.prompt, text):
+		err = errTextOnlyPrompt
+	case badReferenceReply.MatchString(text):
+		err = chatgpt.ErrImageReference
+	case clarifyImagePrompt.MatchString(text):
+		err = chatgpt.ErrImagePrompt
 	}
 	return err
 }
@@ -284,6 +290,10 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
 		if len(ids) == 0 && err != nil {
 			err = reply.imageReplyVerdict(probe, err, confirmedText)
+			if final.Text == "" && !probe.ImageActive() {
+				err = withStreamReply(err, reply.stream)
+			}
+			err = withBusinessReply(err, final.ToolError)
 		}
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {

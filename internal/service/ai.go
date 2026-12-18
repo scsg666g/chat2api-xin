@@ -338,11 +338,19 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
 		} else {
-			fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": newImageError(err).Code}
 			var stream chatgpt.ImageReplyText
-			if message, ok := strings.CutPrefix(err.Error(), "Codex 图片生成失败: "); ok {
-				stream = chatgpt.ImageReplyText{Text: imageReplyBody(message), IsError: true}
+			var failure *chatgpt.CodexImageError
+			if errors.As(err, &failure) {
+				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
+				if failure.Assistant {
+					stream.Finish, stream.Status = "stop", "finished_successfully"
+					signal := (imageReply{prompt: request.Prompt}).classifyFinalText(failure.Message, stream, failure.Signal)
+					err = withImageReply(signal, failure.Message, "AI 最终回复")
+				} else {
+					err = withBusinessReply(failure.Signal, failure.Message)
+				}
 			}
+			fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": newImageError(err).Code}
 			recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
 			callLog.Add("Codex 图片生成失败", fields)
 		}
@@ -397,6 +405,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			err = chatgpt.ErrImageStream
 		}
 		if err != nil {
+			err = withStreamReply(err, stream)
 			timing["error_code"] = newImageError(err).Code
 			timing["generation_round"] = retry.number + 1
 			recordImageReplies(timing, err, chatgpt.ImageReplyText{}, stream)
@@ -482,17 +491,22 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 }
 
 func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *CallLog) ([]ImageResult, error) {
+	results, _, err := s.ImagesWithFailures(ctx, request, callLog)
+	return results, err
+}
+
+func (s *AIService) ImagesWithFailures(ctx context.Context, request ImageRequest, callLog *CallLog) ([]ImageResult, []ImageFailure, error) {
 	model, ok := s.config.ResolveImageModel(request.Model)
 	if !ok {
 		err := ImageInputError("model", "不支持指定的图片模型，请检查 model 参数")
 		callLog.SaveImageInputFailure(ctx, err)
-		return nil, err
+		return nil, nil, err
 	}
 	request.Model = model
 	if request.Count < 1 || request.Count > MaxImageCount {
 		err := ImageInputError("n", fmt.Sprintf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount))
 		callLog.SaveImageInputFailure(ctx, err)
-		return nil, err
+		return nil, nil, err
 	}
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
@@ -504,12 +518,12 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if len(request.Images) > 0 && !slices.Contains(callLog.identity.Routes, "codex") {
 		for i, data := range request.Images {
 			if cause := context.Cause(plan.generate); cause != nil {
-				return plan.finish(callLog, request.Count, nil, ImageContextError(cause))
+				return plan.finishAPI(callLog, request.Count, nil, ImageContextError(cause))
 			}
 			if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
 				callLog.Add("参考图格式校验失败", map[string]any{"reference_index": i + 1})
 				failure := ImageInputError("image", fmt.Sprintf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1))
-				return plan.finish(callLog, request.Count, nil, failure)
+				return plan.finishAPI(callLog, request.Count, nil, failure)
 			}
 		}
 	}
@@ -517,7 +531,7 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	results, first := plan.run(request.Count, callLog, func(ctx context.Context, index int, attempted map[string]bool, retry imageRetry, left *int) (ImageResult, bool, *ImageError) {
 		return s.generateImage(ctx, request, callLog, index, attempted, retry, plan, left)
 	})
-	return plan.finish(callLog, request.Count, results, first)
+	return plan.finishAPI(callLog, request.Count, results, first)
 }
 
 func (s *AIService) IsImageModel(model string) bool {
@@ -555,7 +569,7 @@ func newImageError(err error) *ImageError {
 			return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
 		}
 		if signal != nil {
-			err = signal
+			err = withBusinessReply(signal, imageReplyBody(upstreamErr.Body))
 		}
 	}
 	switch {

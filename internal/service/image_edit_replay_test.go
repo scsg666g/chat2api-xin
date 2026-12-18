@@ -130,7 +130,7 @@ func TestEditRecovery(t *testing.T) {
 		{"person_edit_then_image", personReply, ready, 3, 4, nil},
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
-		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImagePrompt},
 		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImageReference},
 		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
 		{"mid_apology", midReply, "", 0, 4, upstream.ErrImageNotGenerated},
@@ -248,6 +248,8 @@ func TestEditRecovery(t *testing.T) {
 						wantMessage = unclear
 					case "mid_apology":
 						wantMessage = midApology
+					case "quota_text":
+						wantMessage = "你的套餐目前额度不足，暂时无法创建图像。"
 					case "clarification":
 						wantMessage = question
 					case "russian_unreadable":

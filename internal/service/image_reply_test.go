@@ -239,3 +239,30 @@ func TestReplyPrivacyAndLimit(t *testing.T) {
 		t.Fatal("expected bounded redacted reply")
 	}
 }
+
+func TestImagePublicReplySources(t *testing.T) {
+	r := upstream.ImageReplyText{Text: "抱歉，这个请求违反了内容政策。", Assistant: true, Status: "finished_successfully", Finish: "stop"}
+	for _, tc := range []struct {
+		err          error
+		want, source string
+	}{
+		{withStreamReply(upstream.ErrImagePolicy, r), r.Text, "AI 流式回复"},
+		{withStreamReply(upstream.ErrImagePollTimeout, r), "等待图片结果超时，暂时无法确认生成结果", "系统提示"},
+		{&upstream.UpstreamHTTPError{StatusCode: 400, Body: `{"error":{"code":"invalid_image_format","message":"图片必须为 PNG 文件。"},"input":"private"}`}, "图片必须为 PNG 文件。", "上游错误说明"},
+		{&upstream.UpstreamHTTPError{StatusCode: 400, Body: `{"error":{"code":"invalid_image_format","message":"image path /data/private.png"}}`}, "参考图片无效，请检查图片格式或重新上传", "系统提示"},
+		{&upstream.UpstreamHTTPError{StatusCode: 502, Body: `{"error":{"message":"image service debug trace private"}}`}, "图片生成失败，请稍后重试", "系统提示"},
+		{withImageReply(upstream.ErrImagePolicy, "请修改提示词。https://example.com/?sig=private", "AI 最终回复"), "请修改提示词。[已隐藏]", "AI 最终回复"},
+		{withImageReply(upstream.ErrImageRateLimit, "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"), "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"},
+	} {
+		e := newImageError(tc.err)
+		d := map[string]any{}
+		e.logHint(d)
+		if e.PublicMessage() != tc.want || d["public_message"] != tc.want || d["message_source"] != tc.source {
+			t.Errorf("want %s %s, got %v", tc.want, tc.source, d)
+		}
+	}
+	r.Partial = true
+	if withStreamReply(upstream.ErrImagePolicy, r) != upstream.ErrImagePolicy {
+		t.Fatal("published incomplete stream")
+	}
+}

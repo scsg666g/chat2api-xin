@@ -68,10 +68,14 @@ func (r *ImageReplyText) observeStream(event map[string]any, capture *bool) {
 	nested, _ := event["v"].(map[string]any)
 	for _, src := range []map[string]any{event, nested} {
 		if m, ok := src["message"].(map[string]any); ok {
+			previous := *capture
 			*capture = visibleImageMessage(m)
+			if !*capture && r.Text != "" {
+				r.Partial = true
+			}
 			if *capture {
 				next := visibleImageReply(m)
-				if next.Text == "" && !next.Partial {
+				if previous && r.Partial && next.Text == "" && !next.Partial {
 					next.Text = r.Text
 				}
 				*r = next
