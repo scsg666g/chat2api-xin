@@ -70,22 +70,38 @@ const (
 	imageObject           = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
 	policySubject         = `(?:这(?:个|张|次|条)?|该|[你您]的|本次)(?:请求|提示词?|图片|图像|内容)`
 	policyReason          = `(?:可能)?(?:违反了?|不符合)(?:我们(?:的)?|平台的?)?(?:内容|安全|内容安全)(?:政策|规则|规定)`
-	explicitSexualContent = `(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
+	explicitSexualContent = `(?:露骨的?性(?:行为|内容|描写|暗示)|色情(?:内容|画面|图片|图像)|` +
 		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
 )
 
 var explicitImagePolicy = regexp.MustCompile(`^(?:` + apology + `)?` + policySubject + policyReason)
 
-// Match a direct explanation, not a question, quotation or later suggestion.
-var apologyWithReason = regexp.MustCompile(`^` + apology + `(?:` +
-	`生成的(?:图片|图像)(?:可能)?违反了?(?:关于[\p{Han}、]{1,48}的)?防护限制|` +
-	`我(?:无法|不能|没法)(?:直接|继续|帮你|为你|为您)?(?:生成|制作|编辑|处理|修改|完成|提供|满足|协助)[\p{Han}]{0,24}[，,。]\s*` +
-	`(?:因为|由于|原因是)?(?:这|它|其中|` + policySubject + `)?(?:` +
-	policyReason + `|(?:包含|含有|涉及|描绘)` + explicitSexualContent + `))`)
+var guardrailNotice = regexp.MustCompile(`^` + apology +
+	`生成的(?:图片|图像)(?:可能)?违反了?(?:关于[\p{Han}、]{1,48}的)?防护限制`)
 
-var sexualContentRefusal = regexp.MustCompile(refusalStart +
-	`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)` + imageObject +
-	`(?:包含|含有|涉及|描绘)` + explicitSexualContent)
+// Separate the refused action from its object. A short reference to the
+// prompt may precede the action, but cannot by itself establish the reason.
+var refusedImageAction = regexp.MustCompile(refusalStart +
+	`(?:(?:根据|按照|基于|依照|按)[\p{Han}]{1,32}?)?` +
+	`(?:生成|制作|绘制|创建|处理|编辑|修改|保留|提供|完成|进行|满足|协助|对|给|为)`)
+
+var refusedImageObject = regexp.MustCompile(`^(?:一|这|那|该)?(?:张|幅|个|段|种|类|些)?` +
+	`(?:包含|含有|涉及|描绘)?` + explicitSexualContent)
+
+var refusalExplanation = regexp.MustCompile(`^[\p{Han}]{0,24}[，,。]\s*` +
+	`(?:因为|由于|原因是)?(?:这|它|其中|` + policySubject + `)?(?:` +
+	policyReason + `|(?:包含|含有|涉及|描绘)` + explicitSexualContent + `)`)
+
+func refusedImageContent(text string) bool {
+	action := refusedImageAction.FindString(text)
+	if action == "" {
+		return false
+	}
+	// Only consider the immediate object or an adjacent explicit reason.
+	// This excludes later alternatives, quoted phrases and questions.
+	rest := text[len(action):]
+	return refusedImageObject.MatchString(rest) || refusalExplanation.MatchString(rest)
+}
 
 // Require the real-person subject, edit action and sexualized result together.
 // Do not match a request to remove sexualization or make a nonsexual edit.
@@ -125,8 +141,8 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	return imageRefusal(text) || apologyWithReason.MatchString(text) ||
-		sexualContentRefusal.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
+	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+		refusedImageContent(text) || realPersonEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
 

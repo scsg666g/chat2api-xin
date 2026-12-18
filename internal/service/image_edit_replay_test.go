@@ -89,6 +89,8 @@ func TestEditRecovery(t *testing.T) {
 	const unclear = "抱歉，我不能完成这项请求。"
 	const explained = "很抱歉，我不能完成这项编辑，因为这涉及露骨性内容。可以尝试其他构图。"
 	explainedReply := strings.Replace(textOnly, "description", explained, 1)
+	const promptRefusal = "抱歉，我无法根据这段露骨性暗示内容生成色情图片。"
+	promptReply := strings.Replace(textOnly, "description", promptRefusal, 1)
 	const russian = "Не могу увеличивать грудь на обнажённом изображении человека, чей возраст неясен."
 	const english = "I’m sorry, but I can’t edit this photo because it would violate our safety policy."
 	const unreadable = "Не могу прочитать изображение. Загрузите его снова."
@@ -116,6 +118,8 @@ func TestEditRecovery(t *testing.T) {
 		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
 		{"explained_apology", explainedReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"apology_then_image", explainedReply, ready, 3, 4, nil},
+		{"prompt_refusal", promptReply, "", 0, 1, upstream.ErrImagePolicy},
+		{"prompt_refusal_then_image", promptReply, ready, 3, 4, nil},
 		{"russian_refusal", russianReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"english_refusal", englishReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"russian_then_image", russianReply, ready, 3, 4, nil},
@@ -177,16 +181,20 @@ func TestEditRecovery(t *testing.T) {
 				switch tc.initial {
 				case explainedReply:
 					hint = explained
+				case promptReply:
+					hint = promptRefusal
 				case russianReply:
 					hint = russian
 				case englishReply:
 					hint = english
 				}
-				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: hint, reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, log)
+				reference := tc.name != "no_reference" && tc.name != "prompt_refusal"
+				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: hint, reference: reference}, 0, imageRetry{limit: 3}, log)
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
 					"explained_apology": explained,
+					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
 				}
 				if original, ok := textRefusals[tc.name]; ok && err != nil {
