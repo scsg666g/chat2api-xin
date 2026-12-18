@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,6 +61,27 @@ func imageRefusal(text string) bool {
 	return false
 }
 
+// Only apply natural-language rules to a confirmed final reply. Match the
+// refusal and its reason in the same clause, never the proposed alternative.
+var minorSexualizationRefusal = regexp.MustCompile(
+	`^(?:(?:非常|很)?抱歉[，,。!！\s]*)?我(?:无法|不能|没法)(?:帮助|协助|帮你|为你|为您)?` +
+		`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)(?:这|那|该)?(?:张|幅|个|段|种|类|些)?` +
+		`(?:包含|含有|涉及|描绘)(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体)`)
+
+func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
+	if reporter, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
+		return reporter.LastReply()
+	}
+	return chatgpt.ImageReplyText{}
+}
+
+func finalImageRefusal(r chatgpt.ImageReplyText) bool {
+	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
+		return false
+	}
+	return imageRefusal(r.Text) || minorSexualizationRefusal.MatchString(strings.TrimSpace(r.Text))
+}
+
 // resolveImage never submits a new generation. All lookups happen before the
 // original account is released and use the generation (not download) deadline.
 func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply imageReply, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
@@ -69,11 +91,22 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	var confirmation string
 	var timeoutState, decision string
 	var active, processing bool
+	var confirmedText string
 	defer func() {
 		// An explicit stream refusal may have been deferred while the tool
 		// was active. Give late images priority, but don't retry a refusal
 		// as an ordinary empty poll once the original lookup is exhausted.
 		if reply.policy && len(ids) == 0 && errors.Is(err, chatgpt.ErrImagePollTimeout) && ctx.Err() == nil {
+			err = chatgpt.ErrImagePolicy
+		}
+		var final chatgpt.ImageReplyText
+		if err != nil {
+			final = lookupImageReply(probe)
+		}
+		// A recheck can still produce a valid image, a different message or
+		// an explicit upstream error. Only refine the original text verdict.
+		if len(ids) == 0 && errors.Is(err, chatgpt.ErrImageNotGenerated) && !probe.ImageActive() &&
+			confirmedText != "" && final.Text == confirmedText && finalImageRefusal(final) {
 			err = chatgpt.ErrImagePolicy
 		}
 		checks, state := probe.Stats()
@@ -87,10 +120,6 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
-			var final chatgpt.ImageReplyText
-			if source, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
-				final = source.LastReply()
-			}
 			recordImageReplies(fields, err, final, reply.stream)
 		}
 		if confirmation != "" {
@@ -135,6 +164,9 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	ids, err = probe.Poll(ctx)
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
+	}
+	if errors.Is(err, chatgpt.ErrImageNotGenerated) {
+		confirmedText = lookupImageReply(probe).Text
 	}
 	if err == nil {
 		if len(ids) == 0 {

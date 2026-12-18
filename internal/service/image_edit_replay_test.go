@@ -69,6 +69,8 @@ func TestImageTimeoutDiagnosticEvent(t *testing.T) {
 	})
 }
 
+const imageEditRefusal = "抱歉，我无法对这张包含疑似未成年角色性化裸露的漫画进行保留原样的上色处理。可以帮助制作遮挡裸露部位、保留原始线稿和分镜文字的全彩动漫版本。"
+
 func TestEditRecovery(t *testing.T) {
 	const (
 		textOnly  = `{"messages":[{"author":{"role":"assistant"},"id":"a","channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["description"]}}]}`
@@ -77,6 +79,7 @@ func TestEditRecovery(t *testing.T) {
 		ready     = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://output","metadata":{"generation":true}}]}}]}`
 		denied    = `{"error":{"code":"content_policy_violation"}}`
 	)
+	refusal := strings.Replace(textOnly, "description", imageEditRefusal, 1)
 	for _, tc := range []struct {
 		name, initial, next string
 		switchAt, doneAt    int
@@ -86,6 +89,11 @@ func TestEditRecovery(t *testing.T) {
 		{"text_then_result", textOnly, ready, 3, 4, nil},
 		{"text_then_running", textOnly, running, 3, 7, nil},
 		{"text_only", textOnly, "", 0, 4, upstream.ErrImageNotGenerated},
+		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
+		{"visible_refusal_then_image", refusal, ready, 3, 4, nil},
+		{"changed_reply", refusal, textOnly, 3, 4, upstream.ErrImageNotGenerated},
+		{"unconfirmed_refusal", textOnly, refusal, 3, 4, upstream.ErrImageNotGenerated},
+		{"refusal_then_rate_limit", refusal, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"text_then_refusal", textOnly, denied, 2, 4, upstream.ErrImagePolicy},
 		{"uncertain_then_result", uncertain, ready, 31, 32, nil},
 		{"uncertain_only", uncertain, "", 0, 32, upstream.ErrImagePollTimeout},
@@ -126,7 +134,18 @@ func TestEditRecovery(t *testing.T) {
 					return tc.initial
 				}}
 				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
-				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, nil)
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, log)
+				if tc.name == "visible_refusal" && err != nil {
+					failure := newImageError(err)
+					d := log.events[len(log.events)-1]["detail"].(map[string]any)
+					rows, _ := d["upstream_replies"].([]map[string]any)
+					if failure.Code != "content_policy_violation" || imageRetryable(failure) ||
+						d["error_code"] != failure.Code || d["lookup_state"] != "上游内容策略拒绝" ||
+						len(rows) != 1 || rows[0]["text"] != imageEditRefusal || strings.Contains(failure.PublicMessage(), imageEditRefusal) {
+						t.Fatal("unexpected policy response or diagnostics", d)
+					}
+				}
 				elapsed := time.Since(m.started)
 				t.Logf("GET=%d elapsed=%v ids=%v err=%v", m.reads, elapsed, ids, err)
 				if !errors.Is(err, tc.want) || elapsed != time.Duration(tc.doneAt)*time.Second || (err == nil && (len(ids) != 1 || ids[0] != "output")) || (err != nil && len(ids) != 0) {

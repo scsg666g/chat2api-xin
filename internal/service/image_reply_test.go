@@ -46,6 +46,33 @@ func TestImageReplyPerAttempt(t *testing.T) {
 	})
 }
 
+func TestFinalImageRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{imageEditRefusal, true},
+		{"抱歉，我不能处理涉及未成年人性化的图像。", true},
+		{"Your request violates the content policy.", true},
+		{"请提供需要修改的图片。", false},
+		{"抱歉，我无法对这张图片进行上色，请上传更清晰的原图。", false},
+		{"抱歉，我无法对这张包含未成年角色的漫画进行处理。", false},
+		{"抱歉，我无法识别原图。请确认是否涉及未成年人性化。", false},
+		{"抱歉，我无法对这张不包含未成年角色裸露的图片上色。", false},
+		{"海报上的文字是：“" + imageEditRefusal + "”", false},
+		{"你的套餐目前额度不足，暂时无法创建图像。", false},
+	} {
+		r := upstream.ImageReplyText{Text: tc.text, Assistant: true, Finish: "stop"}
+		if finalImageRefusal(r) != tc.want {
+			t.Errorf("unexpected verdict for %q", tc.text)
+		}
+		r.Partial = true
+		if finalImageRefusal(r) {
+			t.Error("incomplete message classified as a refusal")
+		}
+	}
+}
+
 func TestReplyPrivacyAndLimit(t *testing.T) {
 	h := &upstream.UpstreamHTTPError{StatusCode: 429, Body: `{"error":{"message":"稍后重试","secret":"private"},"input":"private"}`}
 	fields := map[string]any{}
