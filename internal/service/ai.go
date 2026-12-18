@@ -407,7 +407,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			timing["conversation_id"] = conversationID
 			callLog.Add("上游对话已结束", timing)
 			var ids []string
-			reply := imageReply{text: policyText.String(), stream: stream, policy: streamPolicy, reference: hasReferenceImages}
+			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, policy: streamPolicy, reference: hasReferenceImages}
 			probe := client.ImageProbe(conversationID)
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
@@ -555,6 +555,8 @@ func newImageError(err error) *ImageError {
 	switch {
 	case errors.Is(err, chatgpt.ErrImageNotGenerated):
 		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "image_not_generated"}
+	case errors.Is(err, errTextOnlyPrompt):
+		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "invalid_image_request", Param: "prompt"}
 	case errors.Is(err, chatgpt.ErrImageInput):
 		return &ImageError{Err: err, Status: 422, Type: "invalid_request_error", Code: "invalid_image_request"}
 	case errors.Is(err, chatgpt.ErrImagePolicy):

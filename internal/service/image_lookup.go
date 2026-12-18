@@ -11,6 +11,7 @@ import (
 )
 
 var errImageQuotaText = errors.New("上游生图额度不足")
+var errTextOnlyPrompt = errors.New("提示词仅要求文字回复，未请求生成图片")
 
 type imageLookup interface {
 	Check(context.Context, bool) ([]string, error)
@@ -21,6 +22,7 @@ type imageLookup interface {
 }
 
 type imageReply struct {
+	prompt    string
 	stream    chatgpt.ImageReplyText
 	reference bool
 	text      string
@@ -153,7 +155,27 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
 
-func imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
+// Match the whole original instruction, never a word inside an image prompt.
+// For literal replies, require the assistant to have returned the requested text.
+var literalTextRequest = regexp.MustCompile(
+	`(?i)^(?:(?:please\s+)?(?:only\s+(?:reply|respond|answer)(?:\s+with)?|(?:reply|respond|answer)\s+(?:with\s+)?(?:exactly|only)(?:\s+with)?)(?:\s+(?:this|the following)\s+(?:word|text|phrase))?(?:\s*[:：]\s*|\s+)|` +
+		`请?(?:只|仅)[需要]?(?:(?:回复|回答)(?:以下(?:内容|文字)|这个(?:词|单词))?\s*[:：]?\s*|(?:返回|输出)\s*[:：]\s*))` +
+		`["'“‘「]?([\p{L}\p{N}_-]+(?:[ \t]+[\p{L}\p{N}_-]+)*)["'”’」]?[.。]?$`)
+
+var textOnlyRequest = regexp.MustCompile(
+	`(?i)^(?:(?:please\s+)?(?:reply|respond|answer)\s+(?:with\s+|in\s+)?(?:plain\s+)?text\s+only|` +
+		`请?(?:只|仅)(?:用|以)纯?(?:文字|文本)(?:回复|回答)|请?(?:只|仅)(?:回复|回答|返回|输出)纯?(?:文字|文本))[.。!！]?$`)
+
+func requestsOnlyText(prompt, answer string) bool {
+	prompt = strings.TrimSpace(prompt)
+	if textOnlyRequest.MatchString(prompt) {
+		return true
+	}
+	match := literalTextRequest.FindStringSubmatch(prompt)
+	return match != nil && match[1] == strings.TrimSpace(answer)
+}
+
+func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
 	if !ok {
 		return err
@@ -169,6 +191,8 @@ func imageReplyVerdict(probe imageLookup, err error, confirmedText string) error
 		}
 		if finalImageRefusal(r) {
 			err = chatgpt.ErrImagePolicy
+		} else if !reply.policy && requestsOnlyText(reply.prompt, r.Text) {
+			err = errTextOnlyPrompt
 		}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
 		// An explicit assistant policy error may omit finish_details.
@@ -214,11 +238,13 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		// an explicit upstream error. Only refine the original text verdict.
 		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
 		if len(ids) == 0 && err != nil {
-			err = imageReplyVerdict(probe, err, confirmedText)
+			err = reply.imageReplyVerdict(probe, err, confirmedText)
 		}
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {
 			state = "上游内容策略拒绝"
+		} else if errors.Is(err, errTextOnlyPrompt) {
+			state = errTextOnlyPrompt.Error()
 		}
 		fields := map[string]any{
 			"position": index, "generation_round": retry.number + 1,

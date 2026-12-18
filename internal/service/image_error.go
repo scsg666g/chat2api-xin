@@ -33,8 +33,11 @@ func (e *ImageError) PublicMessage() string {
 		return e.inputHint
 	}
 	var reply *imageReplyError
-	if (e.Code == "content_policy_violation" || e.Code == "image_not_generated") && errors.As(e.Err, &reply) {
+	if (e.Code == "content_policy_violation" || e.Code == "image_not_generated" || errors.Is(e.Err, errTextOnlyPrompt)) && errors.As(e.Err, &reply) {
 		return reply.message
+	}
+	if errors.Is(e.Err, errTextOnlyPrompt) {
+		return errTextOnlyPrompt.Error()
 	}
 	switch e.Code {
 	case "content_policy_violation":

@@ -47,6 +47,60 @@ func TestImageReplyPerAttempt(t *testing.T) {
 	})
 }
 
+func TestTextOnlyImageRequest(t *testing.T) {
+	for _, tc := range []struct {
+		prompt, answer string
+		invalid        bool
+	}{
+		{"Please reply with exactly this word: banana", "banana", true},
+		{"Reply only with OK", "OK", true},
+		{"请只回复“测试通过”。", "测试通过", true},
+		{"请只用文字回答。", "好的", true},
+		{"Please respond in plain text only.", "http://localhost/private", true},
+		{"Please reply with exactly this word: banana", "请补充描述", false},
+		{"banana", "banana", false},
+		{"画一张写着「请只回复香蕉」的海报", "香蕉", false},
+		{"Please reply with exactly this word: banana\nDraw a banana.", "banana", false},
+		{"请只输出一张香蕉图片", "香蕉", false},
+		{"请只输出一张香蕉图片", "一张香蕉图片", false},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.PollInitialWaitSeconds = 1
+				p.settings.PollIntervalSeconds = 1
+				p.settings.PollTimeoutSeconds = 15
+				answer, _ := json.Marshal(tc.answer)
+				m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+					return `{"messages":[{"author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":[` + string(answer) + `]}}]}`
+				}}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{prompt: tc.prompt}, 0, imageRetry{}, log)
+				if err == nil {
+					t.Fatal("expected a text-only result")
+				}
+				failure := newImageError(err)
+				want := "image_not_generated"
+				if tc.invalid {
+					want = "invalid_image_request"
+					if failure.Param != "prompt" || neutralImageStatus(failure.Code) != "invalid" {
+						t.Fatal("expected invalid prompt", failure)
+					}
+				}
+				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				message := tc.answer
+				if message == "http://localhost/private" {
+					message = errTextOnlyPrompt.Error()
+				}
+				if failure.Status != 422 || failure.Code != want || d["error_code"] != want || imageRetryable(failure) || failure.PublicMessage() != message {
+					t.Fatalf("code=%s message=%q detail=%v", failure.Code, failure.PublicMessage(), d)
+				}
+			})
+		})
+	}
+}
+
 func TestFinalImageRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		text string
