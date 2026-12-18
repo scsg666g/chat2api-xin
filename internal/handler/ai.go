@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -488,21 +491,27 @@ func (h *AIHandler) messages(c *gin.Context) {
 }
 
 func (h *AIHandler) images(c *gin.Context) {
-	request, err := parseImageRequest(c)
-	if cause := context.Cause(c.Request.Context()); cause != nil {
-		writeImageError(c, service.ImageContextError(cause))
-		return
-	}
-	if err != nil {
-		writeError(c, http.StatusBadRequest, err)
-		return
-	}
+	started := time.Now()
 	summary := "文生图"
 	if strings.HasSuffix(c.Request.URL.Path, "/edits") {
 		summary = "图生图"
 	}
+	request, err := parseImageRequest(c)
+	ctx := c.Request.Context()
+	if cause := context.Cause(ctx); cause != nil || err != nil {
+		failure := imageParseError(cause, err)
+		// Untrusted multipart headers and signed image URLs must not enter the log.
+		call := h.logs.NewCallLog(ctx, identity(c), c.Request.URL.Path, "", summary, "", started)
+		call.SaveImageInputFailure(ctx, failure)
+		if failure.Status == http.StatusBadRequest {
+			writeError(c, failure.Status, failure.Err)
+		} else {
+			writeImageError(c, failure)
+		}
+		return
+	}
 	setRequestModel(c, request.Model)
-	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, time.Now())
+	callLog := h.logs.NewCallLog(ctx, identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, started)
 	defer callLog.FinishIfRunning()
 	results, err := h.service.Images(c.Request.Context(), request, callLog)
 	if err != nil {
@@ -537,10 +546,48 @@ func (h *AIHandler) images(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+func imageParseError(cause, err error) *service.ImageError {
+	if cause != nil {
+		return service.ImageContextError(cause)
+	}
+	var limit *http.MaxBytesError
+	var file *os.PathError
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return &service.ImageError{Status: http.StatusInsufficientStorage, Type: "server_error", Code: "image_temp_storage_full", Err: errors.New("上传临时空间不足")}
+	case errors.As(err, &file):
+		return &service.ImageError{Status: http.StatusInternalServerError, Type: "server_error", Code: "image_temp_storage_error", Err: errors.New("上传临时文件读写失败")}
+	case errors.As(err, &limit), errors.Is(err, multipart.ErrMessageTooLarge):
+		return &service.ImageError{Status: http.StatusRequestEntityTooLarge, Type: "invalid_request_error", Code: "image_upload_too_large", Err: errors.New("上传内容超过大小限制")}
+	}
+	// Only retain known validation messages. Other errors can include raw input.
+	switch err.Error() {
+	case "n must be an integer", "n must be between 1 and 4", "stream must be a boolean",
+		"history_id must be an integer", "turn_id must be an integer", "prompt is required",
+		"image file or image_url is required", "image file is empty", "invalid data image URL",
+		"image_url must point to a public address", "image_url must point to an image",
+		"image_url fetch failed", "image URL exceeds 50MB limit", "image_url returned empty content",
+		"invalid base64 image data", "image URL is empty":
+	default:
+		err = errors.New("图片请求解析失败，请检查请求格式、图片或图片地址")
+	}
+	return &service.ImageError{Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_image_request", Err: err}
+}
+
 func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 	result := service.ImageRequest{Count: 1, Quality: "auto", ResponseFormat: "b64_json", BaseURL: requestBaseURL(c)}
 	if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
-		if err := c.Request.ParseMultipartForm(0); err != nil {
+		// The limiter uses WithContext: net/http only cleans the original request.
+		// The returned images and masks own their bytes before we remove the files.
+		err := c.Request.ParseMultipartForm(0)
+		if form := c.Request.MultipartForm; form != nil {
+			defer func() {
+				if err := form.RemoveAll(); err != nil {
+					log.Printf("清理图片上传临时文件失败: %v", err)
+				}
+			}()
+		}
+		if err != nil {
 			return result, err
 		}
 		result.Prompt, result.Model, result.Size, result.Quality, result.ResponseFormat = c.PostForm("prompt"), c.DefaultPostForm("model", result.Model), c.PostForm("size"), c.DefaultPostForm("quality", result.Quality), c.DefaultPostForm("response_format", result.ResponseFormat)
@@ -652,7 +699,11 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 	if value, ok := body["response_format"].(string); ok && value != "" {
 		result.ResponseFormat = value
 	}
-	if value, ok := body["n"].(float64); ok && value != 0 {
+	if raw, exists := body["n"]; exists {
+		value, ok := raw.(float64)
+		if !ok || float64(int(value)) != value {
+			return result, errors.New("n must be an integer")
+		}
 		result.Count = int(value)
 	}
 	if value, ok := body["history_id"].(float64); ok {

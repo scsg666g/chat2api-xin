@@ -224,7 +224,10 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 }
 
 // Keep original positions, even when an earlier picture failed or finished last.
-func (p imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
+func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
+	// The attempt closure also reads this plan when deciding how much of
+	// the deadline to reserve. Publish the same pool before workers start.
+	p.shared = nil
 	if count > 1 && p.settings.SharedRetries {
 		limit := p.settings.MultiRetries
 		if limit == 0 {

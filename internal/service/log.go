@@ -72,6 +72,21 @@ func (s *LogService) NewCallLog(ctx context.Context, identity Identity, endpoint
 	return call
 }
 
+// Input failures happen before imagePlan attaches the reservation. Record them
+// once, with zero generation attempts and no unvalidated prompt or image data.
+func (l *CallLog) SaveImageInputFailure(ctx context.Context, failure *ImageError) {
+	l.slot, _ = ctx.Value(slotKey{}).(*Reservation)
+	started := l.started
+	if l.slot != nil {
+		started = l.slot.at
+		l.Update(map[string]any{"queue_ms": l.slot.queueMillis()})
+	}
+	l.Save("图片请求解析失败", "failed", map[string]any{
+		"error": failure.Error(), "error_code": failure.Code, "http_status": failure.Status,
+		"saved_count": 0, "total_ms": time.Since(started).Milliseconds(),
+	})
+}
+
 func (l *CallLog) Add(message string, detail map[string]any) {
 	if l == nil {
 		return
@@ -120,6 +135,9 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 					l.polling.NormalHits++
 				}
 			case "延长轮询":
+				if detail["timeout_processing"] == false {
+					l.rechecks++
+				}
 				l.polling.Extensions++
 				ms, _ := detail["extension_ms"].(int64)
 				l.polling.ExtensionMS += ms

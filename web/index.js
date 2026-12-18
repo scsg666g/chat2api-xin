@@ -1717,6 +1717,7 @@ function imageEventTitle(event) {
 }
 
 const LOG_FIELDS = {
+  timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   extension_limit_ms: "延长上限（毫秒）", extension_ms: "实际延长（毫秒）", extension_check: "延长查询序号", extension_checks: "延长查询次数", retry_eligible: "具备重试预算",
   generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
   upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",
@@ -1744,6 +1745,7 @@ const LOG_FIELDS = {
 
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
+  image_temp_storage_full: "上传临时空间不足", image_temp_storage_error: "临时文件读写失败", image_upload_too_large: "上传内容过大",
   image_rate_limited: "上游图片限流", invalid_image_request: "图片参数错误", image_not_generated: "仅返回文字，未生成图片", image_stream_error: "上游图片任务异常", upstream_image_poll_rate_limited: "查询图片限流",
   admin_cancelled: "管理员取消", request_context_cancelled: "连接或上下文取消", request_deadline_exceeded: "调用方截止时间已到",
   request_budget_exceeded: "图片预算耗尽", insufficient_retry_budget: "重试时间不足", image_poll_timeout: "轮询超时",

@@ -148,6 +148,38 @@ func TestImageSharedRetries(t *testing.T) {
 	})
 }
 
+func TestSharedRetryExhaustionReleasesLookupBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testImagePlan(t)
+		p.settings.SharedRetries = true
+		p.settings.MultiRetries = 1
+		p.settings.PollRetries = 2
+		p.settings.RetryMinimum = 2
+		end, _ := p.generate.Deadline()
+		// Like AIService.Images, the lookup reads the plan captured by the
+		// callback. With no shared retries left it can use the full deadline.
+		items, failure := p.run(2, nil, func(ctx context.Context, index int, _ map[string]bool, r imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+			if index == 0 {
+				return ImageResult{}, false, nil
+			}
+			until, eligible := p.lookupDeadline(ctx, r, true)
+			if r.number == 0 {
+				if !eligible || !until.Before(end) {
+					t.Error("first lookup did not reserve a shared retry")
+				}
+				return ImageResult{}, true, newImageError(upstream.ErrImagePollTimeout)
+			}
+			if eligible || !until.Equal(end) {
+				t.Error("lookup reserved time for an unavailable retry")
+			}
+			return ImageResult{}, false, nil
+		})
+		if failure != nil || len(items) != 2 {
+			t.Fatal(failure, items)
+		}
+	})
+}
+
 func TestImageSharedRetryUnusedReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := testImagePlan(t)

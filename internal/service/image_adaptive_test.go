@@ -17,6 +17,7 @@ import (
 // single GET on the same probe, with neither fallback nor inner retries.
 type lateProbe struct {
 	lookupStub
+	activeAt    int
 	successAt   int
 	transientAt int
 	inactiveAt  int
@@ -27,6 +28,9 @@ func (m *lateProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		panic("unexpected nested retry")
 	}
 	m.rechecks++
+	if m.rechecks == m.activeAt {
+		m.active = true
+	}
 	if m.block {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -75,6 +79,13 @@ func TestAdaptivePollCases(t *testing.T) {
 			{"disabled", func(p *imagePlan, _ *lateProbe, _ *imageRetry) { p.settings.AdaptivePoll = false }, upstream.ErrImagePollTimeout, 1, time.Second},
 			{"zero", func(p *imagePlan, _ *lateProbe, _ *imageRetry) { p.settings.ActivePollExtend = 0 }, upstream.ErrImagePollTimeout, 1, time.Second},
 			{"not active", func(_ *imagePlan, m *lateProbe, _ *imageRetry) { m.active = false }, upstream.ErrImagePollTimeout, 1, time.Second},
+			{"live on recheck", func(_ *imagePlan, m *lateProbe, _ *imageRetry) { m.active = false; m.activeAt = 1; m.successAt = 2 }, nil, 2, 4 * time.Second},
+			{"recheck shares original deadline", func(_ *imagePlan, m *lateProbe, _ *imageRetry) { m.active = false; m.activeAt = 1 }, upstream.ErrImagePollTimeout, 6, 14 * time.Second},
+			{"disabled on recheck", func(p *imagePlan, m *lateProbe, _ *imageRetry) {
+				p.settings.AdaptivePoll = false
+				m.active = false
+				m.activeAt = 1
+			}, upstream.ErrImagePollTimeout, 1, time.Second},
 			{"second round defaults", func(_ *imagePlan, _ *lateProbe, r *imageRetry) { r.number = 1 }, upstream.ErrImagePollTimeout, 1, time.Second},
 			{"second round enabled", func(p *imagePlan, m *lateProbe, r *imageRetry) {
 				r.number = 1

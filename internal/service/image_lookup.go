@@ -52,6 +52,8 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	start := time.Now()
 	source := "正常轮询"
 	var extra *pollExtension
+	var timeoutState, decision string
+	var active, processing bool
 	defer func() {
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {
@@ -68,6 +70,10 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			if errors.As(err, &failure) {
 				fields["http_status"] = failure.StatusCode
 			}
+		}
+		if decision != "" {
+			fields["timeout_state"], fields["timeout_active"], fields["timeout_processing"] = timeoutState, active, processing
+			fields["extension_decision"] = decision
 		}
 		if extra != nil {
 			fields["extension_ms"] = time.Since(extra.start).Milliseconds()
@@ -119,22 +125,44 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		return ids, err
 	}
 	end, eligible := p.lookupDeadline(ctx, retry, timeout)
-	if timeout && probe.ImageProcessing() {
-		log.Add("正常轮询超时，工具仍在处理", map[string]any{"position": index, "generation_round": retry.number + 1})
+	var deadline time.Time
+	if timeout {
+		_, timeoutState = probe.Stats()
+		active, processing = probe.ImageActive(), probe.ImageProcessing()
 		seconds := p.settings.ActivePollExtend
 		if retry.number > 0 {
 			seconds = p.settings.RetryPollExtend
 		}
-		if p.settings.AdaptivePoll && seconds > 0 && time.Until(end) >= time.Second {
-			source = "延长轮询"
-			before, _ := probe.Stats()
-			extra = &pollExtension{start: time.Now(), before: before, retryEligible: eligible}
-			deadline := extra.start.Add(time.Duration(seconds) * time.Second)
-			if end.Before(deadline) {
-				deadline = end
-			}
-			return p.extendImage(ctx, probe, index, retry, log, deadline)
+		deadline = time.Now().Add(time.Duration(seconds) * time.Second)
+		if end.Before(deadline) {
+			deadline = end
 		}
+		if processing {
+			log.Add("正常轮询超时，工具仍在处理", map[string]any{"position": index, "generation_round": retry.number + 1})
+		}
+		switch {
+		case !p.settings.AdaptivePoll:
+			decision = "动态延长已关闭"
+		case seconds <= 0:
+			decision = "本轮未配置延长"
+		case time.Until(deadline) < time.Second:
+			decision = "剩余预算不足"
+		case processing:
+			decision = "确认图片工具处理中"
+		case active:
+			decision = "有活动，未确认图片工具处理中"
+		default:
+			decision = "未发现图片任务活动"
+		}
+	}
+	extend := func() ([]string, error) {
+		source = "延长轮询"
+		before, _ := probe.Stats()
+		extra = &pollExtension{start: time.Now(), before: before, retryEligible: eligible}
+		return p.extendImage(ctx, probe, index, retry, log, deadline)
+	}
+	if processing && p.settings.AdaptivePoll && time.Until(deadline) >= time.Second {
+		return extend()
 	}
 	if !p.settings.PollRecheck {
 		return nil, err
@@ -168,6 +196,12 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	}
 	if checkErr != nil && !imageRetryable(newImageError(checkErr)) {
 		return nil, checkErr
+	}
+	// A live signal can arrive only on the recheck. Its wait and GET consume
+	// the same extension window, never a second full allowance.
+	if timeout && checkErr == nil && !processing && probe.ImageProcessing() && p.settings.AdaptivePoll && time.Until(deadline) >= time.Second {
+		decision = "复查确认图片工具处理中"
+		return extend()
 	}
 	// A transient read failure must not reset the poll retry ceiling.
 	return nil, err

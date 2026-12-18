@@ -125,7 +125,8 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			(role == "assistant" && content["content_type"] == "code") {
 			out.task = true
 		}
-		running := m["status"] == "in_progress" || m["status"] == "pending" || m["status"] == "running"
+		running := m["status"] == "in_progress" || m["status"] == "pending" || m["status"] == "running" ||
+			m["status"] == "processing" || m["status"] == "queued"
 		unfinished = unfinished || running
 		if tool {
 			for _, src := range []map[string]any{m, meta} {
@@ -162,8 +163,10 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	case toolErr != nil && toolErr != ErrImageStream:
 		out.state, out.err = "上游明确拒绝", toolErr
 	case out.active:
-		if out.state != "图片指针缺少生成标记" {
+		if out.processing {
 			out.state = "工具处理中"
+		} else if out.state != "图片指针缺少生成标记" {
+			out.state = "有活动，图片处理状态未确认"
 		}
 	case assistantErr != nil:
 		out.state, out.err = "上游明确拒绝", assistantErr

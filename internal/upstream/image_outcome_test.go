@@ -133,6 +133,8 @@ func TestImageProcessingRequiresLiveSignal(t *testing.T) {
 		want bool
 	}{
 		{imageSnapshot(imageTurnUser, imageTurnRunning), true},
+		{imageSnapshot(strings.Replace(imageTurnRunning, "in_progress", "processing", 1)), true},
+		{imageSnapshot(strings.Replace(imageTurnRunning, "in_progress", "queued", 1)), true},
 		{`{"async_status":"in_progress"}`, true},
 		{`{"async_status":"unknown"}`, false},
 		{imageSnapshot(imageTurnRunning, imageTurnUser, imageTurnText), false},
