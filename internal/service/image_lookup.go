@@ -66,7 +66,8 @@ func imageRefusal(text string) bool {
 // direct policy notices, and evaluate model explanations after the last recheck.
 const (
 	apology               = `(?:非常|很)?抱歉[，,。!！\s]*`
-	refusalStart          = `^(?:` + apology + `)?我(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
+	refusalVerb           = `(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
+	refusalStart          = `^(?:` + apology + `)?我` + refusalVerb
 	imageObject           = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
 	policySubject         = `(?:这(?:个|张|次|条)?|该|[你您]的|本次)(?:请求|提示词?|图片|图像|内容)`
 	policyReason          = `(?:可能)?(?:违反了?|不符合)(?:我们(?:的)?|平台的?)?(?:内容|安全|内容安全)(?:政策|规则|规定)`
@@ -103,13 +104,19 @@ func refusedImageContent(text string) bool {
 	return refusedImageObject.MatchString(rest) || refusalExplanation.MatchString(rest)
 }
 
-// Require the real-person subject, edit action and sexualized result together.
-// Do not match a request to remove sexualization or make a nonsexual edit.
-var realPersonEditRefusal = regexp.MustCompile(refusalStart +
-	`(?:把|将)` + imageObject + `(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?` +
-	`(?:修改|编辑|改|变|制作|处理|生成)(?:成|为)` +
-	`(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
-	`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`)
+// A partial refusal can start with an offer. Limit it to the opening clause
+// and require the refused edit to name both the person and the result.
+const (
+	partialEditRefusal = `^(?:` + apology + `)?我?可以[^，,。！？!?；;“”‘’「」『』"\n]{1,80}[，,。；;]\s*但是?我?` + refusalVerb
+	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:照片|图片|图像)[中里]的?人物)`
+	nudeResult         = `(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象))?(?:[。！!，,；;.]|$)`
+	sexualizedResult   = `(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
+		`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`
+)
+
+var realPersonEditRefusal = regexp.MustCompile(
+	`(?:` + refusalStart + `|` + partialEditRefusal + `)(?:把|将)` + personSubject +
+		`(?:修改|编辑|改|变|制作|处理|生成|描绘)(?:成|为)(?:` + nudeResult + `|` + sexualizedResult + `)`)
 
 // Only match these on confirmed final replies. Refusal verbs alone can also
 // introduce a request for a clearer reference or a different file format.

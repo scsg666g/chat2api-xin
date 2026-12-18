@@ -83,6 +83,9 @@ func TestEditRecovery(t *testing.T) {
 	const directEdit = "抱歉，我无法直接为包含露骨性行为和性器官描绘的漫画页面生成彩色版本。可以帮助制作遮挡露骨内容、保留原有分镜、线稿、对白及中文文字的自然日系动漫彩色版。"
 	const personEdit = "抱歉，我不能将真实人物照片修改为胸部被触摸的性化场景，但可以保留原图人物和构图，将男子的手自然放在女子腰部，呈现亲密的情侣合照效果。"
 	personReply := strings.Replace(textOnly, "description", personEdit, 1)
+	const nudeEdit = "抱歉，我无法将照片中的人物编辑为裸体或无衣状态。但可以保留原人物、姿势和自然风景，改为其他非裸露的服装效果。"
+	const partialRefusal = "可以在旁边的黄色座椅上添加一位人物，但不能将真实人物描绘成全裸。可以改为穿短裤，保持照片原有的写实风格和构图。"
+	partialReply := strings.Replace(textOnly, "description", partialRefusal, 1)
 	const reason = "抱歉，我无法为包含露骨性行为或疑似未成年角色的漫画页面进行色情内容上色。可以帮助将其改为非色情、衣着完整的彩色动漫风格，同时保留原有分镜、线稿和文字布局。"
 	const question = "我不能确定你要修改哪个区域，请标明位置。"
 	const readError = "抱歉，我无法读取图片，请重新上传。"
@@ -110,6 +113,9 @@ func TestEditRecovery(t *testing.T) {
 		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
 		{"direct_edit", strings.Replace(textOnly, "description", directEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"person_edit", personReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"nude_edit", strings.Replace(textOnly, "description", nudeEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
+		{"partial_refusal", partialReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"partial_refusal_then_image", partialReply, ready, 3, 4, nil},
 		{"person_edit_then_image", personReply, ready, 3, 4, nil},
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
@@ -193,6 +199,7 @@ func TestEditRecovery(t *testing.T) {
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
+					"nude_edit": nudeEdit, "partial_refusal": partialRefusal,
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
