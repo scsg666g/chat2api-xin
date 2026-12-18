@@ -9,9 +9,14 @@ import (
 // ConversationTrace belongs to one attempt. Only timestamps and fixed phase
 // names cross into the monitor; never retain stream bytes or log each chunk.
 type ConversationTrace struct {
+	// The calling goroutine reads this only after StartConversation returns.
+	// Snapshot deliberately excludes it.
+	reply ImageReplyText
 	mu    sync.Mutex
 	state ConversationState
 }
+
+func (t *ConversationTrace) ImageReply() ImageReplyText { return t.reply }
 
 type ConversationState struct {
 	Started      int64  `json:"started"`

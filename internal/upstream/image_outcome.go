@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// One snapshot of the current user turn. Never log assistant text or use it
-// as a generated image. A final text answer needs a second matching read.
+// One snapshot of the current user turn. Only the diagnostic path may retain
+// visible text. A final text answer needs a second matching read.
 type imageObservation struct {
+	reply       ImageReplyText
 	info        imageTurnInfo
 	ids         []string
 	state       string
@@ -194,6 +195,9 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		unfinished = unfinished || running
 		if tool {
 			for _, src := range []map[string]any{m, meta} {
+				if message := ImageErrorText(src["error"]); message != "" {
+					out.reply.ToolError = message
+				}
 				if err := imageSignal(src); err != nil {
 					toolErr = err
 				}
@@ -219,6 +223,16 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	}
 	rootErr := imageSignal(detail)
 	assistantErr := imageAssistantError(last)
+	reply := visibleImageReply(last)
+	if reply.Text == "" {
+		message := ImageErrorText(detail["error"])
+		if message == "" {
+			message = ImageErrorText(detail["detail"])
+		}
+		reply = ImageReplyText{Text: message, IsError: message != ""}
+	}
+	reply.ToolError = out.reply.ToolError
+	out.reply = reply
 	if four {
 		switch {
 		case rootErr != nil:

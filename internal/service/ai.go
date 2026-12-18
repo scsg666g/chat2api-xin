@@ -314,7 +314,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		detail := map[string]any{
 			"position": index, "attempt": retry.number, "max_retries": retry.limit,
 			"previous_account_email": previous.AccountEmail, "account_email": email,
-			"error_code": previous.Code, "error": previous.Error(),
+			"error_code": previous.Code, "error": imageLogError(previous),
 		}
 		if !previous.RetryAt.IsZero() {
 			detail["retry_at"] = previous.RetryAt.Format(time.RFC3339)
@@ -337,6 +337,14 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
+		} else {
+			fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": newImageError(err).Code}
+			var stream chatgpt.ImageReplyText
+			if message, ok := strings.CutPrefix(err.Error(), "Codex 图片生成失败: "); ok {
+				stream = chatgpt.ImageReplyText{Text: imageReplyBody(message), IsError: true}
+			}
+			recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
+			callLog.Add("Codex 图片生成失败", fields)
 		}
 	} else {
 		if hasReferenceImages && account.ImageUploadBlockedUntil > time.Now().Unix() {
@@ -363,6 +371,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		})
 		callLog.setConversation(index, nil)
 		activity := trace.Snapshot()
+		stream := trace.ImageReply()
 		end := time.Now().UnixMilli()
 		timing := map[string]any{
 			"position": index, "upstream_ms": end - activity.Started,
@@ -389,6 +398,8 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		if err != nil {
 			timing["error_code"] = newImageError(err).Code
+			timing["generation_round"] = retry.number + 1
+			recordImageReplies(timing, err, chatgpt.ImageReplyText{}, stream)
 			callLog.Add("上游对话失败", timing)
 		}
 		if err == nil {
@@ -396,7 +407,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			timing["conversation_id"] = conversationID
 			callLog.Add("上游对话已结束", timing)
 			var ids []string
-			reply := imageReply{text: policyText.String(), policy: streamPolicy, reference: hasReferenceImages}
+			reply := imageReply{text: policyText.String(), stream: stream, policy: streamPolicy, reference: hasReferenceImages}
 			probe := client.ImageProbe(conversationID)
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
@@ -421,6 +432,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 					return e
 				})
 				if err != nil {
+					fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": "image_download_failed"}
+					recordImageReplies(fields, err, chatgpt.ImageReplyText{}, chatgpt.ImageReplyText{})
+					callLog.Add("图片下载失败", fields)
 					return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_download_failed", AccountEmail: email, ConversationID: conversationID}
 				}
 				downloadMS = time.Since(downloadAt).Milliseconds()

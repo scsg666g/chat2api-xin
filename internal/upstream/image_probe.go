@@ -72,6 +72,7 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
+	reply         ImageReplyText
 	diagnostics   imageDiagnostics
 	client        *OpenAIBackendAPI
 	id            string
@@ -113,6 +114,13 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		return nil, err
 	}
 	out := inspectImageTurn(data)
+	if out.reply.ToolError != "" {
+		p.reply.ToolError = out.reply.ToolError
+	}
+	if out.reply.Text != "" {
+		out.reply.ToolError = p.reply.ToolError
+		p.reply = out.reply
+	}
 	raw, present := data["async_status"]
 	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
@@ -266,6 +274,9 @@ func (u *OpenAIBackendAPI) conversation(ctx context.Context, id string, legacy *
 }
 
 func (p *ImageProbe) Stats() (int, string) { return p.checks, p.state }
+
+// LastReply belongs to this attempt and is never part of monitor snapshots.
+func (p *ImageProbe) LastReply() ImageReplyText { return p.reply }
 
 // Only a transport interruption after the stream provided a conversation ID
 // can be recovered by reading the submitted task. Never override a refusal.

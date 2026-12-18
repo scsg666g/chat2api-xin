@@ -20,6 +20,7 @@ type imageLookup interface {
 }
 
 type imageReply struct {
+	stream    chatgpt.ImageReplyText
 	reference bool
 	text      string
 	policy    bool
@@ -86,10 +87,11 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
-			var failure *chatgpt.UpstreamHTTPError
-			if errors.As(err, &failure) {
-				fields["http_status"] = failure.StatusCode
+			var final chatgpt.ImageReplyText
+			if source, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
+				final = source.LastReply()
 			}
+			recordImageReplies(fields, err, final, reply.stream)
 		}
 		if confirmation != "" {
 			fields["edit_confirmation"] = confirmation

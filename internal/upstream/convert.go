@@ -118,6 +118,11 @@ func readConversationSSEWithTextRequirement(reader io.Reader, delta func(string)
 // the stream, so callers that need to address that message afterwards (speech
 // synthesis) can skip a second round trip to fetch the conversation.
 func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, requireText, image bool, createdCallbacks ...func(string) error) (string, string, error) {
+	return readConversationStream(reader, delta, requireText, image, nil, createdCallbacks...)
+}
+
+func readConversationStream(reader io.Reader, delta func(string) error, requireText, image bool, reply *ImageReplyText, createdCallbacks ...func(string) error) (string, string, error) {
+	var capture bool
 	var created func(string) error
 	if len(createdCallbacks) > 0 {
 		created = createdCallbacks[0]
@@ -136,6 +141,9 @@ func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, 
 		}
 		value := strings.TrimPrefix(line, "data: ")
 		if value == "[DONE]" {
+			if reply != nil && capture {
+				reply.Partial = false
+			}
 			break
 		}
 		var event map[string]any
@@ -173,6 +181,9 @@ func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, 
 			}
 		}
 		if image {
+			if reply != nil {
+				reply.observeStream(event, &capture)
+			}
 			// Image errors also arrive as completed commentary messages. Do
 			// not forward these messages through the ordinary chat callback.
 			nested, _ := event["v"].(map[string]any)

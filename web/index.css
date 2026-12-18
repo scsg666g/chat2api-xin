@@ -2186,6 +2186,23 @@ button.nav-item {
   white-space: pre-wrap;
 }
 
+.logs-replies {
+  gap: var(--space-2);
+}
+
+.logs-reply-text {
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+.logs-reply-short {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+}
+
 .logs-images {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));

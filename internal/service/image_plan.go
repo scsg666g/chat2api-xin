@@ -296,7 +296,7 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 	}
 	detail := map[string]any{"urls": urls, "requested_count": count, "saved_count": len(results), "total_ms": time.Since(p.arrived).Milliseconds()}
 	if err != nil {
-		detail["error"], detail["error_code"], detail["http_status"] = err.Error(), err.Code, err.Status
+		detail["error"], detail["error_code"], detail["http_status"] = imageLogError(err), err.Code, err.Status
 		if err.Param != nil {
 			detail["error_param"] = err.Param
 		}

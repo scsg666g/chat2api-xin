@@ -26,6 +26,7 @@ func RegisterMonitor(admin *gin.RouterGroup, l *service.RequestLimiter, repo *re
 		c.JSON(200, gin.H{"ok": true})
 	})
 	g.GET("/logs/:id", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
 		item, err := repo.RequestLog(c.Request.Context(), c.Param("id"))
 		if errors.Is(err, repository.ErrNotFound) {
 			writeError(c, 404, errors.New("调用日志已清除或尚未生成"))

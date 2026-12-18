@@ -24,9 +24,23 @@ func (h *LogHandler) list(c *gin.Context) {
 	items, total, err := h.service.List(c.Request.Context(), c.Query("start_date"), c.Query("end_date"), page, size)
 	result := make([]LogResponse, 0, len(items))
 	for _, item := range items {
+		omitImageReplies(item.Detail)
 		result = append(result, toLogResponse(item))
 	}
 	writeResult(c, gin.H{"items": result, "total": total, "page": page, "page_size": size}, err)
+}
+
+// List rows come from fresh JSON-decoded records. Only the single-log admin
+// endpoint sends bodies. A null marker requests lazy loading, [] means no text.
+func omitImageReplies(detail map[string]any) {
+	events, _ := detail["events"].([]any)
+	for _, raw := range events {
+		event, _ := raw.(map[string]any)
+		fields, _ := event["detail"].(map[string]any)
+		if replies, ok := fields["upstream_replies"].([]any); ok && len(replies) > 0 {
+			fields["upstream_replies"] = nil
+		}
+	}
 }
 func (h *LogHandler) deleteMany(c *gin.Context) {
 	var body DeleteLogsRequest

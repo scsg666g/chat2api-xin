@@ -200,7 +200,12 @@ func (u *OpenAIBackendAPI) startConversationWithMessage(ctx context.Context, mes
 		return "", "", err
 	}
 	defer response.Body.Close()
-	return readConversationSSEWithMessage(u.trace.stream(response.Body), delta, requireText, containsString(hints, "picture_v2"), created)
+	image := containsString(hints, "picture_v2")
+	var reply *ImageReplyText
+	if image && u.trace != nil {
+		reply = &u.trace.reply
+	}
+	return readConversationStream(u.trace.stream(response.Body), delta, requireText, image, reply, created)
 }
 
 // prepareConversation 在发起对话前换取 conduit token。

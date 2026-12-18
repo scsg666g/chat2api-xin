@@ -2104,6 +2104,7 @@ Alpine.data("monitor", () => {
 Alpine.data("logs", () => {
   let timer;
   let loadVersion = 0;
+  let replyVersion = 0;
 
   return {
     items: [],
@@ -2118,6 +2119,43 @@ Alpine.data("logs", () => {
     interval: "5",
     detail: null,
     detailTab: "overview",
+    replyError: "",
+    repliesLoading: false,
+    eventFields: (event) => Object.entries(event.detail ?? {}).filter(([key]) => key !== "position" && key !== "upstream_replies"),
+    longReply: (text) => text.length > 360 || text.split("\n").length > 6,
+    async loadReplies() {
+      const log = this.detail;
+      if (!log || this.repliesLoading || !log.detail.events.some((e) => e.detail?.upstream_replies === null)) return;
+      const version = ++replyVersion;
+      this.repliesLoading = true;
+      this.replyError = "";
+      try {
+        const data = await api(`/api/monitor/logs/${encodeURIComponent(log.id)}`);
+        if (version !== replyVersion || data.id !== this.detail?.id) return;
+        // Events are append-only. A live refresh may already have added later
+        // events, so merge only bodies and never replace the newer snapshot.
+        this.mergeReplies(this.detail, data);
+      } catch (error) {
+        if (version === replyVersion) this.replyError = error.message;
+      } finally {
+        if (version === replyVersion) this.repliesLoading = false;
+      }
+    },
+    mergeReplies(log, source) {
+      if (source?.id !== log.id) return;
+      log.detail.events.forEach((event, i) => {
+        const replies = source.detail.events[i]?.detail?.upstream_replies;
+        if (event.detail?.upstream_replies === null && Array.isArray(replies)) event.detail.upstream_replies = replies;
+      });
+    },
+    showLog(log) {
+      replyVersion++;
+      this.repliesLoading = false;
+      this.replyError = "";
+      this.detail = log;
+      this.detailTab = "overview";
+      this.loadReplies();
+    },
     refreshedAt: "",
     loadedRange: "",
     deletingRange: false,
@@ -2140,7 +2178,7 @@ Alpine.data("logs", () => {
     },
 
     init() {
-      if (this.$store.app.openLog) { this.detail = this.$store.app.openLog; this.$store.app.openLog = null; }
+      if (this.$store.app.openLog) { this.showLog(this.$store.app.openLog); this.$store.app.openLog = null; }
       this.load();
       this.schedule();
       this.$watch("auto", () => this.schedule());
@@ -2150,6 +2188,7 @@ Alpine.data("logs", () => {
     destroy() {
       clearInterval(timer);
       loadVersion++;
+      replyVersion++;
     },
 
     schedule() {
@@ -2166,7 +2205,14 @@ Alpine.data("logs", () => {
         this.items = data.items;
         this.total = data.total;
         this.loadedRange = [start_date, end_date].join(" 至 ");
-        if (this.detail) this.detail = data.items.find((log) => log.id === this.detail.id) ?? this.detail;
+        if (this.detail) {
+          const next = data.items.find((log) => log.id === this.detail.id);
+          if (next) {
+            this.mergeReplies(next, this.detail);
+            this.detail = next;
+            if (!this.replyError) this.loadReplies();
+          }
+        }
         this.error = "";
         this.refreshedAt = dayjs().format("HH:mm:ss");
       } catch (error) {
