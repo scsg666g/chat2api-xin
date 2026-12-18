@@ -5,10 +5,11 @@ import (
 	"strings"
 )
 
-// One snapshot of the current user turn. Only the diagnostic path may retain
-// visible text. A final text answer needs a second matching read.
+// One snapshot of the current user turn. A final text answer needs a second
+// matching read unless the assistant itself reports a policy error.
 type imageObservation struct {
 	reply       ImageReplyText
+	policyReply bool
 	info        imageTurnInfo
 	ids         []string
 	state       string
@@ -303,5 +304,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			out.state = "纯文字回复待确认"
 		}
 	}
+	out.policyReply = out.err == ErrImagePolicy && assistantErr == ErrImagePolicy &&
+		reply.Assistant && !unfinished && !out.processing && !out.info.pointer
 	return out
 }

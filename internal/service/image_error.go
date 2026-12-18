@@ -7,6 +7,14 @@ import (
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
 
+// Preserve the upstream cause for retry decisions and diagnostic summaries.
+type imageReplyError struct {
+	error
+	message string
+}
+
+func (e *imageReplyError) Unwrap() error { return e.error }
+
 func imageInputError(status int, param, hint string) *ImageError {
 	return &ImageError{
 		Status: status, Type: "invalid_request_error", Code: "invalid_image_request", Param: param,
@@ -23,6 +31,10 @@ func (e *ImageError) PublicMessage() string {
 	}
 	if e.inputHint != "" {
 		return e.inputHint
+	}
+	var reply *imageReplyError
+	if (e.Code == "content_policy_violation" || e.Code == "image_not_generated") && errors.As(e.Err, &reply) {
+		return reply.message
 	}
 	switch e.Code {
 	case "content_policy_violation":

@@ -2,8 +2,8 @@ package upstream
 
 import "strings"
 
-// ImageReplyText is transient. The service redacts and bounds it only when
-// recording a failed attempt. Never pass an entire upstream message to logs.
+// ImageReplyText is transient. The service redacts and bounds failed replies
+// before logging or returning them.
 type ImageReplyText struct {
 	Text, Status, Finish string
 	ToolError            string

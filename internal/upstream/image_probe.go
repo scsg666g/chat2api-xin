@@ -73,6 +73,7 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
 	reply         ImageReplyText
+	finalReply    bool
 	diagnostics   imageDiagnostics
 	client        *OpenAIBackendAPI
 	id            string
@@ -80,6 +81,7 @@ type ImageProbe struct {
 	checks        int
 	state         string
 	textKey       [32]byte
+	confirmedKey  [32]byte
 	sawTask       bool
 	active        bool
 	processing    bool
@@ -100,6 +102,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		p.diagnostics.trace.start = time.Now()
 	}
 	p.checks++
+	p.finalReply = false
 	previous := p.textKey
 	p.textKey = [32]byte{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
@@ -125,6 +128,10 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
+	// An edit recheck must still point to the same message, even if its
+	// replacement has identical text. Keep diagnostic history independent.
+	p.finalReply = out.policyReply || (!p.sawTask && out.textKey != ([32]byte{}) && out.reply.Assistant &&
+		(p.confirmedKey == ([32]byte{}) || p.confirmedKey == out.textKey))
 	if p.confirmEmptyFour(raw, out, once) {
 		p.state = "状态 4 持续无图"
 		return nil, ErrImageAsync4Confirmed
@@ -134,6 +141,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		case p.sawTask:
 			p.state = "已发现生成任务，等待图片"
 		case previous == out.textKey:
+			p.confirmedKey = out.textKey
 			p.state = "上游仅返回文字，未生成图片"
 			return nil, ErrImageNotGenerated
 		default:
@@ -277,6 +285,15 @@ func (p *ImageProbe) Stats() (int, string) { return p.checks, p.state }
 
 // LastReply belongs to this attempt and is never part of monitor snapshots.
 func (p *ImageProbe) LastReply() ImageReplyText { return p.reply }
+
+// FinalReply only exposes the latest snapshot. LastReply can retain older
+// diagnostic text across empty or failed reads.
+func (p *ImageProbe) FinalReply() ImageReplyText {
+	if !p.finalReply {
+		return ImageReplyText{}
+	}
+	return p.reply
+}
 
 // Only a transport interruption after the stream provided a conversation ID
 // can be recovered by reading the submitted task. Never override a refusal.

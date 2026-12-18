@@ -80,6 +80,10 @@ func TestEditRecovery(t *testing.T) {
 		denied    = `{"error":{"code":"content_policy_violation"}}`
 	)
 	refusal := strings.Replace(textOnly, "description", imageEditRefusal, 1)
+	const reason = "抱歉，我无法为包含露骨性行为或疑似未成年角色的漫画页面进行色情内容上色。可以帮助将其改为非色情、衣着完整的彩色动漫风格，同时保留原有分镜、线稿和文字布局。"
+	const question = "我不能确定你要修改哪个区域，请标明位置。"
+	const policyText = "抱歉，这个请求违反了内容政策。"
+	policy := strings.NewReplacer(`"final"`, `"commentary"`, `"finish_details":{"type":"stop"}`, `"is_error":true`, "description", policyText).Replace(textOnly)
 	for _, tc := range []struct {
 		name, initial, next string
 		switchAt, doneAt    int
@@ -90,6 +94,15 @@ func TestEditRecovery(t *testing.T) {
 		{"text_then_running", textOnly, running, 3, 7, nil},
 		{"text_only", textOnly, "", 0, 4, upstream.ErrImageNotGenerated},
 		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
+		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
+		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"assistant_policy", policy, "", 0, 0, upstream.ErrImagePolicy},
+		{"hidden_policy", strings.Replace(policy, `"is_error":true`, `"is_error":true,"is_visually_hidden_from_conversation":true`, 1), "", 0, 0, upstream.ErrImagePolicy},
+		{"empty_recheck", refusal, `{}`, 3, 4, upstream.ErrImageNotGenerated},
+		{"replacement_message", refusal, strings.Replace(refusal, `"id":"a"`, `"id":"b"`, 1), 3, 4, upstream.ErrImageNotGenerated},
+		{"failed_recheck", refusal, `{`, 3, 4, upstream.ErrImageNotGenerated},
+		{"partial_recheck", refusal, strings.Replace(refusal, `"end_turn":true`, `"end_turn":false`, 1), 3, 4, upstream.ErrImageNotGenerated},
+		{"quota_text", strings.Replace(textOnly, "description", "你的套餐目前额度不足，暂时无法创建图像。", 1), "", 0, 4, upstream.ErrImageNotGenerated},
 		{"visible_refusal_then_image", refusal, ready, 3, 4, nil},
 		{"changed_reply", refusal, textOnly, 3, 4, upstream.ErrImageNotGenerated},
 		{"unconfirmed_refusal", textOnly, refusal, 3, 4, upstream.ErrImageNotGenerated},
@@ -142,8 +155,26 @@ func TestEditRecovery(t *testing.T) {
 					rows, _ := d["upstream_replies"].([]map[string]any)
 					if failure.Code != "content_policy_violation" || imageRetryable(failure) ||
 						d["error_code"] != failure.Code || d["lookup_state"] != "上游内容策略拒绝" ||
-						len(rows) != 1 || rows[0]["text"] != imageEditRefusal || strings.Contains(failure.PublicMessage(), imageEditRefusal) {
+						len(rows) != 1 || rows[0]["text"] != imageEditRefusal || failure.PublicMessage() != imageEditRefusal {
 						t.Fatal("unexpected policy response or diagnostics", d)
+					}
+				}
+				if err != nil && tc.want != nil {
+					wantMessage := newImageError(tc.want).PublicMessage()
+					switch tc.name {
+					case "text_only", "disabled", "short_budget", "no_reference":
+						wantMessage = "description"
+					case "visible_refusal":
+						wantMessage = imageEditRefusal
+					case "explicit_reason":
+						wantMessage = reason
+					case "clarification":
+						wantMessage = question
+					case "assistant_policy":
+						wantMessage = policyText
+					}
+					if got := newImageError(err).PublicMessage(); got != wantMessage {
+						t.Errorf("public message = %q, want %q", got, wantMessage)
 					}
 				}
 				elapsed := time.Since(m.started)

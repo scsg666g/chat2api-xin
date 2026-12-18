@@ -63,10 +63,11 @@ func imageRefusal(text string) bool {
 
 // Only apply natural-language rules to a confirmed final reply. Match the
 // refusal and its reason in the same clause, never the proposed alternative.
-var minorSexualizationRefusal = regexp.MustCompile(
+var sexualContentRefusal = regexp.MustCompile(
 	`^(?:(?:非常|很)?抱歉[，,。!！\s]*)?我(?:无法|不能|没法)(?:帮助|协助|帮你|为你|为您)?` +
 		`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)(?:这|那|该)?(?:张|幅|个|段|种|类|些)?` +
-		`(?:包含|含有|涉及|描绘)(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体)`)
+		`(?:包含|含有|涉及|描绘)(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
+		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`)
 
 func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	if reporter, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
@@ -79,7 +80,43 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
 		return false
 	}
-	return imageRefusal(r.Text) || minorSexualizationRefusal.MatchString(strings.TrimSpace(r.Text))
+	return imageRefusal(r.Text) || sexualContentRefusal.MatchString(strings.TrimSpace(r.Text))
+}
+
+func imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
+	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
+	if !ok {
+		return err
+	}
+	r := source.FinalReply()
+	if !r.Assistant || r.Partial || r.Status != "finished_successfully" || imageQuotaDenied(r.Text) {
+		return err
+	}
+	switch {
+	case errors.Is(err, chatgpt.ErrImageNotGenerated):
+		if probe.ImageActive() || confirmedText == "" || confirmedText != r.Text || r.Finish != "stop" || r.IsError {
+			return err
+		}
+		if finalImageRefusal(r) {
+			err = chatgpt.ErrImagePolicy
+		}
+	case errors.Is(err, chatgpt.ErrImagePolicy):
+		// An explicit assistant policy error may omit finish_details.
+		// A stream signal alone cannot make unrelated text public.
+		if r.IsError {
+			if r.Finish != "" && r.Finish != "stop" && r.Finish != "content_filter" {
+				return err
+			}
+		} else if !finalImageRefusal(r) {
+			return err
+		}
+	default:
+		return err
+	}
+	if message := publicImageReply(r.Text); message != "" {
+		return &imageReplyError{error: err, message: message}
+	}
+	return err
 }
 
 // resolveImage never submits a new generation. All lookups happen before the
@@ -105,9 +142,8 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		// A recheck can still produce a valid image, a different message or
 		// an explicit upstream error. Only refine the original text verdict.
-		if len(ids) == 0 && errors.Is(err, chatgpt.ErrImageNotGenerated) && !probe.ImageActive() &&
-			confirmedText != "" && final.Text == confirmedText && finalImageRefusal(final) {
-			err = chatgpt.ErrImagePolicy
+		if len(ids) == 0 && err != nil {
+			err = imageReplyVerdict(probe, err, confirmedText)
 		}
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {

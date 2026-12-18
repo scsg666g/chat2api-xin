@@ -39,8 +39,9 @@ func TestImageReplyPerAttempt(t *testing.T) {
 			if d["generation_round"] != n+1 || d["position"] != n || len(rows) != n+1 || rows[0]["text"] != answer || rows[n]["text"] != stream || rows[0]["finish"] != "stop" {
 				t.Fatal(d)
 			}
-			if strings.Contains(newImageError(err).PublicMessage(), answer) {
-				t.Fatal("public response contains reply")
+			failure := newImageError(err)
+			if failure.Status != 422 || failure.Code != "image_not_generated" || failure.PublicMessage() != answer || strings.Contains(failure.Error(), answer) {
+				t.Fatal("unexpected public or diagnostic message", failure.PublicMessage(), failure.Error())
 			}
 		}
 	})
@@ -52,6 +53,9 @@ func TestFinalImageRefusal(t *testing.T) {
 		want bool
 	}{
 		{imageEditRefusal, true},
+		{"我没法为包含露骨性行为的画面上色。", true},
+		{"我没法为不包含露骨性行为的画面上色。", false},
+		{"抱歉，我无法识别原图。请确认是否包含露骨性行为。", false},
 		{"抱歉，我不能处理涉及未成年人性化的图像。", true},
 		{"Your request violates the content policy.", true},
 		{"请提供需要修改的图片。", false},
@@ -70,6 +74,23 @@ func TestFinalImageRefusal(t *testing.T) {
 		if finalImageRefusal(r) {
 			t.Error("incomplete message classified as a refusal")
 		}
+	}
+}
+
+func TestPublicImageReplyPrivacy(t *testing.T) {
+	for _, raw := range []string{
+		"连接 10.1.2.3:8080 失败", "http://user:secret@localhost/api", "Cookie: private",
+		`{"tool_calls":[{"arguments":"private"}]}`, "content_policy_violation", "private@example.org",
+	} {
+		if got := publicImageReply(raw); got != "" {
+			t.Errorf("unexpected public text %q", got)
+		}
+	}
+	if got := publicImageReply("请重新上传图片。\nAuthorization: Bearer private"); got != "请重新上传图片。\n[已隐藏]" {
+		t.Fatal(got)
+	}
+	if got := publicImageReply(strings.Repeat("🌼", 3000)); !utf8.ValidString(got) || utf8.RuneCountInString(got) != 2048 || !strings.HasSuffix(got, "…") {
+		t.Fatal("invalid or unbounded public reply")
 	}
 }
 

@@ -20,6 +20,37 @@ var imageReplySecrets = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)data:[^,\s]+;base64,[a-z0-9+/=_-]+|(?:sediment|file-service)://\S+|[a-z0-9+/_=-]{256,}`),
 }
 
+func redactImageReply(text string) string {
+	text = redactProxyCredentials(text)
+	for _, pattern := range imageReplySecrets {
+		text = pattern.ReplaceAllString(text, "[已隐藏]")
+	}
+	return text
+}
+
+// Keep structured payloads, internal endpoints and operational diagnostics
+// out of client errors even if they appear inside an assistant message.
+var privateImageReply = regexp.MustCompile(
+	`(?i)[{}<>\x00-\x08\x0b\x0c\x0e-\x1f]|://|[\w.+-]+@[\w.-]+|\b(?:localhost|[\w.-]+\.(?:internal|local|lan))\b|` +
+		`\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]+|/backend-api/|\b(?:tool_calls?|image_gen|traceback|request_id|conversation_id|account_id)\b|` +
+		`\b(?:content_policy_violation|rate_limit_exceeded|insufficient_quota|internal server error|bad gateway|gateway timeout|too many requests)\b|额度不足|请求过于频繁`)
+
+func publicImageReply(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || !utf8.ValidString(text) || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "```") {
+		return ""
+	}
+	text = redactImageReply(text)
+	if privateImageReply.MatchString(text) || strings.TrimSpace(strings.ReplaceAll(text, "[已隐藏]", "")) == "" {
+		return ""
+	}
+	const limit = 2048
+	if utf8.RuneCountInString(text) > limit {
+		return string([]rune(text)[:limit-1]) + "…"
+	}
+	return text
+}
+
 func imageReplyBody(body string) string {
 	var data any
 	if json.Unmarshal([]byte(body), &data) == nil {
@@ -51,10 +82,7 @@ func recordImageReplies(fields map[string]any, err error, final, stream upstream
 		if strings.TrimSpace(r.Text) == "" {
 			return
 		}
-		text := redactProxyCredentials(r.Text)
-		for _, pattern := range imageReplySecrets {
-			text = pattern.ReplaceAllString(text, "[已隐藏]")
-		}
+		text := redactImageReply(r.Text)
 		item := map[string]any{"source": source, "chars": utf8.RuneCountInString(r.Text)}
 		if text != r.Text {
 			item["redacted"] = true
