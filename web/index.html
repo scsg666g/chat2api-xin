@@ -1692,8 +1692,16 @@
                 <input class="input input-sm mono" x-model="config.image_codex_image_model" placeholder="gpt-image-2.6">
               </div>
               <div class="setting-row setting-row-block">
-                <div class="setting-text"><div class="setting-name">全局附加指令</div><p class="setting-desc">每次请求都会作为系统指令附加在对话最前面。</p></div>
-                <textarea class="textarea textarea-sm" rows="8" x-model="config.global_system_prompt" placeholder="输入统一约束或角色设定"></textarea>
+                <div class="setting-text"><label class="setting-name" for="global-system-prompt">全局对话指令</label><p class="setting-desc">仅用于普通对话，作为第一条系统消息发送。</p></div>
+                <textarea id="global-system-prompt" class="textarea textarea-sm" rows="4" x-model="config.global_system_prompt" placeholder="例如：默认用简体中文回答。留空不附加。"></textarea>
+              </div>
+              <div class="setting-row setting-row-block">
+                <div class="setting-text"><label class="setting-name" for="image-generation-prompt">文生图附加指令</label><p class="setting-desc">API 和创作台未提供参考图时，置于用户提示词之前。</p></div>
+                <textarea id="image-generation-prompt" class="textarea textarea-sm" rows="4" x-model="config.image_generation_prompt" placeholder="例如：按用户描述直接生成图片。留空不附加。"></textarea>
+              </div>
+              <div class="setting-row setting-row-block">
+                <div class="setting-text"><label class="setting-name" for="image-edit-prompt">图生图附加指令</label><p class="setting-desc">API 和创作台提供参考图时，置于用户提示词之前。</p></div>
+                <textarea id="image-edit-prompt" class="textarea textarea-sm" rows="4" x-model="config.image_edit_prompt" placeholder="例如：仅修改用户指定的区域，保留其他细节。留空不附加。"></textarea>
               </div>
             </div>
 

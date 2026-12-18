@@ -80,7 +80,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 		return
 	}
 	functionTools := hasFunctionTools(body["tools"])
-	messages = h.service.PrepareMessages(messages)
+	messages = h.service.PrepareMessages(messages, imageMode)
 	messages = protocol.WithToolPrompt(messages, body["tools"], body["tool_choice"])
 	stream, _ := body["stream"].(bool)
 	effort := thinkingEffort(body)
@@ -263,7 +263,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 		return
 	}
 	functionTools := hasFunctionTools(body["tools"])
-	messages = h.service.PrepareMessages(messages)
+	messages = h.service.PrepareMessages(messages, imageMode)
 	messages = protocol.WithToolPrompt(messages, body["tools"], body["tool_choice"])
 	stream, _ := body["stream"].(bool)
 	search := protocol.ResponseSearchRequested(body) && !protocol.HasUnsupportedTools(body["tools"], map[string]bool{"function": true, "image_generation": true, "web_search": true, "web_search_preview": true, "web_search_preview_2025_03_11": true})
@@ -435,7 +435,7 @@ func (h *AIHandler) messages(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	messages = h.service.PrepareMessages(messages)
+	messages = h.service.PrepareMessages(messages, false)
 	messages = protocol.WithToolPrompt(messages, body["tools"], body["tool_choice"])
 	stream, _ := body["stream"].(bool)
 	id := service.NewID("msg_")

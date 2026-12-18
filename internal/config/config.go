@@ -107,6 +107,8 @@ type ImageSettings struct {
 	QuotaCooldownSecs      int          `yaml:"quota_cooldown_secs" json:"quota_cooldown_secs"`
 	CodexModel             string       `yaml:"codex_model" json:"codex_model"`
 	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
+	GenerationPrompt       string       `yaml:"generation_prompt" json:"generation_prompt"`
+	EditPrompt             string       `yaml:"edit_prompt" json:"edit_prompt"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
 	Storage                ImageStorage `yaml:"storage" json:"storage"`
 }
@@ -266,6 +268,13 @@ func (s ImageSettings) validateSchedule() error {
 	return nil
 }
 
+// MessageSettings keeps normalization and the system prompt from the same settings update.
+func (c *Config) MessageSettings() (string, CacheSettings) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.SystemPrompt, c.Cache
+}
+
 // ImageSnapshot pins scheduling settings for the whole request, including queue time.
 func (c *Config) ImageSnapshot() ImageSettings {
 	c.mu.RLock()
@@ -346,9 +355,18 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_account_retries":         "account_retries",
 		"image_codex_model":             "codex_model",
 		"image_codex_image_model":       "codex_image_model",
+		"image_generation_prompt":       "generation_prompt",
+		"image_edit_prompt":             "edit_prompt",
 		"image_min_free_mb":             "min_free_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
+	for _, key := range []string{"global_system_prompt", "image_generation_prompt", "image_edit_prompt"} {
+		if value, ok := values[key]; ok {
+			if _, valid := value.(string); !valid {
+				return nil, fmt.Errorf("%w：附加指令必须是文本", ErrImageSchedule)
+			}
+		}
+	}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
@@ -498,6 +516,9 @@ func (c *Config) publicLocked() map[string]any {
 	result["request_queue_size"] = c.QueueSize
 	result["request_queue_timeout_secs"] = c.QueueTimeoutSeconds
 	result["image_model_name"] = c.ImageModelName
+	result["global_system_prompt"] = c.SystemPrompt
+	result["image_generation_prompt"] = c.Image.GenerationPrompt
+	result["image_edit_prompt"] = c.Image.EditPrompt
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
 	result["image_poll_interval_secs"] = c.Image.PollIntervalSeconds

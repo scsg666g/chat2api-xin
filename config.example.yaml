@@ -117,6 +117,8 @@ image:
   codex_model: gpt-6-luna
   # Codex 线路画图工具使用的模型
   codex_image_model: gpt-image-2.6
+  generation_prompt: "" # 文生图附加指令，留空时沿用原始提示词
+  edit_prompt: "" # 图生图附加指令，留空时沿用原始提示词
   # 图片本地剩余容量不足下的阈值（MB）
   min_free_mb: 500
   # 图片存储配置

@@ -182,22 +182,24 @@ func (s *AIService) Text(ctx context.Context, modelName string, messages []map[s
 	return output.String(), err
 }
 
-func (s *AIService) PrepareMessages(messages []map[string]any) []map[string]any {
-	if s.config.SystemPrompt != "" {
-		messages = append([]map[string]any{{"role": "system", "content": s.config.SystemPrompt}}, messages...)
+func (s *AIService) PrepareMessages(messages []map[string]any, imageMode bool) []map[string]any {
+	prompt, cache := s.config.MessageSettings()
+	// Image requests keep client-supplied messages, but use their own instruction at generation time.
+	if !imageMode && strings.TrimSpace(prompt) != "" {
+		messages = append([]map[string]any{{"role": "system", "content": prompt}}, messages...)
 	}
-	if !s.config.Cache.NormalizeMessages {
+	if !cache.NormalizeMessages {
 		return messages
 	}
 	result := make([]map[string]any, 0, len(messages))
 	previous := ""
 	for _, message := range messages {
-		if s.config.Cache.DropAssistantHistory && message["role"] == "assistant" {
+		if cache.DropAssistantHistory && message["role"] == "assistant" {
 			continue
 		}
 		data, _ := json.Marshal(message)
 		signature := string(data)
-		if s.config.Cache.DropAdjacentDuplicates && signature == previous {
+		if cache.DropAdjacentDuplicates && signature == previous {
 			continue
 		}
 		result = append(result, message)
@@ -322,13 +324,14 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	var data []byte
 	var downloadMS int64
 	conversationID := ""
+	prompt := p.upstreamPrompt(request)
 	if codex {
 		encoded := make([]string, 0, len(request.Images))
 		for _, image := range request.Images {
 			encoded = append(encoded, base64.StdEncoding.EncodeToString(image))
 		}
 		callLog.Add("请求 Codex 图片生成", map[string]any{"position": index})
-		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, request.Prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
 		}
@@ -340,7 +343,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
-		content := []any{map[string]any{"type": "text", "text": imagePrompt(request.Prompt, request.Size, request.Quality)}}
+		content := []any{map[string]any{"type": "text", "text": imagePrompt(prompt, request.Size, request.Quality)}}
 		for imageIndex, image := range request.Images {
 			content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
 		}
@@ -594,6 +597,20 @@ func applyMasks(images [][]byte, masks [][]byte) [][]byte {
 		}
 	}
 	return result
+}
+
+// Build from the original prompt on every attempt. History and revised_prompt
+// must never include the server's instruction, even when a worker retries.
+func (p imagePlan) upstreamPrompt(request ImageRequest) string {
+	instruction := p.settings.GenerationPrompt
+	if len(request.Images) > 0 {
+		instruction = p.settings.EditPrompt
+	}
+	instruction = strings.TrimSpace(instruction)
+	if instruction == "" {
+		return request.Prompt
+	}
+	return instruction + "\n\n" + request.Prompt
 }
 
 // imagePrompt 现在只把质量提示写进正文；尺寸改由 message.metadata.image_generation_settings
