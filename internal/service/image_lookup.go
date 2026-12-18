@@ -61,13 +61,25 @@ func imageRefusal(text string) bool {
 	return false
 }
 
-// Only apply natural-language rules to a confirmed final reply. Match the
-// refusal and its reason in the same clause, never the proposed alternative.
-var sexualContentRefusal = regexp.MustCompile(
-	`^(?:(?:非常|很)?抱歉[，,。!！\s]*)?我(?:无法|不能|没法)(?:帮助|协助|帮你|为你|为您)?` +
-		`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)(?:这|那|该)?(?:张|幅|个|段|种|类|些)?` +
-		`(?:包含|含有|涉及|描绘)(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
-		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`)
+// Match only the opening refusal in a confirmed reply. Restrict modifiers so
+// questions, quoted text and suggested alternatives cannot supply the reason.
+const (
+	refusalStart = `^(?:(?:非常|很)?抱歉[，,。!！\s]*)?我(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
+	imageObject  = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
+)
+
+var sexualContentRefusal = regexp.MustCompile(refusalStart +
+	`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)` + imageObject +
+	`(?:包含|含有|涉及|描绘)(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
+	`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`)
+
+// Require the real-person subject, edit action and sexualized result together.
+// Do not match a request to remove sexualization or make a nonsexual edit.
+var realPersonEditRefusal = regexp.MustCompile(refusalStart +
+	`(?:把|将)` + imageObject + `(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?` +
+	`(?:修改|编辑|改|变|制作|处理|生成)(?:成|为)` +
+	`(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
+	`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`)
 
 func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	if reporter, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
@@ -80,7 +92,8 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
 		return false
 	}
-	return imageRefusal(r.Text) || sexualContentRefusal.MatchString(strings.TrimSpace(r.Text))
+	text := strings.TrimSpace(r.Text)
+	return imageRefusal(text) || sexualContentRefusal.MatchString(text) || realPersonEditRefusal.MatchString(text)
 }
 
 func imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
@@ -142,6 +155,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		// A recheck can still produce a valid image, a different message or
 		// an explicit upstream error. Only refine the original text verdict.
+		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
 		if len(ids) == 0 && err != nil {
 			err = imageReplyVerdict(probe, err, confirmedText)
 		}
@@ -156,6 +170,9 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
+			if textOnlyVerdict && errors.Is(err, chatgpt.ErrImagePolicy) {
+				fields["policy_source"] = "已确认的模型文字拒绝"
+			}
 			recordImageReplies(fields, err, final, reply.stream)
 		}
 		if confirmation != "" {

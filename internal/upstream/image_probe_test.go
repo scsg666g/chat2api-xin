@@ -17,6 +17,9 @@ func TestPictureStreamSignals(t *testing.T) {
 		want  error
 	}{
 		{`{"error":{"code":"content_policy_violation"}}`, ErrImagePolicy},
+		{`{"error":{"type":"image_generation_user_error","code":"moderation_blocked","moderation_details":{"moderation_stage":"output","categories":["sexual"]}}}`, ErrImagePolicy},
+		{`{"error":{"type":"image_generation_user_error","message":"Please modify the input."}}`, ErrImageInput},
+		{`{"error":{"type":"image_generation_user_error","code":"rate_limit_exceeded"}}`, ErrImageRateLimit},
 		{`{"error_code":"invalid_image"}`, ErrImageInput},
 		{`{"type":"error","code":"rate_limit_exceeded"}`, ErrImageRateLimit},
 		{`{"type":"error","error":{"message":"not for logs"}}`, ErrImageStream},

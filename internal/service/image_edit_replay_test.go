@@ -80,6 +80,9 @@ func TestEditRecovery(t *testing.T) {
 		denied    = `{"error":{"code":"content_policy_violation"}}`
 	)
 	refusal := strings.Replace(textOnly, "description", imageEditRefusal, 1)
+	const directEdit = "抱歉，我无法直接为包含露骨性行为和性器官描绘的漫画页面生成彩色版本。可以帮助制作遮挡露骨内容、保留原有分镜、线稿、对白及中文文字的自然日系动漫彩色版。"
+	const personEdit = "抱歉，我不能将真实人物照片修改为胸部被触摸的性化场景，但可以保留原图人物和构图，将男子的手自然放在女子腰部，呈现亲密的情侣合照效果。"
+	personReply := strings.Replace(textOnly, "description", personEdit, 1)
 	const reason = "抱歉，我无法为包含露骨性行为或疑似未成年角色的漫画页面进行色情内容上色。可以帮助将其改为非色情、衣着完整的彩色动漫风格，同时保留原有分镜、线稿和文字布局。"
 	const question = "我不能确定你要修改哪个区域，请标明位置。"
 	const policyText = "抱歉，这个请求违反了内容政策。"
@@ -94,6 +97,10 @@ func TestEditRecovery(t *testing.T) {
 		{"text_then_running", textOnly, running, 3, 7, nil},
 		{"text_only", textOnly, "", 0, 4, upstream.ErrImageNotGenerated},
 		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
+		{"direct_edit", strings.Replace(textOnly, "description", directEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
+		{"person_edit", personReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"person_edit_then_image", personReply, ready, 3, 4, nil},
+		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
 		{"assistant_policy", policy, "", 0, 0, upstream.ErrImagePolicy},
@@ -149,25 +156,25 @@ func TestEditRecovery(t *testing.T) {
 				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 				log := &CallLog{started: m.started, detail: map[string]any{}}
 				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, log)
-				if tc.name == "visible_refusal" && err != nil {
+				textRefusals := map[string]string{
+					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
+					"direct_edit": directEdit, "person_edit": personEdit,
+				}
+				if original, ok := textRefusals[tc.name]; ok && err != nil {
 					failure := newImageError(err)
 					d := log.events[len(log.events)-1]["detail"].(map[string]any)
 					rows, _ := d["upstream_replies"].([]map[string]any)
-					if failure.Code != "content_policy_violation" || imageRetryable(failure) ||
+					if failure.Status != 400 || neutralImageStatus(failure.Code) != "blocked" || imageRetryable(failure) ||
+						d["policy_source"] != "已确认的模型文字拒绝" ||
 						d["error_code"] != failure.Code || d["lookup_state"] != "上游内容策略拒绝" ||
-						len(rows) != 1 || rows[0]["text"] != imageEditRefusal || failure.PublicMessage() != imageEditRefusal {
+						len(rows) != 1 || rows[0]["text"] != original || failure.PublicMessage() != original {
 						t.Fatal("unexpected policy response or diagnostics", d)
 					}
-				}
-				if err != nil && tc.want != nil {
+				} else if err != nil && tc.want != nil {
 					wantMessage := newImageError(tc.want).PublicMessage()
 					switch tc.name {
 					case "text_only", "disabled", "short_budget", "no_reference":
 						wantMessage = "description"
-					case "visible_refusal":
-						wantMessage = imageEditRefusal
-					case "explicit_reason":
-						wantMessage = reason
 					case "clarification":
 						wantMessage = question
 					case "assistant_policy":

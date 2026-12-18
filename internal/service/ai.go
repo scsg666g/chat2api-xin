@@ -542,11 +542,13 @@ func newImageError(err error) *ImageError {
 		(strings.HasPrefix(upstreamErr.Context, "/backend-api/conversations/") || strings.HasPrefix(upstreamErr.Context, "/backend-api/conversation/")) {
 		return &ImageError{Err: err, Status: http.StatusBadGateway, Type: "server_error", Code: "upstream_image_poll_rate_limited"}
 	}
-	if errors.As(err, &upstreamErr) && upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity) {
-		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
-	}
 	if upstreamErr != nil {
-		if signal := chatgpt.ImageRequestError(upstreamErr); signal != nil {
+		signal := chatgpt.ImageRequestError(upstreamErr)
+		if upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity) &&
+			(signal == nil || signal == chatgpt.ErrImageInput) {
+			return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
+		}
+		if signal != nil {
 			err = signal
 		}
 	}

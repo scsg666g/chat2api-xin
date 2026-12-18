@@ -37,6 +37,11 @@ func imageSignal(value any) error {
 				return e
 			}
 		}
+		// An actionable image error alone doesn't establish a policy block.
+		// Let a specific code such as moderation_blocked take precedence.
+		if v["type"] == "image_generation_user_error" {
+			return ErrImageInput
+		}
 	}
 	return nil
 }

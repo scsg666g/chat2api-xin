@@ -20,6 +20,23 @@ func TestNewImageErrorPrepareRejection(t *testing.T) {
 	}
 }
 
+func TestStructuredImageUserErrors(t *testing.T) {
+	for _, tc := range []struct {
+		path, body, code string
+		status           int
+	}{
+		{"/backend-api/f/conversation/prepare", `{"error":{"type":"image_generation_user_error","code":"moderation_blocked"}}`, "content_policy_violation", 400},
+		{"/backend-api/f/conversation", `{"error":{"type":"image_generation_user_error","code":"moderation_blocked"}}`, "content_policy_violation", 400},
+		{"/backend-api/f/conversation", `{"error":{"type":"image_generation_user_error","message":"request needs changes"}}`, "invalid_image_request", 422},
+		{"/backend-api/f/conversation", `{"error":{"type":"image_generation_user_error","code":"invalid_image_format"}}`, "invalid_image_request", 422},
+	} {
+		got := newImageError(&chatgpt.UpstreamHTTPError{Context: tc.path, StatusCode: 400, Body: tc.body})
+		if got.Code != tc.code || got.Status != tc.status || imageRetryable(got) {
+			t.Errorf("%s: %d %s retry=%v", tc.body, got.Status, got.Code, imageRetryable(got))
+		}
+	}
+}
+
 func TestImageQuotaRetriesOnlyAccountDenials(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	for _, test := range []struct {
