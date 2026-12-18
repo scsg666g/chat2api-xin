@@ -96,7 +96,11 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 
 // A direct request to supply a reference. Do not match optional suggestions,
 // quoted text, or requests to upload a generated result to another site.
-var requestImageUpload = regexp.MustCompile(`(?i)^(?:(?:(?:很|非常)?抱歉[，,。\s]*)?请(?:先)?(?:重新|再次|再)?上传(?:一下)?(?:需要作为身份参考的|用作参考的|作为参考的)?(?:你|您)?的?(?:本人|个人|参考|原始)?(?:照片|原图|参考图|图片|图像)(?:[，,。！!；;\s]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)(?:[.,!\s]|$))`)
+var requestImageUpload = regexp.MustCompile(`(?i)^(?:` +
+	`(?:(?:很|非常)?抱歉[，,。\s]*)?请(?:先)?(?:重新|再次|再)?上传(?:一下)?` +
+	`(?:需要作为(?:人物)?身份参考的|用作参考的|作为参考的)?(?:一张)?(?:清晰的)?` +
+	`(?:你|您)?的?(?:本人|个人|参考|原始)?(?:正面(?:或半身)?|半身)?(?:照片|原图|参考图|图片|图像)` +
+	`(?:[，,。！!；;\s]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)(?:[.,!\s]|$))`)
 
 func RequestsImageUpload(text string) bool {
 	return requestImageUpload.MatchString(strings.TrimSpace(text))

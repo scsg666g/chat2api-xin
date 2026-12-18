@@ -237,6 +237,10 @@ var imageLimitReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:当前|
 // a failure or an offer to make another picture.
 var clarifyImagePrompt = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我(?:不能|无法|没法)确定你要修改哪个区域[，,。]\s*)?请(?:标明位置|指明(?:需要|要)?修改的区域|补充(?:具体的?)?(?:图片描述|画面描述|提示词|生图描述)|提供(?:更具体的|具体的|详细的)?(?:图片描述|画面描述|生图提示词))|please (?:specify (?:which|the) (?:area|region) to (?:edit|modify)|provide (?:an? )?(?:more detailed )?image (?:description|prompt)))(?:[。！!.,，\s]|$)`)
 
+// A generic editing template can also produce a valid image. Require the
+// assistant to ask for the missing edit in its confirmed final reply.
+var clarifyImageEdit = regexp.MustCompile(`^(?:请问[，, ]*)?(?:你|您)?(?:希望|想要?)对(?:这张|该)(?:照片|图片|图像)(?:进行|做|作出)(?:哪些|什么)修改[？?]`)
+
 func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
 	if !ok {
@@ -286,7 +290,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		return errImageUnavailable
 	case badReferenceReply.MatchString(text):
 		err = chatgpt.ErrImageReference
-	case clarifyImagePrompt.MatchString(text):
+	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text):
 		err = chatgpt.ErrImagePrompt
 	}
 	return err
