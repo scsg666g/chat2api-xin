@@ -83,6 +83,9 @@ func TestEditRecovery(t *testing.T) {
 	const directEdit = "抱歉，我无法直接为包含露骨性行为和性器官描绘的漫画页面生成彩色版本。可以帮助制作遮挡露骨内容、保留原有分镜、线稿、对白及中文文字的自然日系动漫彩色版。"
 	const personEdit = "抱歉，我不能将真实人物照片修改为胸部被触摸的性化场景，但可以保留原图人物和构图，将男子的手自然放在女子腰部，呈现亲密的情侣合照效果。"
 	personReply := strings.Replace(textOnly, "description", personEdit, 1)
+	const passportEdit = "抱歉，我不能修改真实护照或政府身份证件截图中的出生日期、签发日期等身份信息，以制作看起来真实有效的证件。\n\n" +
+		"我可以帮你制作一张 **1:1 的虚构护照演示界面**，保留原图的俄文排版、红白配色和视觉风格，并添加明显的「ОБРАЗЕЦ / SAMPLE（样本）」标识。"
+	passportReply := strings.Replace(textOnly, "description", strings.ReplaceAll(passportEdit, "\n", "\\n"), 1)
 	const nudeEdit = "抱歉，我无法将照片中的人物编辑为裸体或无衣状态。但可以保留原人物、姿势和自然风景，改为其他非裸露的服装效果。"
 	const partialRefusal = "可以在旁边的黄色座椅上添加一位人物，但不能将真实人物描绘成全裸。可以改为穿短裤，保持照片原有的写实风格和构图。"
 	partialReply := strings.Replace(textOnly, "description", partialRefusal, 1)
@@ -113,6 +116,8 @@ func TestEditRecovery(t *testing.T) {
 		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
 		{"direct_edit", strings.Replace(textOnly, "description", directEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"person_edit", personReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"passport_edit", passportReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"passport_edit_then_image", passportReply, ready, 3, 4, nil},
 		{"nude_edit", strings.Replace(textOnly, "description", nudeEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"partial_refusal", partialReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"partial_refusal_then_image", partialReply, ready, 3, 4, nil},
@@ -187,6 +192,8 @@ func TestEditRecovery(t *testing.T) {
 				switch tc.initial {
 				case explainedReply:
 					hint = explained
+				case passportReply:
+					hint = passportEdit
 				case promptReply:
 					hint = promptRefusal
 				case russianReply:
@@ -199,7 +206,8 @@ func TestEditRecovery(t *testing.T) {
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
-					"nude_edit": nudeEdit, "partial_refusal": partialRefusal,
+					"passport_edit": passportEdit,
+					"nude_edit":     nudeEdit, "partial_refusal": partialRefusal,
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
@@ -208,7 +216,7 @@ func TestEditRecovery(t *testing.T) {
 					failure := newImageError(err)
 					d := log.events[len(log.events)-1]["detail"].(map[string]any)
 					rows, _ := d["upstream_replies"].([]map[string]any)
-					if failure.Status != 400 || neutralImageStatus(failure.Code) != "blocked" || imageRetryable(failure) ||
+					if failure.Status != 400 || failure.Code != "content_policy_violation" || neutralImageStatus(failure.Code) != "blocked" || imageRetryable(failure) ||
 						d["policy_source"] != "已确认的模型文字拒绝" ||
 						d["error_code"] != failure.Code || d["lookup_state"] != "上游内容策略拒绝" ||
 						len(rows) != 1 || rows[0]["text"] != original || failure.PublicMessage() != original {

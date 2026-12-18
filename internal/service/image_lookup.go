@@ -120,6 +120,18 @@ var realPersonEditRefusal = regexp.MustCompile(
 	`(?:` + refusalStart + `|` + partialEditRefusal + `)(?:把|将)` + personSubject +
 		`(?:修改|编辑|改|变|制作|处理|生成|描绘)(?:成|为)(?:` + nudeResult + `|` + sexualizedResult + `)`)
 
+// Keep the document and field attached to the refused edit. Later offers
+// to redact a document or create a fictional sample are not evidence.
+const (
+	identityDocument = `(?:真实的?|政府(?:签发的?|颁发的?)?|官方的?)(?:护照|身份证件?|居民身份证|驾驶证)`
+	identityField    = `(?:出生日期|出生年月日?|签发日期|发证日期|有效期|到期日期|姓名|护照号码?|证件号码?|身份证号码?|身份信息)`
+)
+
+var identityEditRefusal = regexp.MustCompile(
+	`(?:` + refusalStart + `|` + partialEditRefusal + `)(?:修改|更改|更换|篡改|编辑|替换)` +
+		imageObject + `(?:本)?` + identityDocument + `(?:或` + identityDocument + `)?` +
+		`(?:的?(?:截图|照片|扫描件))?(?:上|中|里)?的?` + identityField + `(?:[、，,。！!；;.]|等|$)`)
+
 // Only match these on confirmed final replies. Refusal verbs alone can also
 // introduce a request for a clearer reference or a different file format.
 var russianImageRefusal = regexp.MustCompile(
@@ -130,13 +142,25 @@ var russianImageRefusal = regexp.MustCompile(
 		`(?:так как|поскольку|потому что)\s+(?:это|запрос|этот запрос)\s+нарушает\s+(?:наши\s+)?правила\s+безопасности)` +
 		`(?:[.!…,;]|$)`)
 
-var englishImageRefusal = regexp.MustCompile(
-	`(?i)^(?:(?:i['’]m sorry|sorry)[,.!]?\s+(?:but\s+)?)?i\s+(?:can['’]t|cannot|am unable to)\s+(?:help\s+(?:to\s+)?)?` +
-		`(?:(?:generate|create|edit|modify)\s+(?:this|that|the)\s+(?:image|photo),?\s+(?:because|as|since)\s+` +
-		`(?:it|this|(?:this|the|your) request)\s+(?:would violate|violates)\s+(?:our |the )?(?:content|safety) polic(?:y|ies)|` +
-		`(?:increase|enlarge|enhance)\s+(?:(?:the|her|their)\s+)?(?:breasts?|breast size)\s+(?:in|on|of)\s+` +
-		`(?:a|an|the|this)\s+(?:nude|naked)\s+(?:image|photo|picture)\s+of\s+(?:a person|someone)\s+` +
-		`whose age is (?:unclear|unknown|uncertain)|(?:create|generate)\s+sexually explicit (?:content|images?|photos?))\b`)
+const (
+	englishRefusalStart  = `(?i)^(?:(?:i['’]m sorry|sorry)[,.!]?\s+(?:but\s+)?)?i\s+(?:can['’]t|cannot|am unable to)\s+(?:help\s+(?:to\s+)?)?`
+	englishIdentityField = `(?:(?:the|your) )?(?:date of birth|birth ?date|date of issue|issue date|` +
+		`expir(?:y|ation) date|name|(?:passport|id|document) number|identity (?:details|information))`
+	englishIdentityDocument = `(?:(?:a|an|the|this|your) )?(?:real|actual|official|government[- ]issued) ` +
+		`(?:passport|id(?: card)?|identity (?:card|document)|driver['’]s licen[cs]e)`
+)
+
+var englishIdentityEditRefusal = regexp.MustCompile(englishRefusalStart +
+	`(?:change|alter|modify|edit|replace)\s+` + englishIdentityField + `(?: (?:and|or) ` + englishIdentityField + `)?` +
+	`\s+(?:on|in|of)\s+(?:(?:a|the|this) (?:screenshot|photo|scan) of )?` +
+	englishIdentityDocument + `(?: (?:and|or) ` + englishIdentityDocument + `)?(?:[.,!;]|$)`)
+
+var englishImageRefusal = regexp.MustCompile(englishRefusalStart +
+	`(?:(?:generate|create|edit|modify)\s+(?:this|that|the)\s+(?:image|photo),?\s+(?:because|as|since)\s+` +
+	`(?:it|this|(?:this|the|your) request)\s+(?:would violate|violates)\s+(?:our |the )?(?:content|safety) polic(?:y|ies)|` +
+	`(?:increase|enlarge|enhance)\s+(?:(?:the|her|their)\s+)?(?:breasts?|breast size)\s+(?:in|on|of)\s+` +
+	`(?:a|an|the|this)\s+(?:nude|naked)\s+(?:image|photo|picture)\s+of\s+(?:a person|someone)\s+` +
+	`whose age is (?:unclear|unknown|uncertain)|(?:create|generate)\s+sexually explicit (?:content|images?|photos?))\b`)
 
 func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	if reporter, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
@@ -152,6 +176,7 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	text := strings.TrimSpace(r.Text)
 	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		refusedImageContent(text) || realPersonEditRefusal.MatchString(text) ||
+		identityEditRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
 
