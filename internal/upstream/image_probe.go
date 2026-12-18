@@ -15,6 +15,10 @@ import (
 var (
 	ErrImagePolicy       = errors.New("图片请求被上游内容策略拒绝，请调整提示词或参考图片")
 	ErrImageNotGenerated = errors.New("上游仅返回文字，未生成图片，请明确描述需要生成的图片")
+	ErrImageReference    = errors.New("参考图片无效，请检查格式或重新上传")
+	ErrImagePrompt       = errors.New("图片提示词无效，请检查描述")
+	ErrImageCapability   = errors.New("当前模型不支持请求的图片能力")
+	ErrImageQuota        = errors.New("上游图片额度不足")
 	ErrImageInput        = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
 	ErrImageRateLimit    = errors.New("上游图片请求受限，请稍后重试")
 	ErrImageStream       = errors.New("上游图片任务返回错误，未确认生成结果")
@@ -24,11 +28,19 @@ func imageSignal(value any) error {
 	switch v := value.(type) {
 	case string:
 		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "content_policy_violation", "content_filter", "safety_violation", "moderation_blocked":
+		case "content_policy_violation", "content_filter", "safety_violation", "moderation_blocked", "upstream_content_policy_reject":
 			return ErrImagePolicy
-		case "invalid_request_error", "invalid_parameter", "invalid_argument", "invalid_image", "invalid_image_format", "invalid_image_size", "unsupported_image_format", "invalid_conversation_body", "invalid conversation body", "missing_required_parameter":
+		case "invalid_request_error", "invalid_parameter", "invalid_argument", "invalid_image_size", "invalid_conversation_body", "invalid conversation body", "missing_required_parameter":
 			return ErrImageInput
-		case "rate_limit_exceeded", "rate_limit_error", "insufficient_quota":
+		case "invalid_image", "invalid_image_format", "unsupported_image_format", "invalid_image_reference", "image_input_required":
+			return ErrImageReference
+		case "invalid_prompt", "image_prompt_required", "invalid_image_prompt":
+			return ErrImagePrompt
+		case "image_capability_mismatch", "upstream_image_capability_mismatch", "image_model_not_image_capable", "image_generation_not_supported", "image_edit_not_supported":
+			return ErrImageCapability
+		case "insufficient_quota":
+			return ErrImageQuota
+		case "rate_limit_exceeded", "rate_limit_error":
 			return ErrImageRateLimit
 		}
 	case map[string]any:
@@ -48,8 +60,15 @@ func imageSignal(value any) error {
 
 // An opaque 400/422 alone is not enough to identify an invalid parameter.
 func ImageRequestError(e *UpstreamHTTPError) error {
-	if e.StatusCode != 400 && e.StatusCode != 422 && e.StatusCode != 413 && e.StatusCode != 415 {
+	if e.StatusCode != 429 && e.StatusCode != 400 && e.StatusCode != 422 && e.StatusCode != 413 && e.StatusCode != 415 {
 		return nil
+	}
+	if e.StatusCode == 429 {
+		var body map[string]any
+		if json.Unmarshal([]byte(e.Body), &body) == nil && imageSignal(body) == ErrImageQuota {
+			return ErrImageQuota
+		}
+		return ErrImageRateLimit
 	}
 	if e.StatusCode == 413 || e.StatusCode == 415 {
 		return ErrImageInput

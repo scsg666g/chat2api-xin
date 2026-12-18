@@ -113,7 +113,7 @@ func TestInvalidReferenceBeforeBatch(t *testing.T) {
 	log := &CallLog{started: time.Now(), detail: map[string]any{}, identity: Identity{Routes: []string{"web"}}}
 	_, err := s.Images(t.Context(), ImageRequest{Count: 10, Images: [][]byte{valid.Bytes(), []byte("bad")}}, log)
 	var e *ImageError
-	if !errors.As(err, &e) || e.Code != "invalid_image_request" || e.Status != 422 || e.Param != "image" ||
+	if !errors.As(err, &e) || e.Code != "invalid_image_reference" || e.Status != 400 || e.Param != "image" ||
 		!strings.Contains(e.Error(), "第 2 张") || log.detail["saved_count"] != 0 || log.detail["requested_count"] != 10 ||
 		log.detail["error_param"] != "image" || imageRetryable(e) {
 		t.Fatal(err, log.detail)

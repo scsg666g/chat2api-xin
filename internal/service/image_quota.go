@@ -11,9 +11,11 @@ var imageQuotaResetClock = regexp.MustCompile(`(?i)(今天|明天|后天|\btoday
 var imageQuotaSameDayClock = regexp.MustCompile(`(?:^|[^0-9])([0-9]{1,2})[:：]([0-9]{2})\s*(?:之后|以后|后)`)
 var imageQuotaClockZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
+var imageQuotaNotice = regexp.MustCompile(`^(?:` + apology + `)?(?:你的|您的|当前|今日|本月)?(?:套餐|生图|图片生成|图像生成|生成图片|生成图像)?(?:目前|的)?额度(?:不足|已用完|已耗尽|已达上限)(?:[。！!，,\s]|$)`)
+
 func imageQuotaDenied(message string) bool {
-	text := strings.ToLower(message)
-	return (strings.Contains(text, "套餐目前额度不足") && strings.Contains(text, "无法创建图像")) ||
+	text := strings.ToLower(strings.TrimSpace(message))
+	return imageQuotaNotice.MatchString(text) ||
 		(strings.Contains(text, "image generation limit") &&
 			(strings.Contains(text, "you've reached") || strings.Contains(text, "you have reached")))
 }

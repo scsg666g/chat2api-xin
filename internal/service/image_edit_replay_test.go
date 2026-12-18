@@ -131,9 +131,9 @@ func TestEditRecovery(t *testing.T) {
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
-		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImagePolicy},
-		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImagePolicy},
-		{"mid_apology", midReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImageReference},
+		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"mid_apology", midReply, "", 0, 4, upstream.ErrImageNotGenerated},
 		{"mid_apology_then_image", midReply, ready, 3, 4, nil},
 		{"mid_apology_then_limit", midReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explained_apology", explainedReply, "", 0, 4, upstream.ErrImagePolicy},
@@ -151,7 +151,7 @@ func TestEditRecovery(t *testing.T) {
 		{"replacement_message", refusal, strings.Replace(refusal, `"id":"a"`, `"id":"b"`, 1), 3, 4, upstream.ErrImageNotGenerated},
 		{"failed_recheck", refusal, `{`, 3, 4, upstream.ErrImageNotGenerated},
 		{"partial_recheck", refusal, strings.Replace(refusal, `"end_turn":true`, `"end_turn":false`, 1), 3, 4, upstream.ErrImageNotGenerated},
-		{"quota_text", strings.Replace(textOnly, "description", "你的套餐目前额度不足，暂时无法创建图像。", 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"quota_text", strings.Replace(textOnly, "description", "你的套餐目前额度不足，暂时无法创建图像。", 1), "", 0, 4, errImageQuotaText},
 		{"visible_refusal_then_image", refusal, ready, 3, 4, nil},
 		{"changed_reply", refusal, textOnly, 3, 4, upstream.ErrImageNotGenerated},
 		{"unconfirmed_refusal", textOnly, refusal, 3, 4, upstream.ErrImageNotGenerated},
@@ -222,7 +222,7 @@ func TestEditRecovery(t *testing.T) {
 					"passport_edit":   passportEdit,
 					"suggestive_edit": suggestiveEdit,
 					"nude_edit":       nudeEdit, "partial_refusal": partialRefusal,
-					"read_error": readError, "unclear_apology": unclear, "mid_apology": midApology,
+
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
@@ -242,6 +242,12 @@ func TestEditRecovery(t *testing.T) {
 					switch tc.name {
 					case "text_only", "disabled", "short_budget", "no_reference":
 						wantMessage = "description"
+					case "read_error":
+						wantMessage = readError
+					case "unclear_apology":
+						wantMessage = unclear
+					case "mid_apology":
+						wantMessage = midApology
 					case "clarification":
 						wantMessage = question
 					case "russian_unreadable":
@@ -369,11 +375,11 @@ func TestFourTerminalSignalReplay(t *testing.T) {
 		{"late result wins", four, `{"async_status":4,"messages":[` + result + "]}", nil, false},
 		{"disabled", four, four, upstream.ErrImagePollTimeout, false},
 		{"opaque late result", four, `{"async_status":4,"messages":[` + result + "]}", nil, false},
-		{"input", strings.Replace(four, "private-value", "invalid_image", 1), "", upstream.ErrImageInput, false},
+		{"input", strings.Replace(four, "private-value", "invalid_image", 1), "", upstream.ErrImageReference, false},
 		{"policy", strings.Replace(four, "private-value", "content_filter", 1), "", upstream.ErrImagePolicy, false},
 		{"limit", strings.Replace(four, "private-value", "rate_limit_error", 1), "", upstream.ErrImageRateLimit, false},
 		{"tool stopped", `{"async_status":4,"messages":[{"author":{"role":"tool","name":"image_gen"},"status":"failed"}]}`, "", upstream.ErrImageStream, false},
-		{"root input", `{"async_status":4,"error_code":"invalid_image","messages":[` + running + "]}", "", upstream.ErrImageInput, false},
+		{"root input", `{"async_status":4,"error_code":"invalid_image","messages":[` + running + "]}", "", upstream.ErrImageReference, false},
 		{"running", `{"async_status":4,"messages":[` + running + "," + strings.Replace(final, "private-value", "content_filter", 1) + "]}", `{"async_status":4,"messages":[` + result + "]}", nil, false},
 		{"pending pointer", strings.Replace(four, call, strings.Replace(result, `"generation":true`, `"generation":false`, 1), 1), `{"async_status":4,"messages":[` + result + "]}", nil, false},
 		{"transition", four, `{"async_status":3}`, upstream.ErrImagePollTimeout, false},

@@ -573,16 +573,18 @@ func imageParseError(cause, err error) *service.ImageError {
 	}
 	// Only retain known validation messages. Other errors can include raw input.
 	switch err.Error() {
-	case "stream must be a boolean",
-		"history_id must be an integer", "turn_id must be an integer", "prompt is required",
-		"image file or image_url is required", "image file is empty", "invalid data image URL",
+	case "prompt is required":
+		return service.ImageInputError("prompt", "请提供非空的图片生成提示词")
+	case "stream must be a boolean", "history_id must be an integer", "turn_id must be an integer":
+		return service.ImageInputError(strings.Fields(err.Error())[0], err.Error())
+	case "image file or image_url is required", "image file is empty", "invalid data image URL",
 		"image_url must point to a public address", "image_url must point to an image",
 		"image_url fetch failed", "image URL exceeds 50MB limit", "image_url returned empty content",
 		"invalid base64 image data", "image URL is empty":
+		return service.ImageInputError("image", err.Error())
 	default:
-		err = errors.New("图片请求解析失败，请检查请求格式、图片或图片地址")
+		return service.ImageInputError("", "图片请求解析失败，请检查请求格式、图片或图片地址")
 	}
-	return &service.ImageError{Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_image_request", Err: err}
 }
 
 func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
@@ -723,7 +725,13 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 		id := int64(value)
 		result.TurnID = &id
 	}
-	result.Stream, _ = body["stream"].(bool)
+	if raw, present := body["stream"]; present {
+		stream, ok := raw.(bool)
+		if !ok {
+			return result, errors.New("stream must be a boolean")
+		}
+		result.Stream = stream
+	}
 	for _, key := range []string{"images", "image", "image_url"} {
 		for _, reference := range imageReferences(body[key]) {
 			image, err := decodeImage(c.Request.Context(), reference)
@@ -743,7 +751,7 @@ func parseImageRequest(c *gin.Context) (service.ImageRequest, error) {
 	return validateImageRequest(c, result)
 }
 func validateImageRequest(c *gin.Context, result service.ImageRequest) (service.ImageRequest, error) {
-	if result.Prompt == "" {
+	if strings.TrimSpace(result.Prompt) == "" {
 		return result, errors.New("prompt is required")
 	}
 	if strings.HasSuffix(c.Request.URL.Path, "/edits") && len(result.Images) == 0 {

@@ -414,7 +414,11 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				confirmedFour = probe.ConfirmedEmptyFour()
 			}
 			if errors.Is(err, errImageQuotaText) {
-				until := imageQuotaReset(policyText.String(), time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
+				quotaNotice := policyText.String()
+				if final := lookupImageReply(probe); imageQuotaDenied(final.Text) {
+					quotaNotice = final.Text
+				}
+				until := imageQuotaReset(quotaNotice, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
 				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
 					callLog.Add("生图额度冷却保存失败", map[string]any{"error": blockErr.Error()})
 				} else {
@@ -454,7 +458,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		imageErr := newImageError(err)
 		imageErr.confirmedFour = confirmedFour
-		if imageErr.Code == "content_policy_violation" || imageErr.Code == "image_not_generated" || imageErr.Code == "invalid_image_request" {
+		if imageErr.Type == "invalid_request_error" || imageErr.Code == "image_not_generated" {
 			neutralID = account.ID
 		}
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
@@ -480,14 +484,13 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *CallLog) ([]ImageResult, error) {
 	model, ok := s.config.ResolveImageModel(request.Model)
 	if !ok {
-		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", model))
-		err.inputHint = "不支持指定的图片模型，请检查 model 参数"
+		err := ImageInputError("model", "不支持指定的图片模型，请检查 model 参数")
 		callLog.SaveImageInputFailure(ctx, err)
 		return nil, err
 	}
 	request.Model = model
 	if request.Count < 1 || request.Count > MaxImageCount {
-		err := imageInputError(400, "n", fmt.Sprintf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount))
+		err := ImageInputError("n", fmt.Sprintf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount))
 		callLog.SaveImageInputFailure(ctx, err)
 		return nil, err
 	}
@@ -505,7 +508,7 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 			}
 			if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
 				callLog.Add("参考图格式校验失败", map[string]any{"reference_index": i + 1})
-				failure := imageInputError(422, "image", fmt.Sprintf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1))
+				failure := ImageInputError("image", fmt.Sprintf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1))
 				return plan.finish(callLog, request.Count, nil, failure)
 			}
 		}
@@ -540,13 +543,16 @@ func newImageError(err error) *ImageError {
 	var upstreamErr *chatgpt.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusTooManyRequests &&
 		(strings.HasPrefix(upstreamErr.Context, "/backend-api/conversations/") || strings.HasPrefix(upstreamErr.Context, "/backend-api/conversation/")) {
-		return &ImageError{Err: err, Status: http.StatusBadGateway, Type: "server_error", Code: "upstream_image_poll_rate_limited"}
+		return &ImageError{Err: err, Status: http.StatusTooManyRequests, Type: "rate_limit_error", Code: "upstream_image_poll_rate_limited"}
 	}
 	if upstreamErr != nil {
+		if upstreamErr.StatusCode == http.StatusGatewayTimeout {
+			return &ImageError{Err: err, Status: 504, Type: "server_error", Code: "upstream_timeout"}
+		}
 		signal := chatgpt.ImageRequestError(upstreamErr)
 		if upstreamErr.Context == "/backend-api/f/conversation/prepare" && (upstreamErr.StatusCode == http.StatusBadRequest || upstreamErr.StatusCode == http.StatusUnprocessableEntity) &&
-			(signal == nil || signal == chatgpt.ErrImageInput) {
-			return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
+			signal == chatgpt.ErrImageInput {
+			return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "upstream_prepare_rejected"}
 		}
 		if signal != nil {
 			err = signal
@@ -554,11 +560,17 @@ func newImageError(err error) *ImageError {
 	}
 	switch {
 	case errors.Is(err, chatgpt.ErrImageNotGenerated):
-		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "image_not_generated"}
-	case errors.Is(err, errTextOnlyPrompt):
-		return &ImageError{Err: err, Status: http.StatusUnprocessableEntity, Type: "invalid_request_error", Code: "invalid_image_request", Param: "prompt"}
+		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_not_generated"}
+	case errors.Is(err, chatgpt.ErrImageCapability):
+		return &ImageError{Err: err, Status: 422, Type: "invalid_request_error", Code: "image_capability_mismatch"}
+	case errors.Is(err, chatgpt.ErrImageReference):
+		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_reference", Param: "image"}
+	case errors.Is(err, errTextOnlyPrompt), errors.Is(err, chatgpt.ErrImagePrompt):
+		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_prompt", Param: "prompt"}
+	case errors.Is(err, errImageQuotaText), errors.Is(err, chatgpt.ErrImageQuota):
+		return &ImageError{Err: err, Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
 	case errors.Is(err, chatgpt.ErrImageInput):
-		return &ImageError{Err: err, Status: 422, Type: "invalid_request_error", Code: "invalid_image_request"}
+		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_request"}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
 	case errors.Is(err, chatgpt.ErrImageRateLimit):
@@ -567,16 +579,19 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_stream_error"}
 	}
 	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "图片额度") || strings.Contains(message, "no available") && strings.Contains(message, "image quota") {
+	if upstreamErr == nil && (strings.Contains(message, "图片额度") || strings.Contains(message, "no available") && strings.Contains(message, "image quota")) {
 		return &ImageError{Err: errors.New("no available image quota"), Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
 	}
-	if strings.Contains(message, "content policy") || strings.Contains(message, "content_policy") || strings.Contains(message, "safety policy") {
+	if upstreamErr == nil && (strings.Contains(message, "content policy") || strings.Contains(message, "content_policy") || strings.Contains(message, "safety policy")) {
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
 	}
 	return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "upstream_error"}
 }
 
 func imageRetryable(err *ImageError) bool {
+	if err.Type == "invalid_request_error" {
+		return false
+	}
 	var upstream *chatgpt.UpstreamHTTPError
 	if errors.As(err.Err, &upstream) && (upstream.StatusCode == 429 || upstream.RetryAfter != "") {
 		return false

@@ -94,8 +94,10 @@ func (l *CallLog) SaveImageInputFailure(ctx context.Context, failure *ImageError
 		"error": failure.Error(), "error_code": failure.Code, "http_status": failure.Status,
 		"saved_count": 0, "total_ms": time.Since(started).Milliseconds(),
 	}
+	if failure.Param != nil {
+		detail["error_param"] = failure.Param
+	}
 	if failure.Param == "n" {
-		detail["error_param"] = "n"
 		stage = failure.Error()
 	}
 	status := neutralImageStatus(failure.Code)
@@ -169,7 +171,7 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 					}
 				case "image_poll_timeout":
 					l.polling.ExtensionTimeouts++
-				case "content_policy_violation", "image_not_generated", "invalid_image_request":
+				case "content_policy_violation", "invalid_image_request", "invalid_image_prompt", "invalid_image_reference", "upstream_prepare_rejected":
 					l.polling.ExtensionRefusals++
 				}
 			case "提前查询":

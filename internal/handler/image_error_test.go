@@ -67,11 +67,11 @@ func TestWriteImageErrorPrepareRejected(t *testing.T) {
 	context, _ := gin.CreateTestContext(recorder)
 	writeImageError(context, &service.ImageError{
 		Err:    errors.New(`/backend-api/f/conversation/prepare failed: HTTP 422: {"detail":"Invalid conversation body"}`),
-		Status: http.StatusUnprocessableEntity,
+		Status: http.StatusBadRequest,
 		Type:   "invalid_request_error",
 		Code:   "upstream_prepare_rejected",
 	})
-	if recorder.Code != http.StatusUnprocessableEntity {
+	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d", recorder.Code)
 	}
 	var body struct {

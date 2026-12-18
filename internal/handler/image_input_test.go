@@ -139,3 +139,33 @@ func TestRejectedImageRecordedOnce(t *testing.T) {
 		t.Fatal(err, rows)
 	}
 }
+
+func TestImageValidationErrorEnvelope(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := repository.Open("sqlite:///" + filepath.ToSlash(filepath.Join(dir, "validation.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	router := gin.New()
+	group := router.Group("/v1", func(c *gin.Context) { c.Set("identity", service.Identity{}) })
+	NewAIHandler(nil, service.NewLogService(repo)).RegisterRoutes(group)
+	for _, tc := range []struct{ path, body, code, param string }{
+		{"generations", `{"prompt":"  "}`, "invalid_image_prompt", "prompt"},
+		{"edits", `{"prompt":"private"}`, "invalid_image_reference", "image"},
+		{"generations", `{"prompt":"private","stream":"yes"}`, "invalid_image_request", "stream"},
+		{"generations", `{"private":`, "invalid_image_request", ""},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		var body struct {
+			Error  struct{ Code, Type, Param, Message string }
+			Detail struct{ Error string }
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != 400 || body.Error.Code != tc.code || body.Error.Param != tc.param || body.Error.Type != "invalid_request_error" || body.Detail.Error != body.Error.Message || strings.Contains(res.Body.String(), "private") {
+			t.Fatalf("unexpected HTTP %d %s", res.Code, res.Body)
+		}
+	}
+}

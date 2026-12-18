@@ -6,7 +6,7 @@ func NeutralImageStatus(code string) string {
 	switch code {
 	case "content_policy_violation":
 		return "blocked"
-	case "invalid_image_request", "image_upload_too_large":
+	case "invalid_image_request", "invalid_image_prompt", "invalid_image_reference", "image_upload_too_large", "upstream_prepare_rejected":
 		return "invalid"
 	case "admin_cancelled", "request_context_cancelled":
 		return "interrupted"

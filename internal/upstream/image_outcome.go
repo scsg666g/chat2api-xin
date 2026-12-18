@@ -106,9 +106,11 @@ func fourErrorLabel(source string, err error) string {
 	switch err {
 	case ErrImagePolicy:
 		return source + "：内容策略拒绝"
-	case ErrImageInput:
+	case ErrImageCapability:
+		return source + "：图片能力不支持"
+	case ErrImageInput, ErrImageReference, ErrImagePrompt:
 		return source + "：参数无效"
-	case ErrImageRateLimit:
+	case ErrImageRateLimit, ErrImageQuota:
 		return source + "：请求受限"
 	case ErrImageStream:
 		return source + "：工具执行终止"

@@ -278,7 +278,7 @@ func TestTerminalImageOutcomesPreservePartialAndRetryBudget(t *testing.T) {
 			t.Fatal(got, err)
 		}
 		text := newImageError(upstream.ErrImageNotGenerated)
-		if text.Status != 422 || text.Code != "image_not_generated" || text.Type != "invalid_request_error" || imageRetryable(text) {
+		if text.Status != 502 || text.Code != "image_not_generated" || text.Type != "server_error" || imageRetryable(text) {
 			t.Fatal(text)
 		}
 	})

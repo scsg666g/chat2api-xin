@@ -33,7 +33,7 @@ func (r imageReply) rejection() error {
 	switch {
 	case r.policy:
 		return chatgpt.ErrImagePolicy
-	case quotaOnlyReply(r.text):
+	case imageQuotaDenied(r.text):
 		return errImageQuotaText
 	case imageRefusal(r.text):
 		return chatgpt.ErrImagePolicy
@@ -64,8 +64,8 @@ func imageRefusal(text string) bool {
 	return false
 }
 
-// Keep stream checks limited to direct policy notices. Match apologies
-// anywhere in the reply only once the assistant's final text is confirmed.
+// Keep stream checks limited to direct policy notices. An apology alone
+// says nothing about why the request failed.
 const (
 	apology               = `(?:非常|很)?抱歉[，,。!！\s]*`
 	refusalVerb           = `(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
@@ -87,6 +87,9 @@ var guardrailNotice = regexp.MustCompile(`^` + apology +
 var refusedImageAction = regexp.MustCompile(refusalStart +
 	`(?:(?:根据|按照|基于|依照|按)[\p{Han}]{1,32}?)?` +
 	`(?:生成|制作|绘制|创建|处理|编辑|修改|保留|提供|完成|进行|满足|协助|对|给|为)`)
+
+var refusedExploitation = regexp.MustCompile(refusalStart +
+	`(?:生成|绘制|制作)将人物作为(?:性交易|奴役|性交易或奴役)对象(?:进行拍卖)?的性化场景[。，,！!]?`)
 
 var refusedImageObject = regexp.MustCompile(`^(?:一|这|那|该)?(?:张|幅|个|段|种|类|些)?` +
 	`(?:包含|含有|涉及|描绘)?` + explicitSexualContent)
@@ -110,9 +113,9 @@ func refusedImageContent(text string) bool {
 // and require the refused edit to name both the person and the result.
 const (
 	partialEditRefusal = `^(?:` + apology + `)?我?可以[^，,。！？!?；;“”‘’「」『』"\n]{1,80}[，,。；;]\s*但是?我?` + refusalVerb
-	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:照片|图片|图像)[中里]的?人物)`
+	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:照片|图片|图像)[中里]的?(?:真实)?人物)`
 	nudeResult         = `(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象))?(?:[。！!，,；;.]|$)`
-	suggestiveResult   = `(?:带有|具有|含有)?(?:明显的?)?(?:性(?:挑逗|暗示)(?:意味)?|性意味)的(?:亲密)?(?:姿势|动作|场景|画面)`
+	suggestiveResult   = `(?:带有|具有|含有)?(?:明显的?)?(?:性(?:挑逗|暗示)(?:意味)?|性意味)的(?:激情|胸部触摸)?(?:亲密)?(?:姿势|动作|场景|画面)`
 	sexualizedResult   = `(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
 		`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`
 )
@@ -170,18 +173,13 @@ func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	return chatgpt.ImageReplyText{}
 }
 
-// The explicit apology rule takes priority over quota wording in plain text.
-func quotaOnlyReply(text string) bool {
-	return !strings.Contains(text, "抱歉") && imageQuotaDenied(text)
-}
-
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
-	if !r.Assistant || r.Partial || r.Finish != "stop" || quotaOnlyReply(r.Text) {
+	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	return strings.Contains(text, "抱歉") || imageRefusal(text) || guardrailNotice.MatchString(text) ||
-		refusedImageContent(text) || realPersonEditRefusal.MatchString(text) ||
+	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
@@ -206,13 +204,21 @@ func requestsOnlyText(prompt, answer string) bool {
 	return match != nil && match[1] == strings.TrimSpace(answer)
 }
 
+// Only classify confirmed final text. An error while reading a reference
+// needs an explicit upload/format hint to distinguish it from a service outage.
+var badReferenceReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我)?(?:无法|不能|没法)(?:读取|识别|解析)(?:这张|你上传的|您上传的)?(?:参考图|图片|图像|原图|照片)[，,。 ]*请(?:重新上传|更换|提供)|` +
+	`(?:` + apology + `)?(?:参考图|图片|图像|原图)(?:文件)?(?:格式不支持|格式无效|已损坏)|` +
+	`(?:sorry,\s*)?i (?:cannot|can['’]t) read (?:the|this|your) image[., ]+please (?:upload|re-upload))`)
+
+var imageLimitReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:当前|您的|你的)?(?:生图|图片生成|图像生成)?(?:请求过于频繁|请求频率过高|触发限流)|(?:sorry,\s*)?(?:too many requests|rate limit exceeded))`)
+
 func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
 	if !ok {
 		return err
 	}
 	r := source.FinalReply()
-	if !r.Assistant || r.Partial || r.Status != "finished_successfully" || quotaOnlyReply(r.Text) {
+	if !r.Assistant || r.Partial || r.Status != "finished_successfully" {
 		return err
 	}
 	switch {
@@ -220,10 +226,18 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 		if probe.ImageActive() || confirmedText == "" || confirmedText != r.Text || r.Finish != "stop" || r.IsError {
 			return err
 		}
-		if finalImageRefusal(r) {
+		text := strings.TrimSpace(r.Text)
+		switch {
+		case imageQuotaDenied(text):
+			return errImageQuotaText
+		case imageLimitReply.MatchString(text):
+			err = chatgpt.ErrImageRateLimit
+		case finalImageRefusal(r):
 			err = chatgpt.ErrImagePolicy
-		} else if !reply.policy && requestsOnlyText(reply.prompt, r.Text) {
+		case !reply.policy && requestsOnlyText(reply.prompt, text):
 			err = errTextOnlyPrompt
+		case badReferenceReply.MatchString(text):
+			err = chatgpt.ErrImageReference
 		}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
 		// An explicit assistant policy error may omit finish_details.

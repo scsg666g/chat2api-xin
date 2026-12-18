@@ -15,9 +15,21 @@ type imageReplyError struct {
 
 func (e *imageReplyError) Unwrap() error { return e.error }
 
-func imageInputError(status int, param, hint string) *ImageError {
+// ImageInputError accepts only local validation messages, never raw upstream errors.
+func ImageInputError(param, hint string) *ImageError {
+	var field any
+	if param != "" {
+		field = param
+	}
+	code := "invalid_image_request"
+	switch param {
+	case "image", "mask":
+		code = "invalid_image_reference"
+	case "prompt":
+		code = "invalid_image_prompt"
+	}
 	return &ImageError{
-		Status: status, Type: "invalid_request_error", Code: "invalid_image_request", Param: param,
+		Status: 400, Type: "invalid_request_error", Code: code, Param: field,
 		Err: errors.New(hint), inputHint: hint,
 	}
 }
@@ -33,7 +45,7 @@ func (e *ImageError) PublicMessage() string {
 		return e.inputHint
 	}
 	var reply *imageReplyError
-	if (e.Code == "content_policy_violation" || e.Code == "image_not_generated" || errors.Is(e.Err, errTextOnlyPrompt)) && errors.As(e.Err, &reply) {
+	if errors.As(e.Err, &reply) {
 		return reply.message
 	}
 	if errors.Is(e.Err, errTextOnlyPrompt) {
@@ -42,10 +54,16 @@ func (e *ImageError) PublicMessage() string {
 	switch e.Code {
 	case "content_policy_violation":
 		return "图片请求未通过内容安全审核，请调整提示词或参考图片后重试"
+	case "invalid_image_reference":
+		return "参考图片无效，请检查图片格式或重新上传"
+	case "invalid_image_prompt":
+		return "请提供有效的图片生成提示词"
+	case "image_capability_mismatch":
+		return "当前模型不支持请求的图片能力"
 	case "invalid_image_request":
 		return "图片请求参数无效，请检查参考图片及请求参数"
 	case "image_not_generated":
-		return "未生成图片，请重新描述图片生成需求"
+		return "上游仅返回文字，未生成图片"
 	case "upstream_prepare_rejected":
 		return "图片请求未通过校验，请尝试减少参考图片数量或稍后重试"
 	case "image_rate_limited":

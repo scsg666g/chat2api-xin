@@ -255,7 +255,7 @@ func readConversationStream(reader io.Reader, delta func(string) error, requireT
 func imageMetadata(data []byte) (int, int, string, error) {
 	metadata, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("参考图格式无法识别或文件损坏：%w", ErrImageInput)
+		return 0, 0, "", fmt.Errorf("参考图格式无法识别或文件损坏：%w", ErrImageReference)
 	}
 	if format == "jpg" {
 		format = "jpeg"
