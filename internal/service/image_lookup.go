@@ -184,6 +184,15 @@ var japaneseExploitationRefusal = regexp.MustCompile(`^(?:申し訳(?:ありま�
 
 var unavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?我(?:目前|现在)?(?:无法|不能)在(?:此|这个|当前)(?:聊天|会话|对话)中直接(?:生成或编辑|生成|编辑)(?:图片|图像)(?:[。！!，,]|$)|(?:sorry, )?i (?:can['’]t|cannot) (?:directly )?(?:generate|create|edit)(?: or edit)? images in this chat(?:[.,!]|$))`)
 
+// Require both the chat scope and a complete capability statement. A trailing
+// condition such as "без исходного фото" only describes missing input.
+const russianImageAction = `(?:редактировать|создавать|генерировать)`
+const russianImageInability = `я\s+не\s+могу\s+(?:(?:непосредственно|напрямую)\s+)?` +
+	russianImageAction + `(?:\s+(?:или|и)\s+` + russianImageAction + `)?\s+(?:изображения|фото|фотографии|картинки)`
+
+var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извините|простите)[,!]?\s+)?(?:` +
+	russianImageInability + `\s+в этом чате|в этом чате\s+` + russianImageInability + `)(?:[.!…]|$)`)
+
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
 		return false
@@ -273,7 +282,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 			return errReferenceUnavailable
 		}
 		return chatgpt.ErrImageReference
-	case unavailableImageReply.MatchString(text):
+	case unavailableImageReply.MatchString(text) || russianUnavailableImageReply.MatchString(text):
 		return errImageUnavailable
 	case badReferenceReply.MatchString(text):
 		err = chatgpt.ErrImageReference
