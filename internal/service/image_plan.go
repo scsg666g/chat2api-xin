@@ -33,6 +33,7 @@ func ImageContextError(cause error) *ImageError {
 }
 
 type imagePlan struct {
+	outcome  imageOutcome
 	settings config.ImageSettings
 	result   context.Context
 	generate context.Context
@@ -246,6 +247,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 
 // Keep original positions, even when an earlier picture failed or finished last.
 func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
+	p.outcome = imageOutcome{}
 	// The attempt closure also reads this plan when deciding how much of
 	// the deadline to reserve. Publish the same pool before workers start.
 	p.shared, p.batch = nil, nil
@@ -279,8 +281,11 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 	for i, e := range failures {
 		if e == nil {
 			saved = append(saved, items[i])
-		} else if first == nil {
-			first = e
+		} else {
+			p.outcome.record(e.Code)
+			if first == nil {
+				first = e
+			}
 		}
 	}
 	return saved, first
@@ -295,8 +300,17 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 		urls = append(urls, result.URL)
 	}
 	detail := map[string]any{"urls": urls, "requested_count": count, "saved_count": len(results), "total_ms": time.Since(p.arrived).Milliseconds()}
+	// Only count final slots. Retries and validation failures before run are not images.
+	if len(results)+p.outcome.failures() == count && (err == nil || neutralImageStatus(err.Code) != "interrupted") {
+		detail["blocked_images"] = p.outcome.blocked
+		detail["invalid_images"] = p.outcome.invalid
+		detail["failed_images"] = p.outcome.failed
+	}
 	if err != nil {
 		detail["error"], detail["error_code"], detail["http_status"] = imageLogError(err), err.Code, err.Status
+		if p.outcome.technical != "" && p.outcome.technical != err.Code && neutralImageStatus(err.Code) != "interrupted" {
+			detail["technical_error_code"] = p.outcome.technical
+		}
 		if err.Param != nil {
 			detail["error_param"] = err.Param
 		}
@@ -310,7 +324,15 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 			detail["retry_at"] = err.RetryAt.Format(time.RFC3339)
 		}
 		if len(results) == 0 || !p.partial || err.Code == "admin_cancelled" || err.Code == "request_context_cancelled" {
-			log.Save("调用失败", "failed", detail)
+			status, stage := "failed", "调用失败"
+			if kind := neutralImageStatus(err.Code); kind == "interrupted" || kind != "" && p.outcome.failed == 0 {
+				status = kind
+				if kind != "interrupted" && p.outcome.invalid > 0 {
+					status = "invalid"
+				}
+				stage = ImageStatusLabel(status)
+			}
+			log.Save(stage, status, detail)
 			return nil, err
 		}
 		detail["failed_http_status"] = err.Status

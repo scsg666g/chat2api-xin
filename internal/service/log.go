@@ -90,7 +90,13 @@ func (l *CallLog) SaveImageInputFailure(ctx context.Context, failure *ImageError
 		detail["error_param"] = "n"
 		stage = failure.Error()
 	}
-	l.Save(stage, "failed", detail)
+	status := neutralImageStatus(failure.Code)
+	if failure.inputHint != "" {
+		status = "invalid"
+	} else if status == "" {
+		status = "failed"
+	}
+	l.Save(stage, status, detail)
 }
 
 func (l *CallLog) Add(message string, detail map[string]any) {

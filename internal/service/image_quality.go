@@ -11,13 +11,23 @@ import (
 
 func (l *CallLog) saveMetric(status string) {
 	reason, _ := l.detail["error_code"].(string)
+	if technical, ok := l.detail["technical_error_code"].(string); ok {
+		reason = technical
+	}
+	requested, blocked, invalid := 0, 0, 0
+	if _, measured := l.detail["failed_images"]; measured {
+		requested, _ = l.detail["requested_count"].(int)
+		blocked, _ = l.detail["blocked_images"].(int)
+		invalid, _ = l.detail["invalid_images"].(int)
+	}
 	saved, _ := l.detail["saved_count"].(int)
 	duration, _ := l.detail["total_ms"].(int64)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	err := l.service.repo.SaveImageMetric(ctx, repository.ImageMetric{
 		PollMetrics: l.polling,
-		Finished:    time.Now().Unix(), Duration: duration, Status: status, Reason: reason,
+		Requested:   requested, BlockedImages: blocked, InvalidImages: invalid,
+		Finished: time.Now().Unix(), Duration: duration, Status: status, Reason: reason,
 		Retries: l.retries, PollTimeouts: l.pollTimeouts, Saved: saved,
 		DirectHits: l.directHits, Rechecks: l.rechecks, RecheckHits: l.recheckHits, SharedStops: l.sharedStops,
 	})
@@ -28,24 +38,33 @@ func (l *CallLog) saveMetric(status string) {
 
 type ImageQuality struct {
 	repository.PollMetrics
-	DirectHits   int            `json:"direct_hits"`
-	Rechecks     int            `json:"rechecks"`
-	RecheckHits  int            `json:"recheck_hits"`
-	SharedStops  int            `json:"shared_stops"`
-	Total        int            `json:"total"`
-	Success      int            `json:"success"`
-	Partial      int            `json:"partial"`
-	Failed       int            `json:"failed"`
-	Retried      int            `json:"retried"`
-	Recovered    int            `json:"recovered"`
-	RetryPartial int            `json:"retry_partial"`
-	RetryFailed  int            `json:"retry_failed"`
-	PollTimeouts int            `json:"poll_timeouts"`
-	Saved        int            `json:"saved"`
-	Avg          int64          `json:"average"`
-	Percentiles  [3]int64       `json:"percentiles"`
-	Buckets      [7]int         `json:"buckets"`
-	Reasons      map[string]int `json:"reasons"`
+	Blocked         int            `json:"blocked"`
+	Invalid         int            `json:"invalid"`
+	Interrupted     int            `json:"interrupted"`
+	RequestedImages int            `json:"requested_images"`
+	GeneratedImages int            `json:"generated_images"`
+	BlockedImages   int            `json:"blocked_images"`
+	InvalidImages   int            `json:"invalid_images"`
+	FailedImages    int            `json:"failed_images"`
+	RetryExcluded   int            `json:"retry_excluded"`
+	DirectHits      int            `json:"direct_hits"`
+	Rechecks        int            `json:"rechecks"`
+	RecheckHits     int            `json:"recheck_hits"`
+	SharedStops     int            `json:"shared_stops"`
+	Total           int            `json:"total"`
+	Success         int            `json:"success"`
+	Partial         int            `json:"partial"`
+	Failed          int            `json:"failed"`
+	Retried         int            `json:"retried"`
+	Recovered       int            `json:"recovered"`
+	RetryPartial    int            `json:"retry_partial"`
+	RetryFailed     int            `json:"retry_failed"`
+	PollTimeouts    int            `json:"poll_timeouts"`
+	Saved           int            `json:"saved"`
+	Avg             int64          `json:"average"`
+	Percentiles     [3]int64       `json:"percentiles"`
+	Buckets         [7]int         `json:"buckets"`
+	Reasons         map[string]int `json:"reasons"`
 }
 
 func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
@@ -78,13 +97,38 @@ func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
 		q.Rechecks += m.Rechecks
 		q.RecheckHits += m.RecheckHits
 		q.SharedStops += m.SharedStops
-		if m.Reason != "" {
+		if m.Requested > 0 {
+			q.RequestedImages += m.Requested
+			q.GeneratedImages += m.Saved
+			q.BlockedImages += m.BlockedImages
+			q.InvalidImages += m.InvalidImages
+			q.FailedImages += m.Requested - m.Saved - m.BlockedImages - m.InvalidImages
+		} else if m.Status == "failed" {
+			// Older metrics only recorded a request-level reason.
+			if status := neutralImageStatus(m.Reason); status != "" {
+				m.Status = status
+			}
+		}
+		if m.Reason == "admin_cancelled" || m.Reason == "request_context_cancelled" {
+			m.Status = "interrupted"
+		}
+		excluded := m.Status == "blocked" || m.Status == "invalid" || m.Status == "interrupted"
+		if m.Reason != "" && !excluded && neutralImageStatus(m.Reason) == "" {
 			q.Reasons[m.Reason]++
 		}
 		if m.Retries > 0 {
 			q.Retried++
+			if excluded {
+				q.RetryExcluded++
+			}
 		}
 		switch m.Status {
+		case "blocked":
+			q.Blocked++
+		case "invalid":
+			q.Invalid++
+		case "interrupted":
+			q.Interrupted++
 		case "success":
 			q.Success++
 			q.Avg += m.Duration

@@ -70,6 +70,9 @@
   --chart-2: var(--palette-red-500);
   --chart-3: var(--palette-gray-300);
   --chart-4: var(--palette-violet-500);
+  --chart-blocked: var(--color-warning);
+  --chart-invalid: var(--color-info);
+  --chart-interrupted: var(--color-text-subtle);
   --chart-grid: var(--palette-gray-100);
 
   /* 字体：正文 13px，后台信息密度优先 */

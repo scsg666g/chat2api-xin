@@ -73,6 +73,10 @@ func (h *LogHandler) deleteRange(c *gin.Context) {
 }
 
 func toLogResponse(item repository.Log) LogResponse {
+	if status := service.HistoricalImageStatus(item.Status, item.Detail); status != item.Status {
+		item.Detail["status"] = status
+		item.Detail["stage"] = service.ImageStatusLabel(status)
+	}
 	return LogResponse{ID: item.ID, Time: item.Time, Summary: item.Summary, Detail: item.Detail}
 }
 

@@ -207,7 +207,7 @@
         </div>
 
         <template x-if="!calls && !callsError">
-          <div class="grid grid-4"><template x-for="i in 4"><div class="skeleton metric-skeleton"></div></template></div>
+          <div class="grid grid-4"><template x-for="i in 8"><div class="skeleton metric-skeleton"></div></template></div>
         </template>
 
         <template x-if="calls">
@@ -215,7 +215,7 @@
             <div class="grid grid-4">
               <template x-for="metric in metrics" :key="metric.label">
                 <div class="metric-tile">
-                  <div class="metric-label"><span x-text="metric.label"></span><ui-icon :name="metric.icon" class="icon-sm"></ui-icon></div>
+                  <div class="metric-label"><span x-text="metric.label"></span><span :class="metric.tip ? 'tooltip tooltip-left' : ''" :data-tip="metric.tip"><ui-icon :name="metric.tip ? 'info' : metric.icon" class="icon-sm"></ui-icon></span></div>
                   <div class="metric-value" x-text="metric.value"></div>
                   <div class="metric-meta" x-text="metric.meta"></div>
                 </div>
@@ -228,7 +228,7 @@
                   <h2 class="title-section">调用趋势</h2>
                   <span class="text-xs text-muted tooltip tooltip-left" :data-tip="$retryTime(calls.start) + ' 至 ' + $retryTime(calls.end)">北京时间</span>
                 </div>
-                <div class="chart-box" x-show="calls.summary.total"><canvas x-ref="trend" aria-label="各时段成功、失败和进行中的调用数量"></canvas></div>
+                <div class="chart-box" x-show="calls.summary.total"><canvas x-ref="trend" aria-label="各时段成功、部分成功、技术失败、安全拦截、输入无效、中断与进行中的调用数量"></canvas></div>
                 <div class="empty chart-box" x-show="!calls.summary.total"><ui-icon name="activity"></ui-icon>这个时段暂无调用</div>
               </section>
 
@@ -239,12 +239,13 @@
                 </div>
                 <div class="table-wrap">
                   <table class="table table-sm">
-                    <thead><tr><th>模型</th><th class="text-right">调用</th><th class="text-right">成功率</th></tr></thead>
+                    <thead><tr><th>模型</th><th class="text-right">调用</th><th class="text-right">拦截</th><th class="text-right">技术成功率</th></tr></thead>
                     <tbody>
                       <template x-for="model in pagedModels" :key="model.model">
                         <tr>
                           <td><ui-model :name="model.model" x-show="model.model"></ui-model><span class="text-subtle" x-show="!model.model">未指定模型</span></td>
                           <td class="text-right num" x-text="$num(model.total)"></td>
+                          <td class="text-right num" x-text="$num(model.blocked || 0)"></td>
                           <td class="text-right num" x-text="rate(model.success_rate)"></td>
                         </tr>
                       </template>
@@ -1336,7 +1337,7 @@
               <span x-show="section === 'queue'" class="text-muted text-xs" x-text="`北京时间 · 取消 ${$num(live.today.cancelled)} · 并发受限 ${$num(live.today.limited)}`"></span>
               <div class="row row-wrap" x-show="section !== 'queue'">
                 <span class="text-xs text-muted" x-show="quality" x-text="`已结束 ${$num(quality?.total || 0)}`"></span>
-                <span class="tooltip tooltip-left field-help monitor-tip" :data-tip="section === 'polling' ? '按已结束请求统计。获取按轮次计，换号后保存按图片去重。预计避免重试指延长命中且仍有重试预算，不保证有可用账号。新增指标从升级后开始累计。' : '统计功能启用后已结束的图片请求，按结束时间计。总耗时含排队，重试包含重新生成、下载及保存。'"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+                <span class="tooltip tooltip-left field-help monitor-tip" :data-tip="section === 'polling' ? '按已结束请求统计。获取按轮次计，换号后保存按图片去重。预计避免重试指延长命中且仍有重试预算，不保证有可用账号。新增指标从升级后开始累计。' : section === 'retry' ? '重试包含重新生成、下载及保存。技术成功率排除拦截、无效输入和中断。' : '技术成功率和失败率以完全成功、部分成功和技术失败之和为分母。实际出图率按返回至少一张的请求占全部已结束请求计算。拦截率按整次拦截计算。逐张数据从升级后累计，按图技术成功率只比较已生成与技术失败。'"><ui-icon name="info" class="icon-sm"></ui-icon></span>
                 <ui-select x-model="qualityPeriod"><option value="1h">近 1 小时</option><option value="24h">近 24 小时</option><option value="7d">近 7 天</option></ui-select>
               </div>
             </div>

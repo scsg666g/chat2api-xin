@@ -507,13 +507,19 @@ Alpine.data("overview", () => {
       this.loading = false;
     },
 
-    rate: (value) => value === null ? "—" : `${value.toFixed(1)}%`,
+    rate: (value) => value == null ? "—" : `${value.toFixed(1)}%`,
 
     get metrics() {
       const { summary } = this.calls;
+      const completed = summary.total - summary.running;
+      const share = (n) => this.rate(completed ? (n || 0) * 100 / completed : null);
       return [
-        { label: "调用量", icon: "activity", value: fmtNumber(summary.total), meta: `成功 ${fmtNumber(summary.success)} · 失败 ${fmtNumber(summary.failed)}` },
-        { label: "成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `已结束 ${fmtNumber(summary.success + summary.failed + (summary.partial || 0))} · 部分 ${fmtNumber(summary.partial || 0)} · 中断 ${fmtNumber(summary.interrupted)}` },
+        { label: "调用量", icon: "activity", value: fmtNumber(summary.total), meta: `已结束 ${fmtNumber(completed)} · 中断 ${fmtNumber(summary.interrupted)}` },
+        { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `完全成功 ${fmtNumber(summary.success)} · 部分 ${fmtNumber(summary.partial || 0)}`, tip: "完全成功 ÷（完全成功 + 部分成功 + 技术失败）。排除安全拦截、无效输入和中断。" },
+        { label: "技术失败率", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `技术失败 ${fmtNumber(summary.failed)}`, tip: "技术失败 ÷（完全成功 + 部分成功 + 技术失败）" },
+        { label: "安全拦截", icon: "triangle-alert", value: fmtNumber(summary.blocked || 0), meta: `占已结束调用 ${share(summary.blocked)}` },
+        { label: "输入无效", icon: "info", value: fmtNumber(summary.invalid || 0), meta: `占已结束调用 ${share(summary.invalid)}` },
+        { label: "部分成功", icon: "images", value: fmtNumber(summary.partial || 0), meta: `占已结束调用 ${share(summary.partial)}` },
         { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
         { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
       ];
@@ -540,9 +546,13 @@ Alpine.data("overview", () => {
       const token = (name) => style.getPropertyValue(name).trim();
       const formatter = chartTime(period);
       const labels = calls.trend.map((item) => formatter.format(new Date(item.time)));
-      const datasets = [["success", "成功", "--chart-1"], ["failed", "失败", "--chart-2"], ["partial", "部分成功", "--chart-4"], ["running", "进行中", "--chart-3"]].map(([key, label, color]) => ({
+      const datasets = [
+        ["success", "成功", "--chart-1"], ["failed", "技术失败", "--chart-2"], ["partial", "部分成功", "--chart-4"],
+        ["blocked", "安全拦截", "--chart-blocked"], ["invalid", "输入无效", "--chart-invalid"],
+        ["interrupted", "中断", "--chart-interrupted"], ["running", "进行中", "--chart-3"],
+      ].map(([key, label, color]) => ({
         label,
-        data: calls.trend.map((item) => item[key]),
+        data: calls.trend.map((item) => item[key] || 0),
         backgroundColor: token(color),
         borderRadius: 4,
         maxBarThickness: 20,
@@ -1699,6 +1709,8 @@ Alpine.data("gallery", () => ({
 
 /* ---------- 页面：logs ---------- */
 const LOG_STATUS = {
+  blocked: { label: "安全拦截", title: "安全拦截", icon: "triangle-alert", tone: "text-warning", badge: "badge-warning", bar: "progress-warning" },
+  invalid: { label: "输入无效", title: "输入无效", icon: "info", tone: "text-info", badge: "badge-info", bar: "progress-info" },
   running: { label: "调用中", title: "调用中", icon: "loader-circle", tone: "text-info", badge: "badge-info", bar: "progress-info" },
   failed: { label: "失败", title: "调用失败", icon: "circle-x", tone: "text-danger", badge: "badge-error", bar: "progress-error" },
   partial: { label: "部分成功", title: "部分成功", icon: "circle-check", tone: "text-warning", badge: "badge-warning", bar: "progress-warning" },
@@ -1709,6 +1721,7 @@ const LOG_STATUS = {
 function imageEventTitle(event) {
   const d = event.detail;
   const prefix = d?.position != null ? `图片 ${d.position + 1} · ` : "";
+  if (event.message === "单图失败" && d?.error_code === "content_policy_violation") return prefix + "安全拦截";
   if (event.message === "图片查询结束" && d?.async_4_signal && d.error_code && d.async_value === "4" && d.async_type === "number") {
     return `${prefix}状态 4 · ${d.async_4_signal} · ${imageReasons[d.error_code] || d.lookup_state}`;
   }
@@ -1725,6 +1738,7 @@ function imageEventTitle(event) {
 }
 
 const LOG_FIELDS = {
+  blocked_images: "安全拦截张数", invalid_images: "输入无效张数", failed_images: "技术失败张数", technical_error_code: "技术错误代码",
   upstream_phase: "上游最后阶段", upstream_phase_ms: "最后阶段耗时（毫秒）", upstream_first_data_ms: "对话开始至首包（毫秒）",
   upstream_last_data_at: "最近收数时间（毫秒时间戳）", upstream_idle_ms: "最后收数至结束（毫秒）",
   async_4_decision: "状态 4 快速确认判断",
@@ -1914,9 +1928,17 @@ Alpine.data("monitor", () => {
       if (this.section === "retry") return [
         ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
         ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
-        ["重试完全成功率", rate(q.recovered, q.retried)], ["单图轮询超时", q.poll_timeouts], ["重试时间不足", q.reasons.insufficient_retry_budget || 0], ["部分成功保留图片", q.saved],
+        ["重试技术成功率", rate(q.recovered, q.recovered + q.retry_partial + q.retry_failed)], ["重试后排除", q.retry_excluded || 0],
+        ["单图轮询超时", q.poll_timeouts], ["重试时间不足", q.reasons.insufficient_retry_budget || 0], ["部分成功保留图片", q.saved],
       ];
-      return [["完全成功", q.success], ["部分成功", q.partial], ["失败", q.failed], ["完全成功率", rate(q.success,q.total)],
+      const technical = q.success + q.partial + q.failed;
+      const measured = (q.generated_images || 0) + (q.failed_images || 0);
+      return [
+        ["技术成功率", rate(q.success, technical)], ["技术失败率", rate(q.failed, technical)],
+        ["实际出图率", rate(q.success + q.partial, q.total)], ["安全拦截率", rate(q.blocked || 0, q.total)],
+        ["完全成功", q.success], ["部分成功", q.partial], ["技术失败", q.failed], ["安全拦截", q.blocked || 0],
+        ["输入无效", q.invalid || 0], ["中断", q.interrupted || 0], ["按图技术成功率", rate(q.generated_images, measured)], ["按图技术失败率", rate(q.failed_images, measured)],
+        ["已生成（张）", q.generated_images || 0], ["技术失败（张）", q.failed_images || 0], ["安全拦截（张）", q.blocked_images || 0], ["输入无效（张）", q.invalid_images || 0],
         ["成功平均耗时", q.success ? monitorSeconds(q.average) : "—"], ...[50,95,99].map((p,i) => [`P${p} 总耗时`, q.total ? monitorSeconds(q.percentiles[i]) : "—"])];
     },
     reason: (code) => imageReasons[code] || code,

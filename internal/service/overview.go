@@ -20,6 +20,9 @@ type OverviewService struct {
 }
 
 type CallCounts struct {
+	Blocked           int      `json:"blocked"`
+	Invalid           int      `json:"invalid"`
+	FailureRate       *float64 `json:"failure_rate"`
 	Partial           int      `json:"partial"`
 	Total             int      `json:"total"`
 	Success           int      `json:"success"`
@@ -66,10 +69,15 @@ func (counts *CallCounts) add(sample repository.CallSample) {
 	case "failed":
 		counts.Failed++
 		counts.durationMS += sample.DurationMS
+	case "blocked":
+		counts.Blocked++
+		counts.durationMS += sample.DurationMS
+	case "invalid":
+		counts.Invalid++
+		counts.durationMS += sample.DurationMS
 	case "running":
 		counts.Running++
 	case "interrupted":
-		counts.Failed++
 		counts.Interrupted++
 	}
 }
@@ -79,8 +87,10 @@ func (counts *CallCounts) finish() {
 	if completed > 0 {
 		rate := float64(counts.Success) * 100 / float64(completed)
 		counts.SuccessRate = &rate
+		failed := float64(counts.Failed) * 100 / float64(completed)
+		counts.FailureRate = &failed
 	}
-	if measured := completed - counts.Interrupted; measured > 0 {
+	if measured := completed + counts.Blocked + counts.Invalid; measured > 0 {
 		average := counts.durationMS / float64(measured)
 		counts.AverageDurationMS = &average
 	}
@@ -117,6 +127,7 @@ func (s *OverviewService) Calls(ctx context.Context, period string, refresh bool
 		if sample.Time.Before(result.Start) || sample.Time.After(result.End) {
 			continue
 		}
+		sample.Status = HistoricalImageStatus(sample.Status, sample.LegacyFailure)
 		result.Summary.add(sample)
 		index := min(int(sample.Time.Sub(result.Start)/step), len(result.Trend)-1)
 		result.Trend[index].add(sample)

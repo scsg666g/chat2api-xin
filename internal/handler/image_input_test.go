@@ -131,7 +131,7 @@ func TestRejectedImageRecordedOnce(t *testing.T) {
 	if item.Detail["stage"] != body.Error.Message || item.Detail["error_param"] != "n" {
 		t.Fatal(item.Detail)
 	}
-	if err != nil || item.Detail["status"] != "failed" || item.Detail["error_code"] != "invalid_image_request" || item.Detail["request_text"] != nil {
+	if err != nil || item.Detail["status"] != "invalid" || item.Detail["error_code"] != "invalid_image_request" || item.Detail["request_text"] != nil {
 		t.Fatal(err, item.Detail)
 	}
 	rows, err := repo.ImageMetrics(t.Context(), 0)

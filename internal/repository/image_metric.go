@@ -9,19 +9,22 @@ import (
 
 // Retain timings independently of prompt-bearing logs. No prompt, account or image URL.
 type ImageMetric struct {
-	PollMetrics  `gorm:"embedded"`
-	ID           int64 `gorm:"primaryKey"`
-	Finished     int64 `gorm:"index"`
-	Duration     int64
-	Status       string `gorm:"size:16"`
-	Reason       string `gorm:"size:64"`
-	Retries      int
-	PollTimeouts int
-	DirectHits   int `gorm:"default:0"`
-	Rechecks     int `gorm:"default:0"`
-	RecheckHits  int `gorm:"default:0"`
-	SharedStops  int `gorm:"default:0"`
-	Saved        int
+	PollMetrics   `gorm:"embedded"`
+	ID            int64 `gorm:"primaryKey"`
+	Finished      int64 `gorm:"index"`
+	Duration      int64
+	Status        string `gorm:"size:16"`
+	Reason        string `gorm:"size:64"`
+	Retries       int
+	PollTimeouts  int
+	DirectHits    int `gorm:"default:0"`
+	Rechecks      int `gorm:"default:0"`
+	RecheckHits   int `gorm:"default:0"`
+	SharedStops   int `gorm:"default:0"`
+	Saved         int
+	Requested     int `gorm:"default:0"`
+	BlockedImages int `gorm:"default:0"`
+	InvalidImages int `gorm:"default:0"`
 }
 
 // Counters share the lifetime of ImageMetric. Defaults keep pre-upgrade rows

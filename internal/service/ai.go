@@ -482,13 +482,13 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if !ok {
 		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", model))
 		err.inputHint = "不支持指定的图片模型，请检查 model 参数"
-		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
+		callLog.SaveImageInputFailure(ctx, err)
 		return nil, err
 	}
 	request.Model = model
 	if request.Count < 1 || request.Count > MaxImageCount {
 		err := imageInputError(400, "n", fmt.Sprintf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount))
-		callLog.Save("图片数量超出范围", "failed", map[string]any{"error": err.Error(), "error_code": err.Code, "http_status": err.Status, "error_param": "n"})
+		callLog.SaveImageInputFailure(ctx, err)
 		return nil, err
 	}
 	if s.config.BaseURL != "" {
