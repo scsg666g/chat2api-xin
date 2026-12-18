@@ -25,6 +25,18 @@ type imageReply struct {
 	policy    bool
 }
 
+func (r imageReply) rejection() error {
+	switch {
+	case r.policy:
+		return chatgpt.ErrImagePolicy
+	case imageQuotaDenied(r.text):
+		return errImageQuotaText
+	case imageRefusal(r.text):
+		return chatgpt.ErrImagePolicy
+	}
+	return nil
+}
+
 func imageRefusal(text string) bool {
 	// Compatibility with legacy final replies that lack is_error. Do not
 	// treat arbitrary descriptions/quotations of a policy as a refusal.
@@ -102,15 +114,11 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		if err != nil && !imageRetryable(newImageError(err)) {
 			return nil, err
 		}
-		switch {
-		case probe.ImageActive():
-			// A pending image or unresolved pointer beats a text hint.
-		case reply.policy:
-			return nil, chatgpt.ErrImagePolicy
-		case imageQuotaDenied(reply.text):
-			return nil, errImageQuotaText
-		case imageRefusal(reply.text):
-			return nil, chatgpt.ErrImagePolicy
+		// A pending image or unresolved pointer beats a text hint.
+		if !probe.ImageActive() {
+			if rejection := reply.rejection(); rejection != nil {
+				return nil, rejection
+			}
 		}
 		// A transient early read failure is not a new generation: poll the same task.
 	}
@@ -125,6 +133,15 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			return nil, chatgpt.ErrImageStream
 		}
 		return ids, nil
+	}
+	if errors.Is(err, chatgpt.ErrImageAsync4Confirmed) {
+		source = "状态 4 快速确认"
+		// The second empty read already verified the original turn. Do not
+		// stack another recheck, or retry a previously deferred refusal.
+		if rejection := reply.rejection(); rejection != nil {
+			return nil, rejection
+		}
+		return nil, chatgpt.ErrImagePollTimeout
 	}
 	timeout := errors.Is(err, chatgpt.ErrImagePollTimeout)
 	// Edits can expose the final text before the image task appears. Only

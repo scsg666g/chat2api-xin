@@ -91,6 +91,8 @@ image:
   adaptive_poll_enabled: true
   active_poll_extend_secs: 15
   retry_poll_extend_secs: 0
+  # 数字状态 3 → 4 且生图工具已结束、无图片时，5 秒后仍符合条件则按轮询超时结束本轮，不再叠加复查。
+  async_4_quick_confirm: true
   # 未使用延长轮询时，超时后用原账号复查一次；等待 0 至 30 秒，受生成预算约束。
   poll_recheck: true
   recheck_wait_secs: 3

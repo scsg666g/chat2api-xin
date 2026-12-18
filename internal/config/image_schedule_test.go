@@ -14,10 +14,14 @@ func TestImageScheduleUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := cfg.ImageSnapshot()
+	if !before.Async4QuickConfirm || cfg.Public()["image_async_4_quick_confirm"] != true {
+		t.Fatal("missing quick confirmation default")
+	}
 	if !before.PollRecheck || !before.SharedRetries || before.RecheckWait != 3 || !before.AdaptivePoll || before.ActivePollExtend != 15 || before.RetryPollExtend != 0 || before.MultiRetries != 0 {
 		t.Fatal("missing schedule defaults")
 	}
 	for _, bad := range []map[string]any{
+		{"image_async_4_quick_confirm": "false"},
 		{"image_adaptive_poll_enabled": 1}, {"image_active_poll_extend_secs": 61},
 		{"image_retry_poll_extend_secs": -1}, {"image_active_poll_extend_secs": 1.5},
 		{"image_poll_recheck": 1}, {"image_shared_retries": "true"},
@@ -31,6 +35,7 @@ func TestImageScheduleUpdate(t *testing.T) {
 		}
 	}
 	_, err = cfg.Update(map[string]any{
+		"image_async_4_quick_confirm": false,
 		"image_adaptive_poll_enabled": false, "image_active_poll_extend_secs": 0, "image_retry_poll_extend_secs": 8,
 		"image_poll_recheck": false, "image_recheck_wait_secs": 0,
 		"image_shared_retries": false, "image_multi_retries": 4,
@@ -46,6 +51,9 @@ func TestImageScheduleUpdate(t *testing.T) {
 	}
 	got := loaded.ImageSnapshot()
 	pub := loaded.Public()
+	if got.Async4QuickConfirm || pub["image_async_4_quick_confirm"] != false {
+		t.Fatal("quick confirmation setting did not round-trip")
+	}
 	if got.AdaptivePoll || got.ActivePollExtend != 0 || got.RetryPollExtend != 8 || pub["image_adaptive_poll_enabled"] != false || pub["image_active_poll_extend_secs"] != 0 || pub["image_retry_poll_extend_secs"] != 8 {
 		t.Fatal("adaptive settings did not round-trip")
 	}

@@ -39,6 +39,7 @@ type OpenAIBackendOptions struct {
 	ImagePollTimeoutSeconds  float64
 	ImagePollIntervalSeconds float64
 	ImagePollInitialWait     float64
+	ImageAsync4QuickConfirm  bool
 }
 
 type OpenAIBackendAPI struct {
@@ -67,7 +68,11 @@ func NewOpenAIBackendAPI(token string, accountProxy string, proxy ClientProvider
 }
 
 func NewOpenAIBackendWithSettings(token, accountProxy string, proxy ClientProvider, cfg *config.Config, settings config.ImageSettings) *OpenAIBackendAPI {
-	options := OpenAIBackendOptions{DefaultUpstreamModelName: cfg.DefaultModel, DefaultThinkingEffort: cfg.ThinkingEffort, ImagePollTimeoutSeconds: float64(settings.PollTimeoutSeconds), ImagePollIntervalSeconds: settings.PollIntervalSeconds, ImagePollInitialWait: settings.PollInitialWaitSeconds}
+	options := OpenAIBackendOptions{
+		DefaultUpstreamModelName: cfg.DefaultModel, DefaultThinkingEffort: cfg.ThinkingEffort,
+		ImagePollTimeoutSeconds: float64(settings.PollTimeoutSeconds), ImagePollIntervalSeconds: settings.PollIntervalSeconds,
+		ImagePollInitialWait: settings.PollInitialWaitSeconds, ImageAsync4QuickConfirm: settings.Async4QuickConfirm,
+	}
 	return &OpenAIBackendAPI{baseURL: chatGPTBaseURL, accessToken: token, accountProxy: accountProxy, proxy: proxy, options: options, deviceID: uuid.NewString(), sessionID: uuid.NewString(), build: defaultBuildNumber, version: defaultDataBuild}
 }
 
@@ -288,6 +293,10 @@ func (u *OpenAIBackendAPI) DeleteConversation(ctx context.Context, id string) er
 }
 
 var ErrImagePollTimeout = errors.New("ChatGPT 生图超时")
+
+// The confirmation already re-read the original turn. Keep the normal timeout
+// retry ceiling, but let the caller distinguish it from a timer expiring.
+var ErrImageAsync4Confirmed = fmt.Errorf("%w：状态 4 快速确认仍无图", ErrImagePollTimeout)
 
 func (u *OpenAIBackendAPI) PollImages(ctx context.Context, conversationID string) ([]string, error) {
 	return u.ImageProbe(conversationID).Poll(ctx)

@@ -8,14 +8,15 @@ import (
 // One snapshot of the current user turn. Never log assistant text or use it
 // as a generated image. A final text answer needs a second matching read.
 type imageObservation struct {
-	info       imageTurnInfo
-	ids        []string
-	state      string
-	err        error
-	task       bool
-	active     bool
-	processing bool
-	textKey    [sha256.Size]byte
+	info           imageTurnInfo
+	ids            []string
+	state          string
+	err            error
+	task           bool
+	active         bool
+	processing     bool
+	emptyImageTool bool
+	textKey        [sha256.Size]byte
 }
 
 func imageRole(m map[string]any) string {
@@ -114,6 +115,9 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	var last map[string]any
 	var toolErr error
 	var unfinished bool
+	var imageToolDone bool
+	// An unrecognized error is not a refusal, but is unsafe for a quick verdict.
+	ambiguous := detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true
 	seen := map[string]bool{}
 	for _, m := range msgs {
 		author, _ := m["author"].(map[string]any)
@@ -123,6 +127,16 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		recipient, _ := m["recipient"].(string)
 		role := imageRole(m)
 		tool := meta["image_gen_async"] == true || imageToolName(name)
+		if detail["async_status"] == float64(4) {
+			if tool || imageToolName(recipient) {
+				imageToolDone = m["status"] == "finished_successfully"
+			}
+			for _, src := range []map[string]any{m, meta} {
+				if src["is_error"] == true || src["error"] != nil || src["error_code"] != nil || imageSignal(src) != nil {
+					ambiguous = true
+				}
+			}
+		}
 		switch role {
 		case "assistant", "tool", "system", "developer":
 			out.info.role = role
@@ -172,6 +186,9 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	}
 	rootErr := imageSignal(detail)
 	assistantErr := imageAssistantError(last)
+	out.emptyImageTool = imageToolDone && out.info.tool == "finished_successfully" && !unfinished &&
+		!out.processing && !out.info.pointer && !out.info.generation && !ambiguous &&
+		rootErr == nil && toolErr == nil && assistantErr == nil
 	switch {
 	case len(out.ids) > 0:
 		out.state = "已获取生成图片"

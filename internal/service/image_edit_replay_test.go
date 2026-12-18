@@ -136,3 +136,86 @@ func TestEditRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestAsync4QuickConfirmation(t *testing.T) {
+	const (
+		three        = `{"async_status":3}`
+		done         = `{"author":{"role":"assistant"},"recipient":"image_gen.text2im","status":"finished_successfully"}`
+		four         = `{"async_status":4,"messages":[` + done + `]}`
+		ready        = `{"async_status":4,"messages":[` + done + `,{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://output","metadata":{"generation":true}}]}}]}`
+		running      = `{"async_status":4,"messages":[{"author":{"role":"tool","name":"image_gen"},"status":"processing"},` + done + `]}`
+		pointer      = `{"async_status":4,"messages":[` + done + `,{"author":{"role":"assistant"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://pending"}]}}]}`
+		refused      = `{"async_status":4,"error":{"code":"content_policy_violation"},"messages":[` + done + `]}`
+		unknownError = `{"async_status":4,"messages":[` + done + `,{"author":{"role":"assistant"},"metadata":{"is_error":true}}]}`
+	)
+	for _, tc := range []struct {
+		name      string
+		snapshots []string
+		seconds   int
+		want      error
+		quick     bool
+	}{
+		{"confirmed", []string{three, four, four}, 10, upstream.ErrImagePollTimeout, true},
+		{"no early lookup", []string{three, four, four}, 15, upstream.ErrImagePollTimeout, true},
+		{"long interval", []string{three, four, four}, 10, upstream.ErrImagePollTimeout, true},
+		{"short interval", []string{three, four, four, four, four}, 10, upstream.ErrImagePollTimeout, true},
+		{"disabled", []string{three, four, four, four, four, four}, 27, upstream.ErrImagePollTimeout, false},
+		{"first four has result", []string{three, ready}, 5, nil, false},
+		{"delayed result", []string{three, four, ready}, 10, nil, false},
+		{"processing resets confirmation", []string{three, four, running, four, ready}, 25, nil, false},
+		{"unresolved pointer", []string{three, four, pointer, ready}, 15, nil, false},
+		{"no transition", []string{four, four, four, ready}, 15, nil, false},
+		{"string four", []string{three, strings.Replace(four, ":4", `:"4"`, 1), four, ready}, 15, nil, false},
+		{"missing tool", []string{three, `{"async_status":4}`, four, ready}, 15, nil, false},
+		{"unrelated tool", []string{three, four, strings.Replace(four, "image_gen.text2im", "other", 1), ready}, 15, nil, false},
+		{"unknown error", []string{three, four, unknownError, ready}, 15, nil, false},
+		{"policy", []string{three, four, refused}, 10, upstream.ErrImagePolicy, false},
+		{"deferred policy", []string{three, four, four}, 10, upstream.ErrImagePolicy, true},
+		{"budget", []string{three, four}, 8, context.DeadlineExceeded, false},
+		{"cancel", []string{three, four}, 7, ErrAdminCancelled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.Async4QuickConfirm = tc.name != "disabled"
+				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 5, 5
+				p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 15, 5
+				reply := imageReply{text: "description", reference: true, policy: tc.name == "deferred policy"}
+				budget := 100 * time.Second
+				switch tc.name {
+				case "no early lookup":
+					reply = imageReply{}
+				case "long interval":
+					p.settings.PollIntervalSeconds = 12
+				case "short interval":
+					p.settings.PollIntervalSeconds = 2
+				case "budget":
+					budget = 8 * time.Second
+				}
+				ctx, stop := context.WithTimeout(t.Context(), budget)
+				defer stop()
+				ctx, cancel := context.WithCancelCause(ctx)
+				defer cancel(nil)
+				if tc.name == "cancel" {
+					time.AfterFunc(7*time.Second, func() { cancel(ErrAdminCancelled) })
+				}
+				m := &editReplay{started: time.Now()}
+				m.snapshot = func(_ time.Duration) string {
+					if m.reads > len(tc.snapshots) {
+						t.Fatalf("unexpected GET %d", m.reads)
+					}
+					return tc.snapshots[m.reads-1]
+				}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), reply, 0, imageRetry{limit: 3}, log)
+				elapsed := time.Since(m.started)
+				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if !errors.Is(err, tc.want) || elapsed != time.Duration(tc.seconds)*time.Second || m.reads != len(tc.snapshots) ||
+					(d["lookup_source"] == "状态 4 快速确认") != tc.quick || (err == nil && (len(ids) != 1 || ids[0] != "output")) {
+					t.Fatalf("GET=%d elapsed=%v ids=%v err=%v detail=%v", m.reads, elapsed, ids, err, d)
+				}
+			})
+		})
+	}
+}

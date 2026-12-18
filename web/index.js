@@ -1714,6 +1714,7 @@ function imageEventTitle(event) {
     return `${prefix}延长轮询 · ${result} · ${monitorSeconds(d.extension_ms)}`;
   }
   if (event.message === "图片查询结束" && d?.error_code === "image_poll_timeout") {
+    if (d.lookup_source === "状态 4 快速确认") return `${prefix}状态 4 快速确认 · 仍未出图，提前结束本轮`;
     return `${prefix}轮询超时 · ${d.lookup_state || "未获取图片"}`;
   }
   return prefix + event.message;
@@ -2221,7 +2222,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_async_4_quick_confirm", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -2241,6 +2242,7 @@ Alpine.data("settings", () => ({
   egressModes: [["direct", "直连"], ["single_proxy", "单代理 / WARP"]],
   clearanceModes: [["none", "不启用"], ["manual", "手动 Cookie"], ["flaresolverr", "FlareSolverr"]],
   imageSwitches: [
+    ["image_async_4_quick_confirm", "状态 4 快速确认", "状态从 3 变为 4 且生图工具已结束、未发现图片时，5 秒后再次确认。仍无图则按轮询超时结束本轮，不再额外复查。"],
     ["image_poll_recheck", "超时后原会话复查", "未延长的超时轮次复查一次。开启智能轮询时，临时查询故障也可复查一次。"],
     ["image_shared_retries", "多图共享重试限制", "仅同一请求中的多张图共享额度。创作台拆分的单图任务独立计算。"],
     ["image_api_partial", "API 允许部分成功"],

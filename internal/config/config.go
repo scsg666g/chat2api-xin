@@ -80,22 +80,23 @@ type AccountSettings struct {
 }
 
 type ImageSettings struct {
-	APIBudget        int  `yaml:"api_budget_secs" json:"api_budget_secs"`
-	TaskBudget       int  `yaml:"task_budget_secs" json:"task_budget_secs"`
-	ResultReserve    int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
-	RetryMinimum     int  `yaml:"retry_min_secs" json:"retry_min_secs"`
-	PollRetries      int  `yaml:"poll_retries" json:"poll_retries"`
-	AdaptivePoll     bool `yaml:"adaptive_poll_enabled" json:"adaptive_poll_enabled"`
-	ActivePollExtend int  `yaml:"active_poll_extend_secs" json:"active_poll_extend_secs"`
-	RetryPollExtend  int  `yaml:"retry_poll_extend_secs" json:"retry_poll_extend_secs"`
-	PollRecheck      bool `yaml:"poll_recheck" json:"poll_recheck"`
-	RecheckWait      int  `yaml:"recheck_wait_secs" json:"recheck_wait_secs"`
-	SharedRetries    bool `yaml:"shared_retries" json:"shared_retries"`
-	MultiRetries     int  `yaml:"multi_retries" json:"multi_retries"`
-	DownloadRetries  int  `yaml:"download_retries" json:"download_retries"`
-	SaveRetries      int  `yaml:"save_retries" json:"save_retries"`
-	APIPartial       bool `yaml:"api_partial" json:"api_partial"`
-	TaskPartial      bool `yaml:"task_partial" json:"task_partial"`
+	APIBudget          int  `yaml:"api_budget_secs" json:"api_budget_secs"`
+	TaskBudget         int  `yaml:"task_budget_secs" json:"task_budget_secs"`
+	ResultReserve      int  `yaml:"result_reserve_secs" json:"result_reserve_secs"`
+	RetryMinimum       int  `yaml:"retry_min_secs" json:"retry_min_secs"`
+	PollRetries        int  `yaml:"poll_retries" json:"poll_retries"`
+	AdaptivePoll       bool `yaml:"adaptive_poll_enabled" json:"adaptive_poll_enabled"`
+	ActivePollExtend   int  `yaml:"active_poll_extend_secs" json:"active_poll_extend_secs"`
+	RetryPollExtend    int  `yaml:"retry_poll_extend_secs" json:"retry_poll_extend_secs"`
+	Async4QuickConfirm bool `yaml:"async_4_quick_confirm" json:"async_4_quick_confirm"`
+	PollRecheck        bool `yaml:"poll_recheck" json:"poll_recheck"`
+	RecheckWait        int  `yaml:"recheck_wait_secs" json:"recheck_wait_secs"`
+	SharedRetries      bool `yaml:"shared_retries" json:"shared_retries"`
+	MultiRetries       int  `yaml:"multi_retries" json:"multi_retries"`
+	DownloadRetries    int  `yaml:"download_retries" json:"download_retries"`
+	SaveRetries        int  `yaml:"save_retries" json:"save_retries"`
+	APIPartial         bool `yaml:"api_partial" json:"api_partial"`
+	TaskPartial        bool `yaml:"task_partial" json:"task_partial"`
 
 	RetentionDays          int          `yaml:"retention_days" json:"retention_days"`
 	PollTimeoutSeconds     int          `yaml:"poll_timeout_secs" json:"poll_timeout_secs"`
@@ -158,7 +159,8 @@ func Load(path string) (*Config, error) {
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
-			AdaptivePoll: true, ActivePollExtend: 15, PollRecheck: true, RecheckWait: 3, SharedRetries: true,
+			AdaptivePoll: true, ActivePollExtend: 15, Async4QuickConfirm: true,
+			PollRecheck: true, RecheckWait: 3, SharedRetries: true,
 			RetryMinimum: 60, PollRetries: 1, DownloadRetries: 2, SaveRetries: 1,
 			APIPartial: false, TaskPartial: true, RetentionDays: 30,
 			PollTimeoutSeconds: 100, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10,
@@ -327,6 +329,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_adaptive_poll_enabled":   "adaptive_poll_enabled",
 		"image_active_poll_extend_secs": "active_poll_extend_secs",
 		"image_retry_poll_extend_secs":  "retry_poll_extend_secs",
+		"image_async_4_quick_confirm":   "async_4_quick_confirm",
 		"image_poll_recheck":            "poll_recheck",
 		"image_recheck_wait_secs":       "recheck_wait_secs",
 		"image_shared_retries":          "shared_retries",
@@ -353,7 +356,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
 				}
-			case "api_partial", "task_partial", "adaptive_poll_enabled", "poll_recheck", "shared_retries":
+			case "api_partial", "task_partial", "adaptive_poll_enabled", "async_4_quick_confirm", "poll_recheck", "shared_retries":
 				if _, ok := value.(bool); !ok {
 					return nil, ErrImageSchedule
 				}
@@ -509,6 +512,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_adaptive_poll_enabled"] = c.Image.AdaptivePoll
 	result["image_active_poll_extend_secs"] = c.Image.ActivePollExtend
 	result["image_retry_poll_extend_secs"] = c.Image.RetryPollExtend
+	result["image_async_4_quick_confirm"] = c.Image.Async4QuickConfirm
 	result["image_poll_recheck"] = c.Image.PollRecheck
 	result["image_recheck_wait_secs"] = c.Image.RecheckWait
 	result["image_shared_retries"] = c.Image.SharedRetries

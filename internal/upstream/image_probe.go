@@ -72,16 +72,18 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
-	diagnostics imageDiagnostics
-	client      *OpenAIBackendAPI
-	id          string
-	legacy      bool
-	checks      int
-	state       string
-	textKey     [32]byte
-	sawTask     bool
-	active      bool
-	processing  bool
+	diagnostics   imageDiagnostics
+	client        *OpenAIBackendAPI
+	id            string
+	legacy        bool
+	checks        int
+	state         string
+	textKey       [32]byte
+	sawTask       bool
+	active        bool
+	processing    bool
+	previousThree bool
+	confirmFourAt time.Time
 }
 
 func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
@@ -99,6 +101,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	if err != nil {
 		p.state = "查询异常"
 		p.diagnostics.trace.runStart = time.Time{}
+		p.previousThree, p.confirmFourAt = false, time.Time{}
 		return nil, err
 	}
 	out := inspectImageTurn(data)
@@ -106,6 +109,10 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
+	if p.client.options.ImageAsync4QuickConfirm && !once && p.confirmEmptyFour(raw, out) {
+		p.state = "状态 4 持续无图"
+		return nil, ErrImageAsync4Confirmed
+	}
 	if out.textKey != ([32]byte{}) {
 		switch {
 		case p.sawTask:
@@ -120,14 +127,34 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	return out.ids, out.err
 }
 
-// A text-only candidate shortens just the next wait, never the generation
-// deadline. The normal poll loop still owns cancellation and the GET budget.
+// Only a numeric 3 → 4 transition can arm this attempt. A changed snapshot
+// disarms it; an isolated 4 or a redacted diagnostic label is never evidence.
+func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation) bool {
+	three := p.previousThree
+	p.previousThree = raw == float64(3) && out.err == nil && len(out.ids) == 0
+	if raw != float64(4) || !out.emptyImageTool || out.err != nil || len(out.ids) != 0 {
+		p.confirmFourAt = time.Time{}
+		return false
+	}
+	if three {
+		p.confirmFourAt = time.Now().Add(5 * time.Second)
+		return false
+	}
+	return !p.confirmFourAt.IsZero() && time.Until(p.confirmFourAt) <= 0
+}
+
+// Shorten only the next wait, never the generation deadline. Keep earlier
+// regular reads so a late image can still be returned immediately.
 func (p *ImageProbe) nextWait(seconds float64) time.Duration {
 	if p.textKey != ([32]byte{}) {
 		// Even with an initial wait of zero, do not confirm the same instant.
 		return time.Second
 	}
-	return time.Duration(seconds * float64(time.Second))
+	wait := time.Duration(seconds * float64(time.Second))
+	if !p.confirmFourAt.IsZero() {
+		return min(wait, max(0, time.Until(p.confirmFourAt)))
+	}
+	return wait
 }
 
 func (p *ImageProbe) ImageActive() bool { return p.active }
