@@ -1713,12 +1713,17 @@ function imageEventTitle(event) {
     const result = d.error_code ? (imageReasons[d.error_code] || d.lookup_state) : "已获取图片";
     return `${prefix}延长轮询 · ${result} · ${monitorSeconds(d.extension_ms)}`;
   }
+  if (event.message === "图片查询结束" && d?.error_code === "image_poll_timeout") {
+    return `${prefix}轮询超时 · ${d.lookup_state || "未获取图片"}`;
+  }
   return prefix + event.message;
 }
 
 const LOG_FIELDS = {
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
+  async_type: "异步状态类型", async_value: "最后有效异步状态", async_first_unknown: "首次未知状态", async_changes: "异步状态变化次数",
+  last_message_role: "本轮末条消息角色", tool_status: "最近工具状态", image_pointer_seen: "存在图片指针", image_generation_marker: "存在生成标记",
   extension_limit_ms: "延长上限（毫秒）", extension_ms: "实际延长（毫秒）", extension_check: "延长查询序号", extension_checks: "延长查询次数", retry_eligible: "具备重试预算",
   generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
   upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",

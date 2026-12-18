@@ -8,6 +8,7 @@ import (
 // One snapshot of the current user turn. Never log assistant text or use it
 // as a generated image. A final text answer needs a second matching read.
 type imageObservation struct {
+	info       imageTurnInfo
 	ids        []string
 	state      string
 	err        error
@@ -76,9 +77,12 @@ func (out *imageObservation) collectPointers(content map[string]any, fromTool bo
 		}
 		out.task = true
 		pm, _ := part["metadata"].(map[string]any)
+		out.info.pointer = true
+		marked := pm["generation"] != nil && pm["generation"] != false
+		out.info.generation = out.info.generation || marked
 		pointer, _ := part["asset_pointer"].(string)
 		id := strings.TrimPrefix(strings.TrimPrefix(pointer, "sediment://"), "file-service://")
-		if !fromTool || pm["generation"] == nil || pm["generation"] == false || id == "" {
+		if !fromTool || !marked || id == "" {
 			out.state = "图片指针缺少生成标记"
 			out.active = true
 			continue
@@ -98,7 +102,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			break
 		}
 	}
-	out := imageObservation{state: "未发现生成工具结果"}
+	out := imageObservation{state: "未发现生成工具结果", info: imageTurnInfo{role: "无", tool: "未发现工具"}}
 	switch detail["async_status"] {
 	case nil, "", false, "completed", "finished", "finished_successfully":
 	case "in_progress", "pending", "running", "processing", "queued":
@@ -106,7 +110,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	default:
 		out.active = true
 	}
-	unknownAsync := out.active && !out.processing
+	out.info.unknown = out.active && !out.processing
 	var last map[string]any
 	var toolErr error
 	var unfinished bool
@@ -119,6 +123,18 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		recipient, _ := m["recipient"].(string)
 		role := imageRole(m)
 		tool := meta["image_gen_async"] == true || imageToolName(name)
+		switch role {
+		case "assistant", "tool", "system", "developer":
+			out.info.role = role
+		default:
+			out.info.role = "其他"
+		}
+		if tool || role == "tool" || imageToolName(recipient) {
+			out.info.tool = "未提供状态"
+			if s, ok := m["status"].(string); ok {
+				out.info.tool = safeImageStatus(s)
+			}
+		}
 		if role == "assistant" {
 			last = m
 		}
@@ -166,7 +182,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	case out.active:
 		if out.processing {
 			out.state = "工具处理中"
-		} else if out.state != "图片指针缺少生成标记" && unknownAsync {
+		} else if out.state != "图片指针缺少生成标记" && out.info.unknown {
 			out.state = "异步状态未知"
 		} else if out.state != "图片指针缺少生成标记" {
 			out.state = "其他工具活动，未确认生图"

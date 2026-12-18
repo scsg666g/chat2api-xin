@@ -35,6 +35,40 @@ func (m *editReplay) Do(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(m.snapshot(time.Since(m.started))))}, nil
 }
 
+func TestImageTimeoutDiagnosticEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, reference := range []bool{false, true} {
+			p := adaptivePlan(t)
+			p.settings.PollInitialWaitSeconds = 5
+			p.settings.PollIntervalSeconds = 5
+			p.settings.PollTimeoutSeconds = 15
+			p.settings.RecheckWait = 5
+			ctx, stop := context.WithTimeout(t.Context(), 100*time.Second)
+			m := &editReplay{started: time.Now(), snapshot: func(t time.Duration) string {
+				if t < time.Second {
+					return `{"async_status":{"state":"private-one"}}`
+				}
+				return `{"async_status":{"state":"private-two"},"messages":[{"author":{"role":"assistant"}}]}`
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: reference}, 0, imageRetry{limit: 3}, log)
+			stop()
+			if !errors.Is(err, upstream.ErrImagePollTimeout) {
+				t.Fatal(err)
+			}
+			last := log.events[len(log.events)-1]
+			d := last["detail"].(map[string]any)
+			if last["message"] != "图片查询结束" || d["error_code"] != "image_poll_timeout" || d["async_changes"] != 1 || d["async_type"] != "object" || d["last_message_role"] != "assistant" || d["async_value"] != "state=未识别（已隐藏）" || d["timeout_processing"] != false {
+				t.Fatal(d)
+			}
+			if (d["edit_confirmation"] != nil) != reference {
+				t.Fatal("changed recheck policy", d)
+			}
+		}
+	})
+}
+
 func TestEditRecovery(t *testing.T) {
 	const (
 		textOnly  = `{"messages":[{"author":{"role":"assistant"},"id":"a","channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["description"]}}]}`

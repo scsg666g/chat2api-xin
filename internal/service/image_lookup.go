@@ -85,6 +85,9 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			fields["extension_checks"] = checks - extra.before
 			fields["retry_eligible"] = extra.retryEligible && p.shared.available(retry.number == 0)
 		}
+		if reporter, ok := probe.(interface{ AddDiagnostics(map[string]any) }); ok {
+			reporter.AddDiagnostics(fields)
+		}
 		log.Add("图片查询结束", fields)
 	}()
 	if reply.text != "" || reply.policy {

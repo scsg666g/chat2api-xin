@@ -72,15 +72,16 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
-	client     *OpenAIBackendAPI
-	id         string
-	legacy     bool
-	checks     int
-	state      string
-	textKey    [32]byte
-	sawTask    bool
-	active     bool
-	processing bool
+	diagnostics imageDiagnostics
+	client      *OpenAIBackendAPI
+	id          string
+	legacy      bool
+	checks      int
+	state       string
+	textKey     [32]byte
+	sawTask     bool
+	active      bool
+	processing  bool
 }
 
 func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
@@ -97,6 +98,8 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		return nil, err
 	}
 	out := inspectImageTurn(data)
+	raw, present := data["async_status"]
+	p.diagnostics.observe(raw, present, out.info)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
 	if out.textKey != ([32]byte{}) {
