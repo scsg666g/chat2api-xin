@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -61,7 +60,7 @@ func TestOverviewMatchesLogsAcrossPeriods(t *testing.T) {
 	if got.Total != want.Total || got.Success != want.Success || got.Failed != want.Failed || got.Running != want.Running || got.Interrupted != want.Interrupted {
 		t.Fatalf("unexpected summary: %+v", got)
 	}
-	if got.SuccessRate == nil || math.Abs(*got.SuccessRate-100.0/3) > 0.0001 || got.AverageDurationMS == nil || *got.AverageDurationMS != 1000 {
+	if got.SuccessRate == nil || *got.SuccessRate != 100 || got.TechnicalFailed != 0 || got.AverageDurationMS == nil || *got.AverageDurationMS != 1000 {
 		t.Fatalf("incorrect success rate or duration: %+v", got)
 	}
 	if len(result.Models) != 2 || result.Models[0].Model != "gpt-image-2" || result.Models[0].Total != 4 || result.Models[1].Model != "gpt-image-unknown" {
@@ -78,14 +77,14 @@ func TestOverviewMatchesLogsAcrossPeriods(t *testing.T) {
 
 	call.FinishIfRunning()
 	fresh, err := stats.Calls(ctx, "24h", true)
-	if err != nil || fresh.Summary.Running != 0 || fresh.Summary.Failed != 3 {
+	if err != nil || fresh.Summary.Running != 0 || fresh.Summary.Failed != 3 || fresh.Summary.TechnicalFailed != 1 || fresh.Summary.SuccessRate == nil || *fresh.Summary.SuccessRate != 50 {
 		t.Fatalf("forced refresh returned %+v, %v", fresh.Summary, err)
 	}
 	week, err := stats.Calls(ctx, "7d", false)
 	if err != nil || week.Summary.Total != fresh.Summary.Total+1 || len(week.Trend) != 28 {
 		t.Fatalf("7-day summary returned %+v, %v", week.Summary, err)
 	}
-	if rate := week.Summary.SuccessRate; rate == nil || *rate != 40 {
+	if rate := week.Summary.SuccessRate; rate == nil || *rate != 200.0/3 {
 		t.Fatalf("unexpected 7-day success rate: %v", rate)
 	}
 

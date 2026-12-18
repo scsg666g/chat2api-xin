@@ -1,12 +1,24 @@
 package service
 
-import "github.com/basketikun/chatgpt2api/internal/repository"
+import (
+	"errors"
+
+	"github.com/basketikun/chatgpt2api/internal/repository"
+)
 
 // The public error stays in request order. Statistics must consider every
-// final image, including technical failures after a policy rejection.
+// final image, including a local failure after a policy or upstream error.
 type imageOutcome struct {
 	blocked, invalid, failed int
-	technical                string
+	projectFailed            int
+	firstFailure             string
+}
+
+// Only positive evidence of a project fault affects technical rates.
+// Older image_save_failed rows do not distinguish local writes from WebDAV.
+func projectFailure(code string, projectImages int) bool {
+	return projectImages > 0 || code == "image_temp_storage_full" ||
+		code == "image_temp_storage_error" || code == "internal_call_unfinished"
 }
 
 func neutralImageStatus(code string) string { return repository.NeutralImageStatus(code) }
@@ -23,7 +35,8 @@ func ImageStatusLabel(status string) string {
 
 func (o *imageOutcome) failures() int { return o.blocked + o.invalid + o.failed }
 
-func (o *imageOutcome) record(code string) {
+func (o *imageOutcome) record(e *ImageError) {
+	code := e.Code
 	switch neutralImageStatus(code) {
 	case "blocked":
 		o.blocked++
@@ -31,8 +44,12 @@ func (o *imageOutcome) record(code string) {
 		o.invalid++
 	default:
 		o.failed++
-		if o.technical == "" {
-			o.technical = code
+		var local projectSaveError
+		if projectFailure(code, 0) || (code == "image_save_failed" && errors.As(e.Err, &local)) {
+			o.projectFailed++
+		}
+		if o.firstFailure == "" {
+			o.firstFailure = code
 		}
 	}
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,6 +21,16 @@ func TestImageOutcomeAcrossReports(t *testing.T) {
 	cfg, limiter := queueFixture(t, 1, 60)
 	const policy = "content_policy_violation"
 	const timeout = "image_poll_timeout"
+	const save = "image_save_failed"
+	// Use a file as the parent directory to force a real local storage error.
+	root := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(root, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, local := (&ImageService{root: root}).saveAt(t.Context(), nil, "", time.Now(), config.ImageStorage{})
+	if local == nil {
+		t.Fatal("expected a storage error")
+	}
 	for _, tc := range []struct {
 		codes   []string
 		partial bool
@@ -33,6 +44,9 @@ func TestImageOutcomeAcrossReports(t *testing.T) {
 		{[]string{"", policy}, false, "blocked"},
 		{[]string{"", ""}, false, "success"},
 		{[]string{"invalid_image_request"}, false, "invalid"},
+		{[]string{"", timeout, save, save}, true, "partial"},
+		{[]string{policy, save}, false, "failed"},
+		{[]string{save}, true, "failed"}, // WebDAV, same public code
 	} {
 		slot, err := limiter.ReserveRequest(RequestInfo{Kind: "image_generation"})
 		if err != nil {
@@ -43,6 +57,9 @@ func TestImageOutcomeAcrossReports(t *testing.T) {
 		p.partial = tc.partial
 		results, first := p.run(len(tc.codes), call, func(_ context.Context, i int, _ map[string]bool, _ imageRetry, _ *int) (ImageResult, bool, *ImageError) {
 			if code := tc.codes[i]; code != "" {
+				if code == save && len(tc.codes) > 1 {
+					return ImageResult{}, false, &ImageError{Code: code, Err: local, Status: 502}
+				}
 				return ImageResult{}, false, &ImageError{Code: code, Err: errors.New(code), Status: 400}
 			}
 			return ImageResult{URL: "ok"}, false, nil
@@ -62,9 +79,9 @@ func TestImageOutcomeAcrossReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := SummarizeImages(rows)
-	if q.Total != 8 || q.Blocked != 3 || q.Invalid != 1 || q.Partial != 1 || q.Success != 1 || q.Failed != 2 ||
-		q.RequestedImages != 14 || q.BlockedImages != 7 || q.GeneratedImages != 4 || q.FailedImages != 2 || q.InvalidImages != 1 ||
-		q.Reasons[timeout] != 2 || q.Reasons[policy] != 0 {
+	if q.Total != 11 || q.Blocked != 3 || q.Invalid != 1 || q.Partial != 2 || q.Success != 1 || q.Failed != 4 ||
+		q.RequestedImages != 21 || q.BlockedImages != 8 || q.GeneratedImages != 5 || q.FailedImages != 7 || q.InvalidImages != 1 ||
+		q.TechnicalFailed != 2 || q.TechnicalFailedImages != 3 || q.Reasons[timeout] != 3 || q.Reasons[policy] != 0 {
 		t.Fatalf("quality: %+v", q)
 	}
 	report, err := NewOverviewService(repo, cfg).Calls(t.Context(), "24h", true)
@@ -75,7 +92,7 @@ func TestImageOutcomeAcrossReports(t *testing.T) {
 		t.Fatal(report.Models)
 	}
 	for _, c := range []CallCounts{report.Summary, report.Models[0].CallCounts, report.Trend[len(report.Trend)-1].CallCounts} {
-		if c.Total != 8 || c.Blocked != 3 || c.Invalid != 1 || c.Partial != 1 || c.SuccessRate == nil || *c.SuccessRate != 25 || c.FailureRate == nil || *c.FailureRate != 50 {
+		if c.Total != 11 || c.Blocked != 3 || c.Invalid != 1 || c.Partial != 2 || c.TechnicalFailed != 2 || c.SuccessRate == nil || *c.SuccessRate != 100.0/3 || c.FailureRate == nil || *c.FailureRate != 200.0/3 {
 			t.Fatalf("overview: %+v", c)
 		}
 	}
@@ -102,12 +119,32 @@ func TestLegacyImageReports(t *testing.T) {
 		t.Fatal(err, o.Summary)
 	}
 	for _, m := range o.Models {
-		if m.Model == "pure" && (m.SuccessRate != nil || m.FailureRate != nil) {
+		if m.SuccessRate != nil || m.FailureRate != nil {
 			t.Fatal(m)
 		}
 	}
 	q := SummarizeImages([]repository.ImageMetric{{Status: "failed", Reason: policy, Retries: 2}, {Status: "failed", Reason: "image_stream_error"}})
 	if q.RequestedImages != 0 || q.Blocked != 1 || q.Failed != 1 || q.RetryExcluded != 1 || q.RetryFailed != 0 {
+		t.Fatal(q)
+	}
+}
+
+func TestTechnicalRetryAttribution(t *testing.T) {
+	rows := []repository.ImageMetric{
+		{Status: "success", Retries: 2},
+		{Status: "partial", Requested: 3, Saved: 1, ProjectFailedImages: 1, Reason: "upstream_timeout", Retries: 1},
+		{Status: "failed", Reason: "image_temp_storage_error"},
+		{Status: "failed", Reason: "image_temp_storage_full"},
+	}
+	external := []string{"image_generation_unavailable", "image_reference_unavailable", "image_rate_limited",
+		"image_capability_mismatch", "insufficient_quota", "image_poll_timeout", "image_not_generated",
+		"image_stream_error", "upstream_error", "image_save_failed", "request_budget_exceeded", "unknown", ""}
+	for _, code := range external {
+		rows = append(rows, repository.ImageMetric{Status: "failed", Reason: code, Retries: 1})
+	}
+	q := SummarizeImages(rows)
+	if q.TechnicalFailed != 3 || q.TechnicalFailedImages != 1 || q.RetryTechnicalFailed != 1 ||
+		q.Recovered != 1 || q.RetryExcluded != len(external) || q.RetryFailed != len(external) || q.Reasons["image_rate_limited"] != 1 {
 		t.Fatal(q)
 	}
 }

@@ -54,6 +54,12 @@ func (t imageTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r.WithContext(t.ctx))
 }
 
+// The public save error covers both project storage and remote WebDAV.
+// Mark only failures from our filesystem and file index for reporting.
+type projectSaveError struct{ error }
+
+func (e projectSaveError) Unwrap() error { return e.error }
+
 // Reuse the same file name and remote key on retries, even across midnight.
 func (s *ImageService) saveAt(ctx context.Context, data []byte, baseURL string, now time.Time, settings config.ImageStorage) (StoredImage, error) {
 	if err := context.Cause(ctx); err != nil {
@@ -66,13 +72,13 @@ func (s *ImageService) saveAt(ctx context.Context, data []byte, baseURL string, 
 	if local {
 		path, err := s.path(rel)
 		if err != nil {
-			return StoredImage{}, err
+			return StoredImage{}, projectSaveError{err}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			return StoredImage{}, err
+			return StoredImage{}, projectSaveError{err}
 		}
 		if err := os.WriteFile(path, data, 0644); err != nil {
-			return StoredImage{}, err
+			return StoredImage{}, projectSaveError{err}
 		}
 	}
 	if webdav {
@@ -98,7 +104,10 @@ func (s *ImageService) saveAt(ctx context.Context, data []byte, baseURL string, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.repo.SaveFile(ctx, item); err != nil {
-		return StoredImage{}, err
+		if ctx.Err() != nil {
+			return StoredImage{}, err
+		}
+		return StoredImage{}, projectSaveError{err}
 	}
 	public := settings.PublicBaseURL
 	if public == "" {

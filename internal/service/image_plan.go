@@ -286,7 +286,7 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 		if e == nil {
 			saved = append(saved, items[i])
 		} else {
-			p.outcome.record(e.Code)
+			p.outcome.record(e)
 			p.failures = append(p.failures, e.failure(i))
 			if first == nil {
 				first = e
@@ -310,11 +310,14 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 		detail["blocked_images"] = p.outcome.blocked
 		detail["invalid_images"] = p.outcome.invalid
 		detail["failed_images"] = p.outcome.failed
+		if p.outcome.projectFailed > 0 {
+			detail["project_failed_images"] = p.outcome.projectFailed
+		}
 	}
 	if err != nil {
 		detail["error"], detail["error_code"], detail["http_status"] = imageLogError(err), err.Code, err.Status
-		if p.outcome.technical != "" && p.outcome.technical != err.Code && neutralImageStatus(err.Code) != "interrupted" {
-			detail["technical_error_code"] = p.outcome.technical
+		if p.outcome.firstFailure != "" && p.outcome.firstFailure != err.Code && neutralImageStatus(err.Code) != "interrupted" {
+			detail["technical_error_code"] = p.outcome.firstFailure
 		}
 		if err.Param != nil {
 			detail["error_param"] = err.Param

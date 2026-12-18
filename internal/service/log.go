@@ -222,7 +222,7 @@ func (l *CallLog) Update(detail map[string]any) {
 // FinishIfRunning closes a call on an early return or panic. Save is
 // idempotent, so completed calls keep their recorded result.
 func (l *CallLog) FinishIfRunning() {
-	l.Save("调用未正常结束", "failed", map[string]any{"error": "调用未正常结束"})
+	l.Save("调用未正常结束", "failed", map[string]any{"error": "调用未正常结束", "error_code": "internal_call_unfinished"})
 }
 
 func (l *CallLog) Save(suffix string, status string, detail map[string]any) {

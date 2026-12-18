@@ -521,11 +521,11 @@ Alpine.data("overview", () => {
       const share = (n) => this.rate(completed ? (n || 0) * 100 / completed : null);
       return [
         { label: "调用量", icon: "activity", value: fmtNumber(summary.total), meta: `已结束 ${fmtNumber(completed)} · 中断 ${fmtNumber(summary.interrupted)}` },
-        { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `完全成功 ${fmtNumber(summary.success)} · 部分 ${fmtNumber(summary.partial || 0)}`, tip: "完全成功 ÷（完全成功 + 部分成功 + 技术失败）。排除安全拦截、无效输入和中断。" },
-        { label: "技术失败率", logStatus: "failed", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `技术失败 ${fmtNumber(summary.failed)}`, tip: "技术失败 ÷（完全成功 + 部分成功 + 技术失败）" },
+        { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `完全成功 ${fmtNumber(summary.success)} · 已排除 ${fmtNumber(completed - summary.success - summary.technical_failed)}`, tip: "完全成功 ÷（完全成功 + 项目故障）。上游异常、用户输入、安全拦截、中断和原因不明的失败均排除。" },
+        { label: "技术失败率", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `项目故障 ${fmtNumber(summary.technical_failed)}`, tip: "项目故障 ÷（完全成功 + 项目故障）。多图请求中只要有项目故障，整次计一次。" },
         { label: "安全拦截", logStatus: "blocked", icon: "triangle-alert", value: fmtNumber(summary.blocked || 0), meta: `占已结束调用 ${share(summary.blocked)}` },
         { label: "输入无效", logStatus: "invalid", icon: "info", value: fmtNumber(summary.invalid || 0), meta: `占已结束调用 ${share(summary.invalid)}` },
-        { label: "部分成功", icon: "images", value: fmtNumber(summary.partial || 0), meta: `占已结束调用 ${share(summary.partial)}` },
+        { label: "调用失败", logStatus: "failed", icon: "circle-x", value: fmtNumber(summary.failed), meta: `另有部分成功 ${fmtNumber(summary.partial || 0)}`, tip: "包含上游异常、项目故障和原因不明的失败。点击查看全部失败日志。" },
         { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
         { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
       ];
@@ -553,7 +553,7 @@ Alpine.data("overview", () => {
       const formatter = chartTime(period);
       const labels = calls.trend.map((item) => formatter.format(new Date(item.time)));
       const datasets = [
-        ["success", "成功", "--chart-1"], ["failed", "技术失败", "--chart-2"], ["partial", "部分成功", "--chart-4"],
+        ["success", "成功", "--chart-1"], ["failed", "调用失败", "--chart-2"], ["partial", "部分成功", "--chart-4"],
         ["blocked", "安全拦截", "--chart-blocked"], ["invalid", "输入无效", "--chart-invalid"],
         ["interrupted", "中断", "--chart-interrupted"], ["running", "进行中", "--chart-3"],
       ].map(([key, label, color]) => ({
@@ -1744,7 +1744,7 @@ function imageEventTitle(event) {
 }
 
 const LOG_FIELDS = {
-  blocked_images: "安全拦截张数", invalid_images: "输入无效张数", failed_images: "技术失败张数", technical_error_code: "技术错误代码",
+  blocked_images: "安全拦截张数", invalid_images: "输入无效张数", failed_images: "失败张数", project_failed_images: "项目故障张数", technical_error_code: "其他失败代码",
   upstream_phase: "上游最后阶段", upstream_phase_ms: "最后阶段耗时（毫秒）", upstream_first_data_ms: "对话开始至首包（毫秒）",
   upstream_last_data_at: "最近收数时间（毫秒时间戳）", upstream_idle_ms: "最后收数至结束（毫秒）",
   async_4_decision: "状态 4 快速确认判断",
@@ -1785,6 +1785,7 @@ const LOG_FIELDS = {
 
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
+  internal_call_unfinished: "调用未正常结束",
   image_temp_storage_full: "上传临时空间不足", image_temp_storage_error: "临时文件读写失败", image_upload_too_large: "上传内容过大",
   image_generation_unavailable: "当前会话无法生图", image_reference_unavailable: "模型未能使用参考图",
   invalid_image_reference: "参考图片无效", invalid_image_prompt: "提示词无效", image_capability_mismatch: "模型不支持该图片能力",
@@ -1937,17 +1938,18 @@ Alpine.data("monitor", () => {
       if (this.section === "retry") return [
         ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
         ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
-        ["重试技术成功率", rate(q.recovered, q.recovered + q.retry_partial + q.retry_failed)], ["重试后排除", q.retry_excluded || 0],
+        ["重试技术成功率", rate(q.recovered, q.recovered + q.retry_technical_failed)], ["重试后排除", q.retry_excluded || 0],
         ["单图轮询超时", q.poll_timeouts], ["重试时间不足", q.reasons.insufficient_retry_budget || 0], ["部分成功保留图片", q.saved],
       ];
-      const technical = q.success + q.partial + q.failed;
-      const measured = (q.generated_images || 0) + (q.failed_images || 0);
+      const technical = q.success + q.technical_failed;
+      const measured = q.generated_images + q.technical_failed_images;
       return [
-        ["技术成功率", rate(q.success, technical)], ["技术失败率", rate(q.failed, technical)],
+        ["技术成功率", rate(q.success, technical)], ["技术失败率", rate(q.technical_failed, technical)],
         ["实际出图率", rate(q.success + q.partial, q.total)], ["安全拦截率", rate(q.blocked || 0, q.total)],
-        ["完全成功", q.success], ["部分成功", q.partial], ["技术失败", q.failed], ["安全拦截", q.blocked || 0],
-        ["输入无效", q.invalid || 0], ["中断", q.interrupted || 0], ["按图技术成功率", rate(q.generated_images, measured)], ["按图技术失败率", rate(q.failed_images, measured)],
-        ["已生成（张）", q.generated_images || 0], ["技术失败（张）", q.failed_images || 0], ["安全拦截（张）", q.blocked_images || 0], ["输入无效（张）", q.invalid_images || 0],
+        ["完全成功", q.success], ["部分成功", q.partial], ["调用失败", q.failed], ["安全拦截", q.blocked || 0],
+        ["输入无效", q.invalid || 0], ["中断", q.interrupted || 0], ["项目故障", q.technical_failed], ["技术统计已排除", q.total - technical],
+        ["按图技术成功率", rate(q.generated_images, measured)], ["按图技术失败率", rate(q.technical_failed_images, measured)], ["已生成（张）", q.generated_images], ["项目故障（张）", q.technical_failed_images],
+        ["请求（张）", q.requested_images], ["失败（张）", q.failed_images], ["安全拦截（张）", q.blocked_images || 0], ["输入无效（张）", q.invalid_images || 0],
         ["成功平均耗时", q.success ? monitorSeconds(q.average) : "—"], ...[50,95,99].map((p,i) => [`P${p} 总耗时`, q.total ? monitorSeconds(q.percentiles[i]) : "—"])];
     },
     reason: (code) => imageReasons[code] || code,

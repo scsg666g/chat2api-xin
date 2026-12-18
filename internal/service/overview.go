@@ -27,6 +27,7 @@ type CallCounts struct {
 	Total             int      `json:"total"`
 	Success           int      `json:"success"`
 	Failed            int      `json:"failed"`
+	TechnicalFailed   int      `json:"technical_failed"`
 	Running           int      `json:"running"`
 	Interrupted       int      `json:"interrupted"`
 	SuccessRate       *float64 `json:"success_rate"`
@@ -59,6 +60,14 @@ func NewOverviewService(repo *repository.Repository, cfg *config.Config) *Overvi
 
 func (counts *CallCounts) add(sample repository.CallSample) {
 	counts.Total++
+	if sample.Status == "failed" || sample.Status == "partial" {
+		d := sample.FailureDetail
+		code, _ := d["error_code"].(string)
+		images, _ := d["project_failed_images"].(float64)
+		if projectFailure(code, int(images)) || (code == "" && d["stage"] == "调用未正常结束") {
+			counts.TechnicalFailed++
+		}
+	}
 	switch sample.Status {
 	case "success":
 		counts.Success++
@@ -83,14 +92,14 @@ func (counts *CallCounts) add(sample repository.CallSample) {
 }
 
 func (counts *CallCounts) finish() {
-	completed := counts.Success + counts.Failed + counts.Partial
+	completed := counts.Success + counts.TechnicalFailed
 	if completed > 0 {
 		rate := float64(counts.Success) * 100 / float64(completed)
 		counts.SuccessRate = &rate
-		failed := float64(counts.Failed) * 100 / float64(completed)
+		failed := float64(counts.TechnicalFailed) * 100 / float64(completed)
 		counts.FailureRate = &failed
 	}
-	if measured := completed + counts.Blocked + counts.Invalid; measured > 0 {
+	if measured := counts.Success + counts.Failed + counts.Partial + counts.Blocked + counts.Invalid; measured > 0 {
 		average := counts.durationMS / float64(measured)
 		counts.AverageDurationMS = &average
 	}
@@ -127,7 +136,7 @@ func (s *OverviewService) Calls(ctx context.Context, period string, refresh bool
 		if sample.Time.Before(result.Start) || sample.Time.After(result.End) {
 			continue
 		}
-		sample.Status = repository.HistoricalImageStatus(sample.Status, sample.LegacyFailure)
+		sample.Status = repository.HistoricalImageStatus(sample.Status, sample.FailureDetail)
 		result.Summary.add(sample)
 		index := min(int(sample.Time.Sub(result.Start)/step), len(result.Trend)-1)
 		result.Trend[index].add(sample)
