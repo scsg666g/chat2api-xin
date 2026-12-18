@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"strconv"
 	"sync"
 	"time"
@@ -119,7 +120,7 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 			task.ConversationID = imageErr.ConversationID
 			task.AccountEmail = imageErr.AccountEmail
 		}
-		task.Status, task.Error, task.Progress = "error", err.Error(), ""
+		task.Status, task.Error, task.Progress = "error", imageErr.PublicMessage(), ""
 		s.repo.SaveTask(ctx, task)
 		return
 	}
@@ -129,7 +130,8 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png"})
 	}
 	if err := s.repo.ReplaceTaskResults(ctx, task.ID, output); err != nil {
-		task.Status, task.Error = "error", "保存图片结果失败："+err.Error()
+		log.Printf("保存图片任务 %d 的结果失败: %v", task.ID, err)
+		task.Status, task.Error = "error", imageSaveFailureMessage
 		s.repo.SaveTask(ctx, task)
 		return
 	}

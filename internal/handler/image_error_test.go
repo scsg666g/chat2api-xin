@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,8 +11,55 @@ import (
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/service"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
 	"github.com/gin-gonic/gin"
 )
+
+func TestWriteImageErrorPolicy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	failure := &service.ImageError{
+		Err: upstream.ErrImagePolicy, Status: http.StatusBadRequest,
+		Type: "invalid_request_error", Code: "content_policy_violation",
+		AccountEmail: "private@example.invalid", ConversationID: "private-id",
+	}
+	writeImageError(c, fmt.Errorf("private detail: %w", failure))
+	var body struct {
+		Error map[string]any `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	param, present := body.Error["param"]
+	if recorder.Code != 400 || body.Error["code"] != failure.Code || body.Error["type"] != failure.Type ||
+		!present || param != nil || body.Error["message"] != "图片请求未通过内容安全审核，请调整提示词或参考图片后重试" ||
+		strings.Contains(recorder.Body.String(), "private") {
+		t.Fatalf("unexpected response: %d %s", recorder.Code, recorder.Body)
+	}
+	if failure.Error() != upstream.ErrImagePolicy.Error() {
+		t.Fatal("public response changed the diagnostic message")
+	}
+}
+
+func TestWriteImageErrorPrivateDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	raw := errors.New("private storage path /data/private.png for private@example.invalid")
+	for _, err := range []error{
+		raw,
+		&service.ImageError{Err: raw, Code: "image_save_failed"},
+		&service.ImageError{Err: raw, Code: "unexpected_failure"},
+		&service.ImageError{Err: raw, Code: "invalid_image_request", Param: "image"},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		writeImageError(c, err)
+		if recorder.Code != http.StatusBadGateway || strings.Contains(recorder.Body.String(), "private") {
+			t.Fatalf("unexpected response: %d %s", recorder.Code, recorder.Body)
+		}
+	}
+}
 
 func TestWriteImageErrorPrepareRejected(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -41,7 +89,7 @@ func TestWriteImageErrorPrepareRejected(t *testing.T) {
 	if strings.Contains(body.Error.Message, "backend-api") || strings.Contains(body.Error.Message, "Invalid conversation body") {
 		t.Fatalf("message leaks upstream detail: %q", body.Error.Message)
 	}
-	if !strings.Contains(body.Error.Message, "reference images") {
+	if !strings.Contains(body.Error.Message, "参考图片") || strings.Contains(body.Error.Message, "上游") {
 		t.Fatalf("message should explain the reference image limit: %q", body.Error.Message)
 	}
 }
@@ -59,7 +107,8 @@ func TestWriteImageErrorUploadRateLimited(t *testing.T) {
 	if recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") != retryAt.Format(http.TimeFormat) {
 		t.Fatalf("status = %d, Retry-After = %q", recorder.Code, recorder.Header().Get("Retry-After"))
 	}
-	if body := recorder.Body.String(); !strings.Contains(body, message) || !strings.Contains(body, "image_upload_rate_limited") {
+	if body := recorder.Body.String(); strings.Contains(body, "上游") ||
+		!strings.Contains(body, "2026-12-10 15:22:05（北京时间）") || !strings.Contains(body, "image_upload_rate_limited") {
 		t.Fatalf("unexpected response: %s", body)
 	}
 }

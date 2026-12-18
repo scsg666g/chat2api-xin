@@ -68,6 +68,7 @@ type ImageResult struct {
 }
 type ImageError struct {
 	confirmedFour  string
+	inputHint      string // Only set by local validation, never from a remote response.
 	Err            error
 	Status         int
 	Type           string
@@ -466,13 +467,13 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	model, ok := s.config.ResolveImageModel(request.Model)
 	if !ok {
 		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", model))
+		err.inputHint = "不支持指定的图片模型，请检查 model 参数"
 		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
 		return nil, err
 	}
 	request.Model = model
 	if request.Count < 1 || request.Count > MaxImageCount {
-		err := &ImageError{Status: 400, Type: "invalid_request_error", Code: "invalid_image_request", Param: "n",
-			Err: fmt.Errorf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount)}
+		err := imageInputError(400, "n", fmt.Sprintf("图片数量 n=%d 超出范围，允许 1–%d 张", request.Count, MaxImageCount))
 		callLog.Save("图片数量超出范围", "failed", map[string]any{"error": err.Error(), "error_code": err.Code, "http_status": err.Status, "error_param": "n"})
 		return nil, err
 	}
@@ -490,10 +491,8 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 			}
 			if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
 				callLog.Add("参考图格式校验失败", map[string]any{"reference_index": i + 1})
-				return plan.finish(callLog, request.Count, nil, &ImageError{
-					Status: 422, Type: "invalid_request_error", Code: "invalid_image_request", Param: "image",
-					Err: fmt.Errorf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1),
-				})
+				failure := imageInputError(422, "image", fmt.Sprintf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1))
+				return plan.finish(callLog, request.Count, nil, failure)
 			}
 		}
 	}
