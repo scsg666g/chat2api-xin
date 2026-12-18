@@ -141,7 +141,7 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 					l.polling.NormalHits++
 				}
 			case "延长轮询":
-				if detail["timeout_processing"] == false {
+				if detail["timeout_processing"] == false || detail["edit_confirmation"] == "纯文字复查" {
 					l.rechecks++
 				}
 				l.polling.Extensions++

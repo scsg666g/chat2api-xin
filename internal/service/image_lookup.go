@@ -20,8 +20,9 @@ type imageLookup interface {
 }
 
 type imageReply struct {
-	text   string
-	policy bool
+	reference bool
+	text      string
+	policy    bool
 }
 
 func imageRefusal(text string) bool {
@@ -52,6 +53,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	start := time.Now()
 	source := "正常轮询"
 	var extra *pollExtension
+	var confirmation string
 	var timeoutState, decision string
 	var active, processing bool
 	defer func() {
@@ -70,6 +72,9 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			if errors.As(err, &failure) {
 				fields["http_status"] = failure.StatusCode
 			}
+		}
+		if confirmation != "" {
+			fields["edit_confirmation"] = confirmation
 		}
 		if decision != "" {
 			fields["timeout_state"], fields["timeout_active"], fields["timeout_processing"] = timeoutState, active, processing
@@ -119,24 +124,26 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		return ids, nil
 	}
 	timeout := errors.Is(err, chatgpt.ErrImagePollTimeout)
+	// Edits can expose the final text before the image task appears. Only
+	// reconsider a fast text verdict on the first round, never an explicit error.
+	edit := reply.reference && retry.number == 0 && p.settings.AdaptivePoll &&
+		p.settings.PollRecheck && p.settings.ActivePollExtend > 0
+	textOnly := edit && errors.Is(err, chatgpt.ErrImageNotGenerated) && time.Since(start) < 5*time.Second
 	// After transport retries have run out, allow at most one single-shot GET.
 	// Never replay the generation POST or retry explicit refusals and rate limits.
-	if !timeout && (!p.settings.AdaptivePoll || !chatgpt.TransientImageQuery(err)) {
+	if !timeout && !textOnly && (!p.settings.AdaptivePoll || !chatgpt.TransientImageQuery(err)) {
 		return ids, err
 	}
-	end, eligible := p.lookupDeadline(ctx, retry, timeout)
-	var deadline time.Time
+	end, eligible := p.lookupDeadline(ctx, retry, timeout || textOnly)
+	roundEnd := time.Now()
+	seconds := p.settings.ActivePollExtend
+	if retry.number > 0 {
+		seconds = p.settings.RetryPollExtend
+	}
+	deadline := earlierLookup(end, roundEnd.Add(time.Duration(seconds)*time.Second))
 	if timeout {
 		_, timeoutState = probe.Stats()
 		active, processing = probe.ImageActive(), probe.ImageProcessing()
-		seconds := p.settings.ActivePollExtend
-		if retry.number > 0 {
-			seconds = p.settings.RetryPollExtend
-		}
-		deadline = time.Now().Add(time.Duration(seconds) * time.Second)
-		if end.Before(deadline) {
-			deadline = end
-		}
 		if processing {
 			log.Add("正常轮询超时，工具仍在处理", map[string]any{"position": index, "generation_round": retry.number + 1})
 		}
@@ -168,43 +175,76 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		return nil, err
 	}
 	wait := time.Duration(p.settings.RecheckWait) * time.Second
-	if time.Until(end) < wait+queryLimit {
+	checkEnd := end
+	if textOnly {
+		checkEnd = deadline
+		wait = min(3*time.Second, wait)
+	}
+	if time.Until(checkEnd) < wait+queryLimit {
 		source = "预算不足，跳过复查"
 		return nil, err
 	}
 	reason := "等待原会话复查"
-	if !timeout {
+	if textOnly {
+		reason = "图生图仅返回文字，等待原会话确认"
+		confirmation = "纯文字复查"
+	} else if !timeout {
 		reason = "查询异常，等待原会话复查"
 	}
-	log.Add(reason, map[string]any{"position": index, "generation_round": retry.number + 1, "recheck_wait_secs": p.settings.RecheckWait})
-	if cause := waitLookup(ctx, wait); cause != nil {
-		return nil, cause
+	log.Add(reason, map[string]any{"position": index, "generation_round": retry.number + 1, "recheck_wait_secs": int(wait / time.Second)})
+	secondLook := edit && timeout && active && !processing
+	for {
+		if cause := waitLookup(ctx, wait); cause != nil {
+			return nil, cause
+		}
+		if time.Until(checkEnd) <= 0 {
+			source = "预算不足，跳过复查"
+			return nil, err
+		}
+		source = "原会话复查"
+		last, cancel := context.WithDeadline(ctx, earlierLookup(checkEnd, time.Now().Add(queryLimit)))
+		ids, checkErr := probe.Check(last, true)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		if len(ids) > 0 {
+			return ids, nil
+		}
+		if checkErr != nil {
+			if !imageRetryable(newImageError(checkErr)) {
+				return nil, checkErr
+			}
+			// Preserve the original classification and its retry ceiling.
+			return nil, err
+		}
+		if (timeout || textOnly) && probe.ImageProcessing() && p.settings.AdaptivePoll && time.Until(deadline) >= time.Second {
+			if timeout {
+				decision = "复查确认图片工具处理中"
+			}
+			return extend()
+		}
+		// Require two consecutive activity signals. The second GET shares
+		// the existing extension window, including the first recheck.
+		if !secondLook || !probe.ImageActive() || probe.ImageProcessing() {
+			return nil, err
+		}
+		secondLook = false
+		checkEnd = earlierLookup(deadline, roundEnd.Add(8*time.Second))
+		wait = 2 * time.Second
+		if time.Until(checkEnd) < wait+500*time.Millisecond {
+			return nil, err
+		}
+		confirmation = "持续活动复查"
+		log.Add("图生图仍有活动，追加一次复查", map[string]any{"position": index, "generation_round": retry.number + 1})
 	}
-	if time.Until(end) <= 0 {
-		source = "预算不足，跳过复查"
-		return nil, err
+}
+
+func earlierLookup(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
 	}
-	source = "原会话复查"
-	last, cancel := context.WithTimeout(ctx, min(queryLimit, time.Until(end)))
-	defer cancel()
-	ids, checkErr := probe.Check(last, true)
-	if ctx.Err() != nil {
-		return nil, context.Cause(ctx)
-	}
-	if len(ids) > 0 {
-		return ids, nil
-	}
-	if checkErr != nil && !imageRetryable(newImageError(checkErr)) {
-		return nil, checkErr
-	}
-	// A live signal can arrive only on the recheck. Its wait and GET consume
-	// the same extension window, never a second full allowance.
-	if timeout && checkErr == nil && !processing && probe.ImageProcessing() && p.settings.AdaptivePoll && time.Until(deadline) >= time.Second {
-		decision = "复查确认图片工具处理中"
-		return extend()
-	}
-	// A transient read failure must not reset the poll retry ceiling.
-	return nil, err
+	return b
 }
 
 const queryLimit = 3 * time.Second

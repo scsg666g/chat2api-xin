@@ -1718,6 +1718,7 @@ function imageEventTitle(event) {
 
 const LOG_FIELDS = {
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
+  edit_confirmation: "图生图补查原因",
   extension_limit_ms: "延长上限（毫秒）", extension_ms: "实际延长（毫秒）", extension_check: "延长查询序号", extension_checks: "延长查询次数", retry_eligible: "具备重试预算",
   generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
   upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",

@@ -106,6 +106,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	default:
 		out.active = true
 	}
+	unknownAsync := out.active && !out.processing
 	var last map[string]any
 	var toolErr error
 	var unfinished bool
@@ -165,8 +166,10 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	case out.active:
 		if out.processing {
 			out.state = "工具处理中"
+		} else if out.state != "图片指针缺少生成标记" && unknownAsync {
+			out.state = "异步状态未知"
 		} else if out.state != "图片指针缺少生成标记" {
-			out.state = "有活动，图片处理状态未确认"
+			out.state = "其他工具活动，未确认生图"
 		}
 	case assistantErr != nil:
 		out.state, out.err = "上游明确拒绝", assistantErr

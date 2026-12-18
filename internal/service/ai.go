@@ -372,7 +372,8 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Update(map[string]any{"conversation_id": conversationID})
 			callLog.Add("上游对话已结束", map[string]any{"position": index, "conversation_id": conversationID, "upstream_ms": time.Since(started).Milliseconds()})
 			var ids []string
-			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), imageReply{text: policyText.String(), policy: streamPolicy}, index, retry, callLog)
+			reply := imageReply{text: policyText.String(), policy: streamPolicy, reference: hasReferenceImages}
+			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), reply, index, retry, callLog)
 			if errors.Is(err, errImageQuotaText) {
 				until := imageQuotaReset(policyText.String(), time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
 				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {

@@ -1711,7 +1711,7 @@
                 </div>
               </template>
               <div class="setting-row" x-show="config.image_adaptive_poll_enabled != null">
-                <div class="setting-text"><div class="setting-name">智能延长轮询</div><p class="setting-desc">正常轮询超时后，优先查询仍在处理的原会话。与单次复查不叠加，受总预算限制。</p></div>
+                <div class="setting-text"><div class="setting-name">智能延长轮询</div><p class="setting-desc">优先等待仍在处理的原会话。开启复查后，首轮图生图过早返回文字或持续有活动时可补查一次，共用延长预算。</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff"><button type="button" class="tab" :class="{ 'tab-active': config.image_adaptive_poll_enabled === value }" @click="config.image_adaptive_poll_enabled = value" x-text="label"></button></template></div>
               </div>
               <template x-for="item in (config.image_adaptive_poll_enabled == null ? [] : adaptiveNumbers)" :key="item.key">
