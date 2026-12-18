@@ -214,7 +214,10 @@
           <div class="vstack vstack-lg">
             <div class="grid grid-4">
               <template x-for="metric in metrics" :key="metric.label">
-                <div class="metric-tile">
+                <div class="metric-tile" :class="{ 'metric-log-link': metric.logStatus }"
+                     :role="metric.logStatus ? 'button' : null" :tabindex="metric.logStatus ? 0 : null"
+                     :title="metric.logStatus ? '查看对应日志' : null" @click="openLogs(metric.logStatus)"
+                     @keydown.enter="openLogs(metric.logStatus)" @keydown.space="if (metric.logStatus) { $event.preventDefault(); openLogs(metric.logStatus) }">
                   <div class="metric-label"><span x-text="metric.label"></span><span :class="metric.tip ? 'tooltip tooltip-left' : ''" :data-tip="metric.tip"><ui-icon :name="metric.tip ? 'info' : metric.icon" class="icon-sm"></ui-icon></span></div>
                   <div class="metric-value" x-text="metric.value"></div>
                   <div class="metric-meta" x-text="metric.meta"></div>
@@ -1488,16 +1491,12 @@
         <h1 class="title-page">日志</h1>
         <div class="row row-wrap">
           <span class="logs-refresh" x-show="refreshedAt" x-text="'上次刷新 ' + refreshedAt"></span>
-          <ui-date class="logs-range" mode="range" placeholder="记录日期" x-model="range" @input="go(1, size)"></ui-date>
-          <button type="button" class="btn btn-sm btn-error btn-soft" x-show="range.length === 2" x-cloak :disabled="!canDeleteRange" @click="removeRange()">
-            <ui-icon name="trash-2" class="icon-sm"></ui-icon>
-            <span x-text="deletingRange ? '正在删除…' : '删除筛选结果'"></span>
-          </button>
+          <ui-date class="logs-range" mode="range" placeholder="记录日期" :inert="busy" x-model="range" @input="changeFilter(filterStatus, $event.detail)"></ui-date>
           <label class="check-row"><input type="checkbox" class="toggle toggle-sm" x-model="auto">自动刷新</label>
           <ui-select x-model="interval" :disabled="!auto">
             <template x-for="value in ['3', '5', '10', '30', '60']" :key="value"><option :value="value" x-text="value + ' 秒'"></option></template>
           </ui-select>
-          <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="刷新" aria-label="刷新" @click="load()"><ui-icon name="refresh-cw" class="icon-sm"></ui-icon></button>
+          <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="刷新" aria-label="刷新" :disabled="busy || loading" @click="load()"><ui-icon name="refresh-cw" class="icon-sm"></ui-icon></button>
         </div>
       </div>
 
@@ -1506,26 +1505,44 @@
           <ui-icon name="circle-x"></ui-icon><span>日志暂时无法更新：<span x-text="error"></span></span>
         </div>
 
+        <div class="row row-wrap" x-show="windowRange" x-cloak>
+          <span class="text-xs text-muted" x-text="'概览时段 · ' + periodLabel"></span>
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="changeFilter(filterStatus, [])">清除时段</button>
+        </div>
+        <div class="tabs tabs-box tabs-sm logs-filters" role="group" aria-label="日志状态">
+          <template x-for="key in filters" :key="key || 'all'">
+            <button type="button" class="tab" :aria-pressed="filterStatus === key" :class="{ 'tab-active': filterStatus === key }"
+                    :disabled="busy" @click="changeFilter(key)">
+              <span x-text="filterLabel(key)"></span>
+              <span class="num" :class="key ? filterTone(key) : 'text-muted'" x-text="$num(counts[key || 'all'] || 0)"></span>
+            </button>
+          </template>
+        </div>
         <section class="panel panel-flush">
-          <div class="panel-head" x-show="selected.length" x-cloak>
-            <span class="text-muted" x-text="'已选 ' + selected.length + ' 条'"></span>
-            <div class="row">
-              <button type="button" class="btn btn-ghost btn-sm" @click="selected = []">取消选择</button>
-              <button type="button" class="btn btn-sm btn-error btn-soft" @click="remove([...selected])"><ui-icon name="trash-2" class="icon-sm"></ui-icon>删除所选</button>
+          <div class="panel-head row-wrap" x-show="selectedCount || (available && !eligible.length && !loading)" x-cloak>
+            <div class="row row-wrap">
+              <span class="text-muted num" aria-live="polite" x-text="(selection ? '已跨页选择 ' : '已选 ') + $num(selectedCount) + ' 条'"></span>
+              <button type="button" class="btn btn-ghost btn-sm" x-show="!selection && available > selectedCount"
+                      :disabled="busy || loading || !!error" @click="selectAll()" x-text="'选择全部 ' + $num(available) + ' 条可删除日志'"></button>
+              <span class="text-muted text-xs" x-show="selection">仅含全选时已结束的日志</span>
+            </div>
+            <div class="row" x-show="selectedCount">
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="clearSelection()">取消选择</button>
+              <button type="button" class="btn btn-sm btn-error btn-soft" :disabled="busy || loading || !!error" @click="remove()"><ui-icon name="trash-2" class="icon-sm"></ui-icon>删除所选</button>
             </div>
           </div>
           <div class="table-wrap">
             <table class="table table-sm">
               <thead>
                 <tr>
-                  <th class="col-check"><input type="checkbox" class="checkbox checkbox-sm" aria-label="本页全选" :checked="pageSelected" :disabled="!items.length" @change="selected = $event.target.checked ? items.map((log) => log.id) : []"></th>
+                  <th class="col-check"><input type="checkbox" class="checkbox checkbox-sm" aria-label="本页全选" :checked="pageSelected" :disabled="busy || !eligible.length" x-effect="$el.indeterminate = !pageSelected && eligible.some(log => checked(log))" @change="toggleRows(eligible, $event.target.checked)"></th>
                   <th>时间</th><th>令牌名称</th><th>进度</th><th>图片</th><th>Endpoint</th><th class="col-actions">操作</th>
                 </tr>
               </thead>
               <tbody>
                 <template x-for="log in items" :key="log.id">
                   <tr>
-                    <td class="col-check"><input type="checkbox" class="checkbox checkbox-sm" aria-label="选择日志" :value="log.id" x-model="selected"></td>
+                    <td class="col-check"><input type="checkbox" class="checkbox checkbox-sm" aria-label="选择日志" :checked="checked(log)" :disabled="busy || !selectable(log)" @change="toggleRows([log], $event.target.checked)"></td>
                     <td class="num text-muted nowrap" x-text="$time(log.time)"></td>
                     <td class="nowrap" x-text="log.detail.key_name"></td>
                     <td class="logs-progress">
@@ -1537,6 +1554,7 @@
                           <span class="badge badge-sm badge-soft" :class="status(log).badge" x-text="status(log).label"></span>
                         </div>
                         <progress class="progress logs-bar" :class="status(log).bar" :value="log.detail.status === 'running' ? null : 100" max="100"></progress>
+                        <span class="logs-reason truncate text-xs text-muted" x-show="log.detail.status === 'failed'" x-text="log.detail.error || log.detail.error_code" :title="log.detail.error || log.detail.error_code"></span>
                         <div class="row row-xs row-wrap text-xs text-muted" x-show="cooldownLabel(log)">
                           <span class="badge badge-sm badge-soft badge-warning" x-text="cooldownLabel(log)"></span>
                           <span class="num" x-show="retryAt(log)" x-text="'预计恢复 ' + $retryTime(retryAt(log))"></span>
@@ -1557,7 +1575,7 @@
                     <td class="logs-endpoint"><span class="mono truncate" :title="log.detail.endpoint" x-text="log.detail.endpoint"></span></td>
                     <td class="col-actions">
                       <button type="button" class="btn btn-ghost btn-sm btn-square tooltip" data-tip="详情" aria-label="详情" @click="showLog(log)"><ui-icon name="eye" class="icon-sm"></ui-icon></button>
-                      <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left text-danger" data-tip="删除" aria-label="删除" @click="remove([log.id])"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+                      <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left text-danger" data-tip="删除" aria-label="删除" :disabled="busy || !!error || log.detail.status === 'running'" @click="remove(log)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
                     </td>
                   </tr>
                 </template>
@@ -1566,7 +1584,7 @@
           </div>
           <div class="center-fill" x-show="loading"><span class="loading loading-spinner loading-sm"></span></div>
           <div class="empty" x-show="!loading && !items.length"><ui-icon name="scroll-text"></ui-icon><span>暂无日志</span></div>
-          <ui-pager x-show="total > 10" :page="page" :size="size" :total="total" @change="go($event.detail.page, $event.detail.size)"></ui-pager>
+          <ui-pager :inert="busy" x-show="total > 10" :page="page" :size="size" :total="total" @change="go($event.detail.page, $event.detail.size)"></ui-pager>
         </section>
       </div>
 

@@ -127,7 +127,7 @@ func (s *OverviewService) Calls(ctx context.Context, period string, refresh bool
 		if sample.Time.Before(result.Start) || sample.Time.After(result.End) {
 			continue
 		}
-		sample.Status = HistoricalImageStatus(sample.Status, sample.LegacyFailure)
+		sample.Status = repository.HistoricalImageStatus(sample.Status, sample.LegacyFailure)
 		result.Summary.add(sample)
 		index := min(int(sample.Time.Sub(result.Start)/step), len(result.Trend)-1)
 		result.Trend[index].add(sample)

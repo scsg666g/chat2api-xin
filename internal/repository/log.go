@@ -22,33 +22,96 @@ type Log struct {
 func (Log) TableName() string { return "logs" }
 
 func (r *Repository) Logs(ctx context.Context, startDate string, endDate string, page int, pageSize int) ([]Log, int64, error) {
-	db, err := filterLogDates(r.db.WithContext(ctx).Model(&Log{}), startDate, endDate)
-	if err != nil {
-		return nil, 0, err
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var items []Log
-	if err := db.Order("time DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&items).Error; err != nil {
-		return nil, 0, err
-	}
-	return items, total, nil
+	items, counts, err := r.LogPage(ctx, LogFilter{StartDate: startDate, EndDate: endDate}, page, pageSize)
+	return items, counts["all"], err
 }
 
-func filterLogDates(db *gorm.DB, startDate string, endDate string) (*gorm.DB, error) {
+type LogFilter struct {
+	Status    string    `json:"status"`
+	StartDate string    `json:"start_date"`
+	EndDate   string    `json:"end_date"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+}
+
+func (f LogFilter) Validate() error {
+	switch f.Status {
+	case "", "success", "failed", "partial", "running", "blocked", "invalid", "interrupted":
+	default:
+		return errors.New("无效的日志状态")
+	}
+	if !f.Start.IsZero() || !f.End.IsZero() {
+		if f.Start.IsZero() || f.End.IsZero() || f.Start.After(f.End) || f.StartDate != "" || f.EndDate != "" {
+			return errors.New("无效的统计时段")
+		}
+	}
+	for _, day := range []string{f.StartDate, f.EndDate} {
+		if _, err := time.Parse(time.DateOnly, day); day != "" && err != nil {
+			return errors.New("无效的记录日期")
+		}
+	}
+	if f.EndDate != "" && f.StartDate > f.EndDate {
+		return errors.New("无效的日期范围")
+	}
+	return nil
+}
+
+func (f LogFilter) scope(db *gorm.DB) *gorm.DB {
+	if f.Status != "" {
+		db = db.Where("status = ?", f.Status)
+	}
+	if !f.Start.IsZero() {
+		if db.Dialector.Name() == "sqlite" {
+			return db.Where("julianday(time) BETWEEN julianday(?) AND julianday(?)", f.Start, f.End)
+		}
+		return db.Where("time BETWEEN ? AND ?", f.Start, f.End)
+	}
+	return filterLogDates(db, f.StartDate, f.EndDate)
+}
+
+func (r *Repository) LogPage(ctx context.Context, f LogFilter, page, size int) ([]Log, map[string]int64, error) {
+	if err := f.Validate(); err != nil {
+		return nil, nil, err
+	}
+	var items []Log
+	counts := map[string]int64{"all": 0}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var groups []struct {
+			Status string
+			Total  int64
+		}
+		window := f
+		window.Status = ""
+		if err := window.scope(tx.Model(&Log{})).Select("status, count(*) AS total").Group("status").Scan(&groups).Error; err != nil {
+			return err
+		}
+		for _, g := range groups {
+			counts[g.Status] = g.Total
+			counts["all"] += g.Total
+		}
+		return f.scope(tx.Model(&Log{})).Order("time DESC, id DESC").Offset((page - 1) * size).Limit(size).Find(&items).Error
+	})
+	return items, counts, err
+}
+
+func (r *Repository) SelectLogIDs(ctx context.Context, f LogFilter) ([]string, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	err := f.scope(r.db.WithContext(ctx).Model(&Log{})).Where("status <> ?", "running").Pluck("id", &ids).Error
+	return ids, err
+}
+
+func filterLogDates(db *gorm.DB, startDate string, endDate string) *gorm.DB {
 	if startDate != "" {
 		db = db.Where("time >= ?", startDate)
 	}
 	if endDate != "" {
-		end, err := time.Parse("2006-01-02", endDate)
-		if err != nil {
-			return nil, err
-		}
+		end, _ := time.Parse(time.DateOnly, endDate)
 		db = db.Where("time < ?", end.AddDate(0, 0, 1).Format("2006-01-02"))
 	}
-	return db, nil
+	return db
 }
 
 func (r *Repository) SaveLog(ctx context.Context, item Log) error {
@@ -80,7 +143,7 @@ func logColumns(detail map[string]any) (string, string, float64) {
 	case float64:
 		duration = value
 	}
-	return status, model, duration
+	return HistoricalImageStatus(status, detail), model, duration
 }
 
 // InterruptRunningLogs runs before the HTTP server accepts calls, so these
@@ -114,22 +177,45 @@ func (r *Repository) InterruptRunningLogs(ctx context.Context, now time.Time) er
 }
 
 func (r *Repository) DeleteLogsBefore(ctx context.Context, cutoff time.Time) error {
-	return r.db.WithContext(ctx).Where("time < ?", cutoff).Delete(&Log{}).Error
+	return r.db.WithContext(ctx).Where("time < ? AND status <> ?", cutoff, "running").Delete(&Log{}).Error
 }
 
 func (r *Repository) DeleteLogs(ctx context.Context, ids []string) (int64, error) {
-	result := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&Log{})
-	return result.RowsAffected, result.Error
+	return r.DeleteSelectedLogs(ctx, LogFilter{}, ids)
+}
+
+func (r *Repository) DeleteSelectedLogs(ctx context.Context, f LogFilter, ids []string) (int64, error) {
+	if err := f.Validate(); err != nil {
+		return 0, err
+	}
+	var removed int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Bound the number of SQL parameters, even for cross-page selections.
+		for len(ids) > 0 {
+			n := min(len(ids), 500)
+			result := f.scope(tx.Model(&Log{})).Where("id IN ? AND status <> ?", ids[:n], "running").Delete(&Log{})
+			if result.Error != nil {
+				return result.Error
+			}
+			removed += result.RowsAffected
+			ids = ids[n:]
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 func (r *Repository) DeleteLogsInRange(ctx context.Context, startDate string, endDate string) (int64, error) {
 	if startDate == "" || endDate == "" {
 		return 0, errors.New("log deletion requires both dates")
 	}
-	db, err := filterLogDates(r.db.WithContext(ctx).Model(&Log{}), startDate, endDate)
-	if err != nil {
+	f := LogFilter{StartDate: startDate, EndDate: endDate}
+	if err := f.Validate(); err != nil {
 		return 0, err
 	}
-	result := db.Delete(&Log{})
+	result := f.scope(r.db.WithContext(ctx).Model(&Log{})).Where("status <> ?", "running").Delete(&Log{})
 	return result.RowsAffected, result.Error
 }

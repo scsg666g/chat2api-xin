@@ -509,6 +509,12 @@ Alpine.data("overview", () => {
 
     rate: (value) => value == null ? "—" : `${value.toFixed(1)}%`,
 
+    openLogs(status) {
+      if (!status) return;
+      this.$store.app.logFilter = { status, start: this.calls.start, end: this.calls.end };
+      this.$go("/logs");
+    },
+
     get metrics() {
       const { summary } = this.calls;
       const completed = summary.total - summary.running;
@@ -516,9 +522,9 @@ Alpine.data("overview", () => {
       return [
         { label: "调用量", icon: "activity", value: fmtNumber(summary.total), meta: `已结束 ${fmtNumber(completed)} · 中断 ${fmtNumber(summary.interrupted)}` },
         { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `完全成功 ${fmtNumber(summary.success)} · 部分 ${fmtNumber(summary.partial || 0)}`, tip: "完全成功 ÷（完全成功 + 部分成功 + 技术失败）。排除安全拦截、无效输入和中断。" },
-        { label: "技术失败率", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `技术失败 ${fmtNumber(summary.failed)}`, tip: "技术失败 ÷（完全成功 + 部分成功 + 技术失败）" },
-        { label: "安全拦截", icon: "triangle-alert", value: fmtNumber(summary.blocked || 0), meta: `占已结束调用 ${share(summary.blocked)}` },
-        { label: "输入无效", icon: "info", value: fmtNumber(summary.invalid || 0), meta: `占已结束调用 ${share(summary.invalid)}` },
+        { label: "技术失败率", logStatus: "failed", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `技术失败 ${fmtNumber(summary.failed)}`, tip: "技术失败 ÷（完全成功 + 部分成功 + 技术失败）" },
+        { label: "安全拦截", logStatus: "blocked", icon: "triangle-alert", value: fmtNumber(summary.blocked || 0), meta: `占已结束调用 ${share(summary.blocked)}` },
+        { label: "输入无效", logStatus: "invalid", icon: "info", value: fmtNumber(summary.invalid || 0), meta: `占已结束调用 ${share(summary.invalid)}` },
         { label: "部分成功", icon: "images", value: fmtNumber(summary.partial || 0), meta: `占已结束调用 ${share(summary.partial)}` },
         { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
         { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
@@ -2179,8 +2185,25 @@ Alpine.data("logs", () => {
       this.loadReplies();
     },
     refreshedAt: "",
-    loadedRange: "",
-    deletingRange: false,
+    filters: ["", "success", "failed", "blocked", "invalid", "partial", "running", "interrupted"],
+    filterStatus: "",
+    counts: {},
+    windowRange: null,
+    busy: false,
+    selection: "",
+    snapshotSize: 0,
+    snapshotPage: [],
+    excluded: [],
+    filterTone: (key) => LOG_STATUS[key]?.tone,
+    filterLabel: (key) => key === "success" ? "成功" : key === "interrupted" ? "调用中断" : LOG_STATUS[key]?.label ?? "全部",
+    get filter() {
+      const [start_date, end_date] = this.range;
+      return { status: this.filterStatus, ...(this.windowRange || { start_date, end_date }) };
+    },
+    get periodLabel() {
+      if (this.windowRange) return fmtRetryTime(this.windowRange.start) + " 至 " + fmtRetryTime(this.windowRange.end);
+      return this.range.length ? this.range.join(" 至 ") : "全部日期";
+    },
     eventTitle: imageEventTitle,
     label: (key) => LOG_FIELDS[key] ?? key,
     status: (log) => LOG_STATUS[log.detail.status],
@@ -2200,6 +2223,12 @@ Alpine.data("logs", () => {
     },
 
     init() {
+      if (this.$store.app.logFilter) {
+        const { status, start, end } = this.$store.app.logFilter;
+        this.filterStatus = status;
+        this.windowRange = { start, end };
+        this.$store.app.logFilter = null;
+      }
       if (this.$store.app.openLog) { this.showLog(this.$store.app.openLog); this.$store.app.openLog = null; }
       this.load();
       this.schedule();
@@ -2208,6 +2237,7 @@ Alpine.data("logs", () => {
     },
 
     destroy() {
+      this.clearSelection();
       clearInterval(timer);
       loadVersion++;
       replyVersion++;
@@ -2215,18 +2245,25 @@ Alpine.data("logs", () => {
 
     schedule() {
       clearInterval(timer);
-      if (this.auto) timer = setInterval(() => document.hidden || this.deletingRange || this.load(), this.interval * 1000);
+      if (this.auto) timer = setInterval(() => document.hidden || this.busy || this.loading || this.load(), this.interval * 1000);
     },
 
     async load() {
       const version = ++loadVersion;
-      const [start_date, end_date] = this.range;
+      const params = { ...this.filter, page: this.page, page_size: this.size, selection: this.selection };
       try {
-        const data = await api(`/api/logs?${new URLSearchParams(Object.entries({ start_date, end_date, page: this.page, page_size: this.size }).filter(([, value]) => value))}`);
+        const data = await api("/api/logs?" + new URLSearchParams(Object.entries(params).filter(([, value]) => value)));
         if (version !== loadVersion) return;
-        this.items = data.items;
+        this.counts = data.counts;
         this.total = data.total;
-        this.loadedRange = [start_date, end_date].join(" 至 ");
+        if (this.selection && !data.selection_valid) {
+          this.clearSelection();
+          toast("跨页选择已失效，请重新选择");
+        }
+        const last = Math.max(1, Math.ceil(data.total / this.size));
+        if (this.page > last) return this.go(last, this.size);
+        this.items = data.items;
+        this.snapshotPage = data.selected_ids ?? [];
         if (this.detail) {
           const next = data.items.find((log) => log.id === this.detail.id);
           if (next) {
@@ -2244,53 +2281,104 @@ Alpine.data("logs", () => {
       }
     },
 
+    changeFilter(status, range = null) {
+      if (this.busy) return;
+      this.clearSelection();
+      if (range !== null) {
+        this.windowRange = null;
+        this.range = range;
+      }
+      this.filterStatus = status;
+      this.go(1, this.size);
+    },
+
     go(page, size) {
-      Object.assign(this, { page, size, selected: [] });
-      this.load();
+      Object.assign(this, { page, size, items: [], loading: true });
+      return this.load();
     },
 
+    get available() {
+      return this.total - (this.filterStatus === "running" ? this.total : this.filterStatus ? 0 : this.counts.running || 0);
+    },
+    get selectedCount() {
+      return this.selection ? this.snapshotSize - this.excluded.length : this.selected.length;
+    },
+    selectable(log) {
+      return log.detail.status !== "running" && (!this.selection || this.snapshotPage.includes(log.id));
+    },
+    checked(log) {
+      return this.selectable(log) && (this.selection ? !this.excluded.includes(log.id) : this.selected.includes(log.id));
+    },
+    get eligible() {
+      return this.items.filter((log) => this.selectable(log));
+    },
     get pageSelected() {
-      return this.items.length > 0 && this.items.every((log) => this.selected.includes(log.id));
+      return this.eligible.length > 0 && this.eligible.every((log) => this.checked(log));
+    },
+    toggleRows(rows, checked) {
+      const key = this.selection ? "excluded" : "selected";
+      const ids = new Set(this[key]);
+      for (const log of rows) {
+        if (!this.selectable(log)) continue;
+        if (this.selection ? !checked : checked) ids.add(log.id);
+        else ids.delete(log.id);
+      }
+      this[key] = [...ids];
+      if (!this.selectedCount) this.clearSelection();
+    },
+    clearSelection() {
+      if (this.selection) api("/api/logs/selections/" + this.selection, { method: "DELETE" }).catch(() => {});
+      Object.assign(this, { selected: [], selection: "", snapshotSize: 0, snapshotPage: [], excluded: [] });
     },
 
-    get canDeleteRange() {
-      return this.range.length === 2 && this.range.every(Boolean) &&
-        this.range.join(" 至 ") === this.loadedRange && this.total > 0 &&
-        !this.loading && !this.error && !this.deletingRange;
-    },
-
-    async removeRange() {
-      if (!this.canDeleteRange) return;
-      const [start_date, end_date] = this.range;
-      const rangeLabel = this.loadedRange;
-      const count = fmtNumber(this.total);
-      this.deletingRange = true;
+    async selectAll() {
+      if (this.busy || this.loading || this.error || !this.available) return;
+      this.busy = true;
+      const version = ++loadVersion;
       try {
-        if (!await confirmDialog({
-          title: "删除筛选结果",
-          text: `将删除 ${rangeLabel} 的全部日志（当前共 ${count} 条，含所有分页）。此操作无法恢复。`,
-          ok: "全部删除",
-        })) return;
-        const { removed } = await api("/api/logs/delete-range", { method: "POST", body: { start_date, end_date } });
-        Object.assign(this, { page: 1, selected: [], detail: null });
-        await this.load();
-        toast(`已删除 ${fmtNumber(removed)} 条日志`, "info");
+        const data = await api("/api/logs/select", { method: "POST", body: this.filter });
+        if (version !== loadVersion) return;
+        this.clearSelection();
+        if (data.count) {
+          this.selection = data.selection;
+          this.snapshotSize = data.count;
+        } else toast("没有可删除的日志", "info");
+        await this.go(this.page, this.size);
       } catch (error) {
         toast(error.message);
       } finally {
-        this.deletingRange = false;
+        this.busy = false;
       }
     },
 
-    async remove(ids) {
-      if (!await confirmDialog({ title: ids.length > 1 ? "删除所选日志" : "删除日志", text: `删除 ${ids.length} 条日志后无法恢复。`, ok: "删除" })) return;
+    async remove(log = null) {
+      if (this.busy || this.loading || this.error || log?.detail.status === "running") return;
+      const count = log ? 1 : this.selectedCount;
+      if (!count) return;
+      const all = !log && this.selection;
+      const body = all
+        ? { filter: this.filter, selection: this.selection, excluded: [...this.excluded], count }
+        : { filter: this.filter, ids: log ? [log.id] : [...this.selected] };
+      const scope = this.periodLabel + " · " + this.filterLabel(log?.detail.status ?? this.filterStatus);
+      this.busy = true;
+      ++loadVersion;
       try {
-        await api("/api/logs/delete", { method: "POST", body: { ids } });
-        this.selected = this.selected.filter((id) => !ids.includes(id));
-        if (ids.includes(this.detail?.id)) this.detail = null;
+        if (!await confirmDialog({
+          title: log ? "删除日志" : "删除所选日志",
+          text: scope + "。将删除" + (all ? "跨页选中的 " : " ") + fmtNumber(count) + " 条日志，无法恢复。图库图片会保留。",
+          ok: "删除",
+        })) return;
+        const { removed } = await api("/api/logs/delete", { method: "POST", body });
+        if (all) this.selection = "";
+        this.clearSelection();
+        this.detail = null;
         await this.load();
+        toast("已删除 " + fmtNumber(removed) + " 条日志", "info");
       } catch (error) {
         toast(error.message);
+        await this.load();
+      } finally {
+        this.busy = false;
       }
     },
 
@@ -2634,6 +2722,7 @@ Alpine.store("app", {
   monitorAuto: true,
   openImageSettings: false,
   openLog: null,
+  logFilter: null,
   setQueueCount(waiting, capacity) {
     this.queueCount = waiting;
     this.queueFull = capacity > 0 && waiting >= capacity;

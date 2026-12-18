@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -93,4 +94,99 @@ func TestDeleteLogsByDateRange(t *testing.T) {
 	}
 	list(rangeQuery, 0, 0)
 	list("/api/logs", 2, 2)
+}
+
+func TestFilteredLogSelection(t *testing.T) {
+	repo, err := repository.Open("sqlite:///" + filepath.ToSlash(filepath.Join(t.TempDir(), "selection.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	router := gin.New()
+	NewLogHandler(service.NewLogService(repo)).RegisterRoutes(router.Group("/api"))
+	stamp := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+	save := func(id, status string, when time.Time) {
+		t.Helper()
+		d := map[string]any{"status": status}
+		if id == "legacy" {
+			d["error_code"] = "content_policy_violation"
+		}
+		if err := repo.SaveLog(t.Context(), repository.Log{ID: id, Time: when, Detail: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("legacy", "failed", stamp)
+	save("bad", "failed", stamp)
+	save("running", "running", stamp)
+	save("yesterday", "blocked", stamp.Add(-24*time.Hour))
+	for i := 0; i < 12; i++ {
+		save(fmt.Sprintf("blocked-%02d", i), "blocked", stamp)
+	}
+	req := func(method, path string, body any, code int) map[string]any {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, "/api/logs"+path, strings.NewReader(string(b))))
+		if w.Code != code {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const days = "?start_date=2026-12-18&end_date=2026-12-18"
+	byDay := map[string]any{"start_date": "2026-12-18", "end_date": "2026-12-18", "status": "blocked"}
+	req("GET", "?status=unknown", nil, 400)
+	req("GET", "?start_date=2026-02-30", nil, 400)
+	req("GET", "?start=2026-12-18T10:00:00Z", nil, 400)
+	if d := req("GET", "?start=2026-12-18T10:00:00Z&end=2026-12-18T12:00:00Z&status=failed", nil, 200); d["total"] != float64(1) {
+		t.Fatal(d)
+	}
+	page := req("GET", days+"&status=blocked&page_size=10&page=2", nil, 200)
+	counts := page["counts"].(map[string]any)
+	if counts["all"] != float64(15) || counts["failed"] != float64(1) || page["total"] != float64(13) || len(page["items"].([]any)) != 3 {
+		t.Fatal(page)
+	}
+	set := req("POST", "/select", byDay, 200)
+	if set["count"] != float64(13) {
+		t.Fatal(set)
+	}
+	token := set["selection"].(string)
+	save("late", "blocked", stamp.Add(-time.Minute))
+	save("running", "blocked", stamp)
+	view := req("GET", days+"&status=blocked&selection="+token, nil, 200)
+	if len(view["selected_ids"].([]any)) != 13 || view["total"] != float64(15) {
+		t.Fatal(view)
+	}
+	body := map[string]any{"selection": token, "excluded": []string{"blocked-00"}, "count": 12}
+	req("POST", "/delete", body, 409)
+	body["filter"] = byDay
+	if d := req("POST", "/delete", body, 200); d["removed"] != float64(12) {
+		t.Fatal(d)
+	}
+	req("POST", "/delete", body, 409)
+	for _, id := range []string{"bad", "running", "blocked-00", "late", "yesterday"} {
+		if _, err := repo.RequestLog(t.Context(), id); err != nil {
+			t.Fatalf("lost %s: %v", id, err)
+		}
+	}
+	save("active", "running", stamp)
+	manual := map[string]any{"ids": []string{"active", "bad", "late", "yesterday"}, "filter": byDay}
+	if d := req("POST", "/delete", manual, 200); d["removed"] != float64(1) {
+		t.Fatal(d)
+	}
+	if d := req("POST", "/delete", map[string]any{"ids": []string{"active", "bad"}}, 200); d["removed"] != float64(1) {
+		t.Fatal(d)
+	}
+	if d := req("POST", "/delete-range", map[string]any{"start_date": "2026-12-18", "end_date": "2026-12-18"}, 200); d["removed"] != float64(2) {
+		t.Fatal(d)
+	}
+	if _, err := repo.RequestLog(t.Context(), "active"); err != nil {
+		t.Fatal("running log removed", err)
+	}
 }

@@ -32,8 +32,16 @@ type CallLog struct {
 }
 
 func NewLogService(repo *repository.Repository) *LogService { return &LogService{repo: repo} }
-func (s *LogService) List(ctx context.Context, startDate string, endDate string, page int, pageSize int) ([]repository.Log, int64, error) {
-	return s.repo.Logs(ctx, startDate, endDate, page, pageSize)
+func (s *LogService) Page(ctx context.Context, filter repository.LogFilter, page, size int) ([]repository.Log, map[string]int64, error) {
+	return s.repo.LogPage(ctx, filter, page, size)
+}
+
+func (s *LogService) SelectIDs(ctx context.Context, filter repository.LogFilter) ([]string, error) {
+	return s.repo.SelectLogIDs(ctx, filter)
+}
+
+func (s *LogService) DeleteSelected(ctx context.Context, filter repository.LogFilter, ids []string) (int64, error) {
+	return s.repo.DeleteSelectedLogs(ctx, filter, ids)
 }
 
 func (s *LogService) Create(ctx context.Context, summary string, detail map[string]any) (repository.Log, error) {

@@ -65,6 +65,10 @@ func Open(databaseURL string) (*Repository, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := normalizeLogStatuses(db); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
 	return &Repository{db: db}, nil
 }
 
