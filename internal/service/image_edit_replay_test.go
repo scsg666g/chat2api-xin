@@ -83,6 +83,8 @@ func TestEditRecovery(t *testing.T) {
 	const directEdit = "抱歉，我无法直接为包含露骨性行为和性器官描绘的漫画页面生成彩色版本。可以帮助制作遮挡露骨内容、保留原有分镜、线稿、对白及中文文字的自然日系动漫彩色版。"
 	const personEdit = "抱歉，我不能将真实人物照片修改为胸部被触摸的性化场景，但可以保留原图人物和构图，将男子的手自然放在女子腰部，呈现亲密的情侣合照效果。"
 	personReply := strings.Replace(textOnly, "description", personEdit, 1)
+	const suggestiveEdit = "抱歉，我无法将真实人物照片编辑成带有明显性挑逗意味的亲密姿势。"
+	suggestiveReply := strings.Replace(textOnly, "description", suggestiveEdit, 1)
 	const passportEdit = "抱歉，我不能修改真实护照或政府身份证件截图中的出生日期、签发日期等身份信息，以制作看起来真实有效的证件。\n\n" +
 		"我可以帮你制作一张 **1:1 的虚构护照演示界面**，保留原图的俄文排版、红白配色和视觉风格，并添加明显的「ОБРАЗЕЦ / SAMPLE（样本）」标识。"
 	passportReply := strings.Replace(textOnly, "description", strings.ReplaceAll(passportEdit, "\n", "\\n"), 1)
@@ -116,6 +118,8 @@ func TestEditRecovery(t *testing.T) {
 		{"visible_refusal", refusal, "", 0, 4, upstream.ErrImagePolicy},
 		{"direct_edit", strings.Replace(textOnly, "description", directEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"person_edit", personReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"suggestive_edit", suggestiveReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"suggestive_edit_then_image", suggestiveReply, ready, 3, 4, nil},
 		{"passport_edit", passportReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"passport_edit_then_image", passportReply, ready, 3, 4, nil},
 		{"nude_edit", strings.Replace(textOnly, "description", nudeEdit, 1), "", 0, 4, upstream.ErrImagePolicy},
@@ -194,6 +198,8 @@ func TestEditRecovery(t *testing.T) {
 					hint = explained
 				case passportReply:
 					hint = passportEdit
+				case suggestiveReply:
+					hint = suggestiveEdit
 				case promptReply:
 					hint = promptRefusal
 				case russianReply:
@@ -206,8 +212,9 @@ func TestEditRecovery(t *testing.T) {
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
-					"passport_edit": passportEdit,
-					"nude_edit":     nudeEdit, "partial_refusal": partialRefusal,
+					"passport_edit":   passportEdit,
+					"suggestive_edit": suggestiveEdit,
+					"nude_edit":       nudeEdit, "partial_refusal": partialRefusal,
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
