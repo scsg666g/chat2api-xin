@@ -33,7 +33,7 @@ func (r imageReply) rejection() error {
 	switch {
 	case r.policy:
 		return chatgpt.ErrImagePolicy
-	case imageQuotaDenied(r.text):
+	case quotaOnlyReply(r.text):
 		return errImageQuotaText
 	case imageRefusal(r.text):
 		return chatgpt.ErrImagePolicy
@@ -64,8 +64,8 @@ func imageRefusal(text string) bool {
 	return false
 }
 
-// An apology is a prefix, never a verdict. Keep the stream check limited to
-// direct policy notices, and evaluate model explanations after the last recheck.
+// Keep stream checks limited to direct policy notices. Match apologies
+// anywhere in the reply only once the assistant's final text is confirmed.
 const (
 	apology               = `(?:非常|很)?抱歉[，,。!！\s]*`
 	refusalVerb           = `(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
@@ -170,12 +170,17 @@ func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	return chatgpt.ImageReplyText{}
 }
 
+// The explicit apology rule takes priority over quota wording in plain text.
+func quotaOnlyReply(text string) bool {
+	return !strings.Contains(text, "抱歉") && imageQuotaDenied(text)
+}
+
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
-	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
+	if !r.Assistant || r.Partial || r.Finish != "stop" || quotaOnlyReply(r.Text) {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+	return strings.Contains(text, "抱歉") || imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		refusedImageContent(text) || realPersonEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
@@ -207,7 +212,7 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 		return err
 	}
 	r := source.FinalReply()
-	if !r.Assistant || r.Partial || r.Status != "finished_successfully" || imageQuotaDenied(r.Text) {
+	if !r.Assistant || r.Partial || r.Status != "finished_successfully" || quotaOnlyReply(r.Text) {
 		return err
 	}
 	switch {

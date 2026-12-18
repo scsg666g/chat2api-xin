@@ -95,6 +95,8 @@ func TestEditRecovery(t *testing.T) {
 	const question = "我不能确定你要修改哪个区域，请标明位置。"
 	const readError = "抱歉，我无法读取图片，请重新上传。"
 	const unclear = "抱歉，我不能完成这项请求。"
+	const midApology = "图片暂时无法处理，很抱歉，请稍后再试。"
+	midReply := strings.Replace(textOnly, "description", midApology, 1)
 	const explained = "很抱歉，我不能完成这项编辑，因为这涉及露骨性内容。可以尝试其他构图。"
 	explainedReply := strings.Replace(textOnly, "description", explained, 1)
 	const promptRefusal = "抱歉，我无法根据这段露骨性暗示内容生成色情图片。"
@@ -129,8 +131,11 @@ func TestEditRecovery(t *testing.T) {
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
-		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImageNotGenerated},
-		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImagePolicy},
+		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImagePolicy},
+		{"mid_apology", midReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"mid_apology_then_image", midReply, ready, 3, 4, nil},
+		{"mid_apology_then_limit", midReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explained_apology", explainedReply, "", 0, 4, upstream.ErrImagePolicy},
 		{"apology_then_image", explainedReply, ready, 3, 4, nil},
 		{"prompt_refusal", promptReply, "", 0, 1, upstream.ErrImagePolicy},
@@ -194,6 +199,8 @@ func TestEditRecovery(t *testing.T) {
 				log := &CallLog{started: m.started, detail: map[string]any{}}
 				hint := "description"
 				switch tc.initial {
+				case midReply:
+					hint = midApology
 				case explainedReply:
 					hint = explained
 				case passportReply:
@@ -215,6 +222,7 @@ func TestEditRecovery(t *testing.T) {
 					"passport_edit":   passportEdit,
 					"suggestive_edit": suggestiveEdit,
 					"nude_edit":       nudeEdit, "partial_refusal": partialRefusal,
+					"read_error": readError, "unclear_apology": unclear, "mid_apology": midApology,
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
@@ -236,10 +244,6 @@ func TestEditRecovery(t *testing.T) {
 						wantMessage = "description"
 					case "clarification":
 						wantMessage = question
-					case "read_error":
-						wantMessage = readError
-					case "unclear_apology":
-						wantMessage = unclear
 					case "russian_unreadable":
 						wantMessage = unreadable
 					case "assistant_policy":
