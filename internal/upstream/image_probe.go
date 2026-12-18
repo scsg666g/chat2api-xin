@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -93,6 +94,14 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 	return nil
 }
 
+// A direct request to supply a reference. Do not match optional suggestions,
+// quoted text, or requests to upload a generated result to another site.
+var requestImageUpload = regexp.MustCompile(`(?i)^(?:(?:(?:很|非常)?抱歉[，,。\s]*)?请(?:先)?(?:重新|再次|再)?上传(?:一下)?(?:需要作为身份参考的|用作参考的|作为参考的)?(?:你|您)?的?(?:本人|个人|参考|原始)?(?:照片|原图|参考图|图片|图像)(?:[，,。！!；;\s]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)(?:[.,!\s]|$))`)
+
+func RequestsImageUpload(text string) bool {
+	return requestImageUpload.MatchString(strings.TrimSpace(text))
+}
+
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
@@ -106,6 +115,7 @@ type ImageProbe struct {
 	state         string
 	textKey       [32]byte
 	confirmedKey  [32]byte
+	uploadCheckAt time.Time
 	sawTask       bool
 	active        bool
 	processing    bool
@@ -127,8 +137,8 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	}
 	p.checks++
 	p.finalReply = false
-	previous := p.textKey
-	p.textKey = [32]byte{}
+	previous, checkAt := p.textKey, p.uploadCheckAt
+	p.textKey, p.uploadCheckAt = [32]byte{}, time.Time{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
@@ -154,7 +164,8 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.sawTask = p.sawTask || out.task || out.active
 	// An edit recheck must still point to the same message, even if its
 	// replacement has identical text. Keep diagnostic history independent.
-	p.finalReply = out.policyReply || (!p.sawTask && out.textKey != ([32]byte{}) && out.reply.Assistant &&
+	upload := out.textKey != ([32]byte{}) && RequestsImageUpload(out.reply.Text)
+	p.finalReply = out.policyReply || ((!p.sawTask || upload && out.task) && out.textKey != ([32]byte{}) && out.reply.Assistant &&
 		(p.confirmedKey == ([32]byte{}) || p.confirmedKey == out.textKey))
 	if p.confirmEmptyFour(raw, out, once) {
 		p.state = "状态 4 持续无图"
@@ -162,8 +173,15 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	}
 	if out.textKey != ([32]byte{}) {
 		switch {
-		case p.sawTask:
+		case p.sawTask && !(upload && out.task):
 			p.state = "已发现生成任务，等待图片"
+		case upload && p.sawTask && (previous != out.textKey || checkAt.IsZero() || time.Now().Before(checkAt)):
+			// Allow a late image or a changed message to supersede the hint.
+			if previous != out.textKey || checkAt.IsZero() {
+				checkAt = time.Now().Add(3 * time.Second)
+			}
+			p.textKey, p.uploadCheckAt = out.textKey, checkAt
+			p.state = "等待确认补图请求"
 		case previous == out.textKey:
 			p.confirmedKey = out.textKey
 			p.state = "上游仅返回文字，未生成图片"
@@ -244,6 +262,9 @@ func (p *ImageProbe) ConfirmedEmptyFour() string { return p.fourVerified }
 // Shorten only the next wait, never the generation deadline. Keep earlier
 // regular reads so a late image can still be returned immediately.
 func (p *ImageProbe) nextWait(seconds float64) time.Duration {
+	if !p.uploadCheckAt.IsZero() {
+		return max(0, time.Until(p.uploadCheckAt))
+	}
 	if p.textKey != ([32]byte{}) {
 		// Even with an initial wait of zero, do not confirm the same instant.
 		return time.Second

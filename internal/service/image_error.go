@@ -74,6 +74,10 @@ func (e *ImageError) defaultMessage() string {
 		return "当前模型不支持请求的图片能力"
 	case "invalid_image_request":
 		return "图片请求参数无效，请检查参考图片及请求参数"
+	case "image_generation_unavailable":
+		return "当前会话暂时无法生成或编辑图片"
+	case "image_reference_unavailable":
+		return "已收到参考图，但模型未能使用，请稍后重试"
 	case "image_not_generated":
 		return "上游仅返回文字，未生成图片"
 	case "upstream_prepare_rejected":

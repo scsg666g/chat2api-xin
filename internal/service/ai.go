@@ -344,7 +344,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
 				if failure.Assistant {
 					stream.Finish, stream.Status = "stop", "finished_successfully"
-					signal := (imageReply{prompt: request.Prompt}).classifyFinalText(failure.Message, stream, failure.Signal)
+					signal := (imageReply{prompt: request.Prompt, reference: hasReferenceImages}).classifyFinalText(failure.Message, stream, failure.Signal)
 					err = withImageReply(signal, failure.Message, "AI 最终回复")
 				} else {
 					err = withBusinessReply(failure.Signal, failure.Message)
@@ -466,6 +466,16 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		imageErr := newImageError(err)
+		if imageErr.Code == "image_generation_unavailable" || imageErr.Code == "image_reference_unavailable" || imageErr.Code == "invalid_image_reference" {
+			route, model := "web", s.config.DefaultModel
+			if codex {
+				route, model = "codex", p.settings.CodexImageModel
+			}
+			callLog.Add("生图能力与参考图核对", map[string]any{
+				"position": index, "image_route": route, "upstream_image_model": model,
+				"reference_count": len(request.Images), "error_code": imageErr.Code,
+			})
+		}
 		imageErr.confirmedFour = confirmedFour
 		if imageErr.Type == "invalid_request_error" || imageErr.Code == "image_not_generated" {
 			neutralID = account.ID
@@ -573,6 +583,10 @@ func newImageError(err error) *ImageError {
 		}
 	}
 	switch {
+	case errors.Is(err, errImageUnavailable):
+		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_generation_unavailable"}
+	case errors.Is(err, errReferenceUnavailable):
+		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_reference_unavailable"}
 	case errors.Is(err, chatgpt.ErrImageNotGenerated):
 		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_not_generated"}
 	case errors.Is(err, chatgpt.ErrImageCapability):
@@ -617,6 +631,7 @@ func imageRetryable(err *ImageError) bool {
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
+		"image_generation_unavailable", "image_reference_unavailable",
 		"invalid_image_request", "image_not_generated", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
 		return false
 	default:

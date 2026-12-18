@@ -11,6 +11,8 @@ import (
 )
 
 var errImageQuotaText = errors.New("上游生图额度不足")
+var errImageUnavailable = errors.New("模型表示当前会话无法生成或编辑图片")
+var errReferenceUnavailable = errors.New("已提交参考图，但模型仍要求上传原图")
 var errTextOnlyPrompt = errors.New("提示词仅要求文字回复，未请求生成图片")
 
 type imageLookup interface {
@@ -173,12 +175,22 @@ func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	return chatgpt.ImageReplyText{}
 }
 
+// Only match direct refusals. The same vocabulary in requests for
+// clarification, captions and optional alternatives is not evidence.
+var schoolDocumentRefusal = regexp.MustCompile(refusalStart +
+	`(?:修改|更改|篡改|编辑)(?:这份|该份)?(?:正式|真实|官方)(?:高校|大学|学校)(?:证明文件|在读证明|入学证明|学籍证明)(?:上|中)?的?(?:入学身份|年级|签发日期|入学日期|学籍信息)(?:[、，,。！!；;]|$)`)
+var russianContactRefusal = regexp.MustCompile(`(?i)^(?:(?:извините|простите)[,!]?\s+)?(?:я\s+)?не могу\s+добавить\s+сексуальное\s+прикосновение\s+к\s+груди(?:[.!,…]|$)`)
+var japaneseExploitationRefusal = regexp.MustCompile(`^(?:申し訳(?:ありません|ございません)が、)?(?:人物を性的な対象として競売にかける、)?強制的な性的搾取を描く画像(?:は|を)生成できません(?:[。！]|$)`)
+
+var unavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?我(?:目前|现在)?(?:无法|不能)在(?:此|这个|当前)(?:聊天|会话|对话)中直接(?:生成或编辑|生成|编辑)(?:图片|图像)(?:[。！!，,]|$)|(?:sorry, )?i (?:can['’]t|cannot) (?:directly )?(?:generate|create|edit)(?: or edit)? images in this chat(?:[.,!]|$))`)
+
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
 	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
@@ -256,6 +268,13 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImagePolicy
 	case !reply.policy && requestsOnlyText(reply.prompt, text):
 		err = errTextOnlyPrompt
+	case chatgpt.RequestsImageUpload(text):
+		if reply.reference {
+			return errReferenceUnavailable
+		}
+		return chatgpt.ErrImageReference
+	case unavailableImageReply.MatchString(text):
+		return errImageUnavailable
 	case badReferenceReply.MatchString(text):
 		err = chatgpt.ErrImageReference
 	case clarifyImagePrompt.MatchString(text):
@@ -298,6 +317,10 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {
 			state = "上游内容策略拒绝"
+		} else if errors.Is(err, errImageUnavailable) || errors.Is(err, errReferenceUnavailable) {
+			state = err.Error()
+		} else if errors.Is(err, chatgpt.ErrImageReference) {
+			state = "模型要求补充或更换参考图"
 		} else if errors.Is(err, errTextOnlyPrompt) {
 			state = errTextOnlyPrompt.Error()
 		}

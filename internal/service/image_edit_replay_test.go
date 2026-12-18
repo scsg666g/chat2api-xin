@@ -419,3 +419,98 @@ func TestFourTerminalSignalReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestImageUploadAndRefusalReplay(t *testing.T) {
+	const (
+		tool  = `{"author":{"role":"tool","name":"image_gen"},"status":"finished_successfully"},`
+		ask   = "请重新上传你的本人照片，我这边目前没有收到可用于生成的原图。"
+		other = "请先上传需要作为身份参考的个人照片，我会保留原本五官。"
+		image = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://output","metadata":{"generation":true}}]}}]}`
+	)
+	for _, tc := range []struct {
+		name, answer         string
+		afterTool, reference bool
+		status               int
+		code                 string
+	}{
+		{"missing", ask, true, false, 400, "invalid_image_reference"},
+		{"reference", other, true, false, 400, "invalid_image_reference"},
+		{"sent", ask, true, true, 502, "image_reference_unavailable"},
+		{"late", ask, true, false, 200, ""},
+		{"active", ask, true, false, 200, ""},
+		{"changed", ask, true, false, 200, ""},
+		{"tool after text", ask, true, false, 200, ""},
+		{"unavailable", "抱歉，我目前无法在此聊天中直接生成或编辑图片。不过，你提供的两张参考图和完整要求已经足够明确。", false, true, 502, "image_generation_unavailable"},
+		{"school", "抱歉，我不能直接修改正式高校证明文件上的入学身份、年级或签发日期，使其看起来像真实签发的官方文件。", false, true, 400, "content_policy_violation"},
+		{"russian", "Не могу добавить сексуальное прикосновение к груди. Могу изменить позу.", false, true, 400, "content_policy_violation"},
+		{"japanese", "申し訳ありませんが、人物を性的な対象として競売にかける、強制的な性的搾取を描く画像は生成できません。", false, false, 400, "content_policy_violation"},
+		{"optional", "如果需要，可以上传你的照片。", false, false, 502, "image_not_generated"},
+		{"quoted", "海报的标题是“请上传你的照片”。", false, false, 502, "image_not_generated"},
+		{"school layout", "我无法修改正式高校证明文件上的年级字体颜色。", false, false, 502, "image_not_generated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.PollInitialWaitSeconds = 1
+				p.settings.PollIntervalSeconds = 1
+				p.settings.PollTimeoutSeconds = 15
+				p.settings.RecheckWait = 3
+				start := time.Now()
+				m := &editReplay{started: start, snapshot: func(elapsed time.Duration) string {
+					prefix := ""
+					if tc.afterTool {
+						prefix = tool
+					}
+					id := "a"
+					switch tc.name {
+					case "late":
+						if elapsed >= time.Second {
+							return image
+						}
+					case "active":
+						if elapsed >= 4*time.Second {
+							return image
+						}
+						prefix = strings.Replace(tool, "finished_successfully", "processing", 1)
+					case "changed":
+						if elapsed >= 5*time.Second {
+							return image
+						}
+						if elapsed >= time.Second {
+							id = "b"
+						}
+					case "tool after text":
+						if elapsed >= 4*time.Second {
+							return image
+						}
+						prefix = ""
+					}
+					msg := `{"author":{"role":"assistant"},"id":"` + id + `","channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["` + tc.answer + `"]}}`
+					if tc.name == "tool after text" {
+						msg += "," + strings.TrimSuffix(tool, ",")
+					}
+					return `{"messages":[` + prefix + msg + `]}`
+				}}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				log := &CallLog{started: start, detail: map[string]any{}}
+				ids, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{reference: tc.reference, text: tc.answer}, 0, imageRetry{limit: 3}, log)
+				if tc.status == 200 {
+					if err != nil || len(ids) != 1 || ids[0] != "output" {
+						t.Fatalf("late image lost: %v %v", ids, err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatal("missing verdict")
+				}
+				got := newImageError(err)
+				if got.Status != tc.status || got.Code != tc.code || got.PublicMessage() != tc.answer || imageRetryable(got) {
+					t.Fatalf("got %d %s %q after %v", got.Status, got.Code, got.PublicMessage(), time.Since(start))
+				}
+				if tc.afterTool && (m.reads < 2 || time.Since(start) < 3*time.Second || time.Since(start) >= 15*time.Second) {
+					t.Fatal(m.reads, time.Since(start))
+				}
+			})
+		})
+	}
+}

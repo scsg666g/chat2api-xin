@@ -1765,6 +1765,7 @@ const LOG_FIELDS = {
   duration_ms: "耗时（毫秒）",
   endpoint: "调用地址",
   error: "失败原因",
+  image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
   error_code: "错误代码",
   error_param: "错误参数", public_message: "返回提示", message_source: "提示来源",
   previous_account_email: "前一次上游账号",
@@ -1785,6 +1786,7 @@ const LOG_FIELDS = {
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
   image_temp_storage_full: "上传临时空间不足", image_temp_storage_error: "临时文件读写失败", image_upload_too_large: "上传内容过大",
+  image_generation_unavailable: "当前会话无法生图", image_reference_unavailable: "模型未能使用参考图",
   invalid_image_reference: "参考图片无效", invalid_image_prompt: "提示词无效", image_capability_mismatch: "模型不支持该图片能力",
   image_rate_limited: "上游图片限流", invalid_image_request: "图片参数错误", image_not_generated: "仅返回文字，未生成图片", image_stream_error: "上游图片任务异常", upstream_image_poll_rate_limited: "查询图片限流",
   admin_cancelled: "管理员取消", request_context_cancelled: "连接或上下文取消", request_deadline_exceeded: "调用方截止时间已到",

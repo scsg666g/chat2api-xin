@@ -139,6 +139,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	var toolErr error
 	var unfinished bool
 	var imageToolDone bool
+	var uncertainTool bool
 	// An unrecognized error is not a refusal, but is unsafe for a quick verdict.
 	four := detail["async_status"] == float64(4)
 	var unknown string
@@ -181,6 +182,9 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			out.info.role = "其他"
 		}
 		if tool || role == "tool" || imageToolName(recipient) {
+			if m["status"] != "finished_successfully" {
+				uncertainTool = true
+			}
 			out.info.tool = "未提供状态"
 			if s, ok := m["status"].(string); ok {
 				out.info.tool = safeImageStatus(s)
@@ -299,8 +303,16 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		out.state, out.err = "图片工具执行终止", toolErr
 	case out.task:
 		out.state = "工具消息尚无生成图片"
-	case !unfinished:
-		if text := finalImageText(last); text != "" {
+	}
+	// A completed helper tool can precede a final request for a missing
+	// photo. Never treat an earlier reply or an unresolved tool as final.
+	if !unfinished && !out.active && len(out.ids) == 0 && out.err == nil && reply.Assistant {
+		text := finalImageText(last)
+		if out.task && (uncertainTool || out.info.role != "assistant" || !RequestsImageUpload(text) ||
+			detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true) {
+			return out
+		}
+		if text != "" {
 			id, _ := last["id"].(string)
 			out.textKey = sha256.Sum256([]byte(id + "\x00" + text))
 			out.state = "纯文字回复待确认"
