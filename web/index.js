@@ -1709,6 +1709,9 @@ const LOG_STATUS = {
 function imageEventTitle(event) {
   const d = event.detail;
   const prefix = d?.position != null ? `图片 ${d.position + 1} · ` : "";
+  if (event.message === "图片查询结束" && d?.async_4_signal && d.error_code && d.async_value === "4" && d.async_type === "number") {
+    return `${prefix}状态 4 · ${d.async_4_signal} · ${imageReasons[d.error_code] || d.lookup_state}`;
+  }
   if (d?.lookup_source === "延长轮询") {
     const result = d.error_code ? (imageReasons[d.error_code] || d.lookup_state) : "已获取图片";
     return `${prefix}延长轮询 · ${result} · ${monitorSeconds(d.extension_ms)}`;
@@ -1725,6 +1728,8 @@ const LOG_FIELDS = {
   upstream_phase: "上游最后阶段", upstream_phase_ms: "最后阶段耗时（毫秒）", upstream_first_data_ms: "对话开始至首包（毫秒）",
   upstream_last_data_at: "最近收数时间（毫秒时间戳）", upstream_idle_ms: "最后收数至结束（毫秒）",
   async_4_decision: "状态 4 快速确认判断",
+  async_4_signal: "状态 4 异常来源", async_4_confirmed: "状态 4 无图确认", reference_index: "参考图序号",
+  retry_reason: "重试判断依据",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
   async_path: "异步状态轨迹", async_4_reads: "数字 4 观测次数", async_4_first_ms: "首次查询至出现 4（毫秒）",
@@ -2266,7 +2271,7 @@ Alpine.data("settings", () => ({
   imageSwitches: [
     ["image_async_4_quick_confirm", "状态 4 快速确认", "状态从 3 变为 4 且生图工具已结束、未发现图片时，5 秒后再次确认。仍无图则按轮询超时结束本轮，不再额外复查。"],
     ["image_poll_recheck", "超时后原会话复查", "未延长的超时轮次复查一次。开启智能轮询时，临时查询故障也可复查一次。"],
-    ["image_shared_retries", "多图共享重试限制", "仅同一请求中的多张图共享额度。创作台拆分的单图任务独立计算。"],
+    ["image_shared_retries", "多图共享重试限制", "同一请求的多张图共享重试额度。开启状态 4 快速确认后，多张持续无图时先重试一张，验证仍无图则停止同类重试。独立任务分别计算。"],
     ["image_api_partial", "API 允许部分成功"],
     ["image_task_partial", "创作台允许部分成功"],
   ],

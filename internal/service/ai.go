@@ -67,6 +67,7 @@ type ImageResult struct {
 	RevisedPrompt string
 }
 type ImageError struct {
+	confirmedFour  string
 	Err            error
 	Status         int
 	Type           string
@@ -323,6 +324,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
 	var data []byte
 	var downloadMS int64
+	var confirmedFour string
 	conversationID := ""
 	prompt := p.upstreamPrompt(request)
 	if codex {
@@ -394,7 +396,11 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("上游对话已结束", timing)
 			var ids []string
 			reply := imageReply{text: policyText.String(), policy: streamPolicy, reference: hasReferenceImages}
-			ids, err = p.resolveImage(ctx, client.ImageProbe(conversationID), reply, index, retry, callLog)
+			probe := client.ImageProbe(conversationID)
+			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
+			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
+				confirmedFour = probe.ConfirmedEmptyFour()
+			}
 			if errors.Is(err, errImageQuotaText) {
 				until := imageQuotaReset(policyText.String(), time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
 				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
@@ -432,7 +438,8 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		imageErr := newImageError(err)
-		if imageErr.Code == "content_policy_violation" || imageErr.Code == "image_not_generated" {
+		imageErr.confirmedFour = confirmedFour
+		if imageErr.Code == "content_policy_violation" || imageErr.Code == "image_not_generated" || imageErr.Code == "invalid_image_request" {
 			neutralID = account.ID
 		}
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
@@ -474,6 +481,22 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	plan, stop := s.imagePlan(ctx, callLog, request.Count)
 	defer stop()
+	// Web uploads require locally readable dimensions. Codex accepts raw
+	// bytes and may support formats outside the registered Go decoders.
+	if len(request.Images) > 0 && !slices.Contains(callLog.identity.Routes, "codex") {
+		for i, data := range request.Images {
+			if cause := context.Cause(plan.generate); cause != nil {
+				return plan.finish(callLog, request.Count, nil, ImageContextError(cause))
+			}
+			if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+				callLog.Add("参考图格式校验失败", map[string]any{"reference_index": i + 1})
+				return plan.finish(callLog, request.Count, nil, &ImageError{
+					Status: 422, Type: "invalid_request_error", Code: "invalid_image_request", Param: "image",
+					Err: fmt.Errorf("第 %d 张参考图无法识别，请检查图片格式或文件是否损坏", i+1),
+				})
+			}
+		}
+	}
 	request.Images = applyMasks(request.Images, request.Masks)
 	results, first := plan.run(request.Count, callLog, func(ctx context.Context, index int, attempted map[string]bool, retry imageRetry, left *int) (ImageResult, bool, *ImageError) {
 		return s.generateImage(ctx, request, callLog, index, attempted, retry, plan, left)

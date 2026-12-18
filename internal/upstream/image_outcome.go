@@ -16,7 +16,9 @@ type imageObservation struct {
 	active      bool
 	processing  bool
 	fourBlock   string
+	fourSignal  string
 	fourPending bool
+	finalError  bool
 	textKey     [sha256.Size]byte
 }
 
@@ -96,6 +98,22 @@ func (out *imageObservation) collectPointers(content map[string]any, fromTool bo
 	}
 }
 
+// Only bounded labels leave the probe. An opaque error flag is not evidence
+// of a policy refusal, a bad parameter, or a failed tool.
+func fourErrorLabel(source string, err error) string {
+	switch err {
+	case ErrImagePolicy:
+		return source + "：内容策略拒绝"
+	case ErrImageInput:
+		return source + "：参数无效"
+	case ErrImageRateLimit:
+		return source + "：请求受限"
+	case ErrImageStream:
+		return source + "：工具执行终止"
+	}
+	return source + "：未分类错误"
+}
+
 func inspectImageTurn(detail map[string]any) imageObservation {
 	msgs := conversationMessages(detail)
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -118,9 +136,13 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	var unfinished bool
 	var imageToolDone bool
 	// An unrecognized error is not a refusal, but is unsafe for a quick verdict.
-	ambiguous := detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true
+	four := detail["async_status"] == float64(4)
+	var unknown string
+	if four && (detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true) {
+		unknown = "会话"
+	}
 	seen := map[string]bool{}
-	for _, m := range msgs {
+	for i, m := range msgs {
 		author, _ := m["author"].(map[string]any)
 		meta, _ := m["metadata"].(map[string]any)
 		content, _ := m["content"].(map[string]any)
@@ -128,13 +150,23 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		recipient, _ := m["recipient"].(string)
 		role := imageRole(m)
 		tool := meta["image_gen_async"] == true || imageToolName(name)
-		if detail["async_status"] == float64(4) {
+		if four {
 			if tool || imageToolName(recipient) {
 				imageToolDone = m["status"] == "finished_successfully"
 			}
+			out.finalError = i == len(msgs)-1 && role == "assistant" && m["end_turn"] == true &&
+				m["status"] == "finished_successfully" && meta["is_error"] == true
 			for _, src := range []map[string]any{m, meta} {
-				if src["is_error"] == true || src["error"] != nil || src["error_code"] != nil || imageSignal(src) != nil {
-					ambiguous = true
+				if unknown != "" || (src["is_error"] != true && src["error"] == nil && src["error_code"] == nil && imageSignal(src) == nil) {
+					continue
+				}
+				switch {
+				case tool || imageToolName(recipient):
+					unknown = "生图工具"
+				case role == "assistant" && !out.finalError:
+					unknown = "助手消息"
+				case role != "assistant":
+					unknown = "其他消息"
 				}
 			}
 		}
@@ -187,19 +219,31 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	}
 	rootErr := imageSignal(detail)
 	assistantErr := imageAssistantError(last)
-	if detail["async_status"] == float64(4) {
+	if four {
+		switch {
+		case rootErr != nil:
+			out.fourSignal = fourErrorLabel("会话", rootErr)
+		case toolErr != nil:
+			out.fourSignal = fourErrorLabel("生图工具", toolErr)
+		case assistantErr != nil:
+			out.fourSignal = fourErrorLabel("助手终态", assistantErr)
+		case unknown != "":
+			out.fourSignal = fourErrorLabel(unknown, nil)
+		case out.finalError:
+			out.fourSignal = fourErrorLabel("助手终态", nil)
+		}
 		switch {
 		case len(out.ids) > 0:
 			out.fourBlock = "已获取生成图片"
 		case out.info.pointer || out.info.generation:
 			out.fourBlock = "存在图片指针或生成标记"
-		case rootErr != nil || toolErr != nil || assistantErr != nil || ambiguous:
-			out.fourBlock = "存在异常信号"
 		case out.processing:
 			out.fourBlock = "图片工具仍在处理"
-			out.fourPending = true
+			out.fourPending = out.fourSignal == ""
 		case unfinished:
 			out.fourBlock = "仍有未完成的消息"
+		case rootErr != nil || toolErr != nil || assistantErr != nil || unknown != "":
+			out.fourBlock = out.fourSignal
 		case !imageToolDone:
 			out.fourBlock = "未确认图片工具已完成"
 		case out.info.tool != "finished_successfully":
@@ -213,6 +257,17 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		out.state, out.err = "上游明确拒绝", rootErr
 	case toolErr != nil && toolErr != ErrImageStream:
 		out.state, out.err = "上游明确拒绝", toolErr
+	case four && (out.processing || out.info.pointer):
+		// A live tool or pending output can outlast an assistant reply.
+		if out.processing {
+			out.state = "工具处理中"
+		}
+	case four && out.finalError && assistantErr != nil:
+		out.state, out.err = "上游明确拒绝", assistantErr
+	case four && toolErr == ErrImageStream && !unfinished:
+		out.state, out.err = "图片工具执行终止", toolErr
+	case four && out.fourSignal != "":
+		out.state = out.fourSignal
 	case out.active:
 		if out.processing {
 			out.state = "工具处理中"

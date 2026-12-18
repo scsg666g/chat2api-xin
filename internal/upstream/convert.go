@@ -244,7 +244,7 @@ func readConversationSSEWithMessage(reader io.Reader, delta func(string) error, 
 func imageMetadata(data []byte) (int, int, string, error) {
 	metadata, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", fmt.Errorf("参考图格式无法识别或文件损坏：%w", ErrImageInput)
 	}
 	if format == "jpg" {
 		format = "jpeg"

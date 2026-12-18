@@ -39,6 +39,7 @@ type imagePlan struct {
 	partial  bool
 	arrived  time.Time
 	shared   *imageRetryPool
+	batch    *imageBatch
 }
 
 func (s *AIService) imagePlan(ctx context.Context, log *CallLog, count int) (imagePlan, func()) {
@@ -165,6 +166,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 	left := retry.limit
 	if p.shared != nil {
 		defer func() {
+			p.batch.finish(index, nil, false)
 			if retry.number == 0 {
 				p.shared.release()
 			}
@@ -175,6 +177,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			return ImageResult{}, ImageContextError(cause)
 		}
 		result, again, err := attempt(p.generate, index, attempted, retry, &left)
+		p.batch.finish(index, err, err == nil)
 		if err == nil {
 			result.Position = index
 			return result, nil
@@ -189,7 +192,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			log.Add("图片轮询超时", map[string]any{"position": index, "error_code": err.Code})
 			retry.polls++
 		}
-		if !again {
+		if !again || !imageRetryable(err) {
 			return ImageResult{}, err
 		}
 		// One chance for opaque 400/422 responses. Repeating the same client
@@ -207,6 +210,18 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		if time.Until(end) >= minimum {
 			if e := delayRetry(p.generate, retry.number); e != nil {
 				return ImageResult{}, ImageContextError(e)
+			}
+		}
+		if p.batch != nil && err.confirmedFour != "" && time.Until(end) >= minimum {
+			decision := p.batch.verify(p.generate, index, err.confirmedFour, end.Add(-minimum-time.Second))
+			if cause := context.Cause(p.generate); cause != nil {
+				return ImageResult{}, ImageContextError(cause)
+			}
+			if decision != "" {
+				log.Add(decision, map[string]any{"position": index, "retry_reason": err.confirmedFour, "error_code": err.Code})
+			}
+			if decision == stopEmptyRetry {
+				return ImageResult{}, err
 			}
 		}
 		if time.Until(end) < minimum {
@@ -233,31 +248,28 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageResult, *ImageError) {
 	// The attempt closure also reads this plan when deciding how much of
 	// the deadline to reserve. Publish the same pool before workers start.
-	p.shared = nil
+	p.shared, p.batch = nil, nil
+	slots := make(chan struct{}, parallelImagesPerRequest)
 	if count > 1 && p.settings.SharedRetries {
 		limit := p.settings.MultiRetries
 		if limit == 0 {
 			limit = count
 		}
 		p.shared = &imageRetryPool{left: limit, pending: count}
+		p.batch = &imageBatch{slots: slots}
 	}
 	items := make([]ImageResult, count)
 	failures := make([]*ImageError, count)
 	// Bound concurrent generations independently of the requested output count.
 	// Workers share the original deadline, retry pool and ordered result slots.
-	jobs := make(chan int, count)
-	for i := range count {
-		jobs <- i
-	}
-	close(jobs)
 	var group sync.WaitGroup
-	for range min(count, parallelImagesPerRequest) {
+	for i := range count {
+		slots <- struct{}{}
 		group.Go(func() {
-			for i := range jobs {
-				items[i], failures[i] = p.one(i, log, attempt)
-				if e := failures[i]; e != nil {
-					log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
-				}
+			defer func() { <-slots }()
+			items[i], failures[i] = p.one(i, log, attempt)
+			if e := failures[i]; e != nil {
+				log.Add("单图失败", map[string]any{"position": i, "error_code": e.Code})
 			}
 		})
 	}
@@ -285,6 +297,9 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 	detail := map[string]any{"urls": urls, "requested_count": count, "saved_count": len(results), "total_ms": time.Since(p.arrived).Milliseconds()}
 	if err != nil {
 		detail["error"], detail["error_code"], detail["http_status"] = err.Error(), err.Code, err.Status
+		if err.Param != nil {
+			detail["error_param"] = err.Param
+		}
 		if err.AccountEmail != "" {
 			detail["account_email"] = err.AccountEmail
 		}

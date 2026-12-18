@@ -226,3 +226,62 @@ func TestAsync4QuickConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestFourTerminalSignalReplay(t *testing.T) {
+	const call = `{"author":{"role":"assistant"},"recipient":"image_gen.text2im","status":"finished_successfully"}`
+	const final = `{"author":{"role":"assistant"},"status":"finished_successfully","end_turn":true,"metadata":{"is_error":true,"error_code":"private-value"}}`
+	const running = `{"author":{"role":"tool","name":"image_gen"},"status":"in_progress"}`
+	const result = `{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://output","metadata":{"generation":true}}]}}`
+	const four = `{"async_status":4,"messages":[` + call + "," + final + "]}"
+	for _, tc := range []struct {
+		name, first, last string
+		want              error
+		verified          bool
+	}{
+		{"opaque", four, four, upstream.ErrImagePollTimeout, true},
+		{"stream refusal", four, four, upstream.ErrImagePolicy, true},
+		{"late result wins", four, `{"async_status":4,"messages":[` + result + "]}", nil, false},
+		{"disabled", four, four, upstream.ErrImagePollTimeout, false},
+		{"opaque late result", four, `{"async_status":4,"messages":[` + result + "]}", nil, false},
+		{"input", strings.Replace(four, "private-value", "invalid_image", 1), "", upstream.ErrImageInput, false},
+		{"policy", strings.Replace(four, "private-value", "content_filter", 1), "", upstream.ErrImagePolicy, false},
+		{"limit", strings.Replace(four, "private-value", "rate_limit_error", 1), "", upstream.ErrImageRateLimit, false},
+		{"tool stopped", `{"async_status":4,"messages":[{"author":{"role":"tool","name":"image_gen"},"status":"failed"}]}`, "", upstream.ErrImageStream, false},
+		{"root input", `{"async_status":4,"error_code":"invalid_image","messages":[` + running + "]}", "", upstream.ErrImageInput, false},
+		{"running", `{"async_status":4,"messages":[` + running + "," + strings.Replace(final, "private-value", "content_filter", 1) + "]}", `{"async_status":4,"messages":[` + result + "]}", nil, false},
+		{"pending pointer", strings.Replace(four, call, strings.Replace(result, `"generation":true`, `"generation":false`, 1), 1), `{"async_status":4,"messages":[` + result + "]}", nil, false},
+		{"transition", four, `{"async_status":3}`, upstream.ErrImagePollTimeout, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds, p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 5, 5, 15, 5
+				p.settings.Async4QuickConfirm = tc.name != "disabled"
+				m := &editReplay{started: time.Now(), snapshot: func(elapsed time.Duration) string {
+					if elapsed == 0 {
+						return `{"async_status":3}`
+					}
+					if elapsed >= 25*time.Second && tc.last != "" {
+						return tc.last
+					}
+					return tc.first
+				}}
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
+				defer cancel()
+				probe := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings).ImageProbe("edit")
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				reply := imageReply{text: "test", policy: tc.name == "stream refusal" || tc.name == "late result wins"}
+				ids, err := p.resolveImage(ctx, probe, reply, 0, imageRetry{limit: 3}, log)
+				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if tc.name == "stream refusal" && d["error_code"] != "content_policy_violation" {
+					t.Fatal(d)
+				}
+				if !errors.Is(err, tc.want) || (probe.ConfirmedEmptyFour() != "") != tc.verified || (err == nil && len(ids) != 1) ||
+					(tc.verified && (d["async_4_signal"] != "助手终态：未分类错误" || time.Since(m.started) != 25*time.Second)) ||
+					(tc.last == "" && (m.reads != 2 || imageRetryable(newImageError(err)))) {
+					t.Fatal(ids, err, m.reads, d)
+				}
+			})
+		})
+	}
+}

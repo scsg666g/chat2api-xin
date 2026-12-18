@@ -69,6 +69,12 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	var timeoutState, decision string
 	var active, processing bool
 	defer func() {
+		// An explicit stream refusal may have been deferred while the tool
+		// was active. Give late images priority, but don't retry a refusal
+		// as an ordinary empty poll once the original lookup is exhausted.
+		if reply.policy && len(ids) == 0 && errors.Is(err, chatgpt.ErrImagePollTimeout) && ctx.Err() == nil {
+			err = chatgpt.ErrImagePolicy
+		}
 		checks, state := probe.Stats()
 		if errors.Is(err, chatgpt.ErrImagePolicy) {
 			state = "上游内容策略拒绝"

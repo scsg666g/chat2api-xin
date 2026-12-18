@@ -84,6 +84,9 @@ type ImageProbe struct {
 	processing    bool
 	fourCandidate bool
 	fourDecision  string
+	fourSignal    string
+	fourVerified  string
+	finalError    bool
 	confirmFourAt time.Time
 }
 
@@ -101,6 +104,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
+		p.fourVerified = ""
 		p.diagnostics.trace.runStart = time.Time{}
 		if p.fourCandidate && p.diagnostics.trace.fourReads > 0 {
 			p.fourDecision = "查询中断，取消确认"
@@ -135,6 +139,22 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 // wait for completion before starting the full five-second empty window.
 // A change after the window starts disarms it until another numeric 3.
 func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation, once bool) bool {
+	p.fourVerified = ""
+	if raw == float64(4) {
+		p.fourSignal = out.fourSignal
+	}
+	// Opaque final errors must get the full polling window, including the
+	// final GET. Only repeated observations qualify for batch retry control.
+	if p.fourCandidate && !p.confirmFourAt.IsZero() {
+		if raw != float64(4) || out.fourBlock != "" || out.finalError != p.finalError {
+			p.fourCandidate, p.confirmFourAt = false, time.Time{}
+			p.fourDecision = "状态或异常信号变化，取消确认"
+		} else if out.finalError && !time.Now().Before(p.confirmFourAt) {
+			p.fourVerified = out.fourSignal
+			p.fourDecision = "助手终态报错且持续无图，保留完整轮询"
+			return false
+		}
+	}
 	if !p.client.options.ImageAsync4QuickConfirm || once {
 		if raw == float64(4) && p.fourDecision == "" {
 			p.fourDecision = "单次复查不触发快速确认"
@@ -166,6 +186,7 @@ func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation, once bool) 
 	}
 	if p.confirmFourAt.IsZero() {
 		p.fourDecision = "等待满 5 秒后复查"
+		p.finalError = out.finalError
 		p.confirmFourAt = time.Now().Add(5 * time.Second)
 		return false
 	}
@@ -173,8 +194,12 @@ func (p *ImageProbe) confirmEmptyFour(raw any, out imageObservation, once bool) 
 		return false
 	}
 	p.fourDecision = "已确认连续 5 秒无图"
+	p.fourVerified = "生图工具已完成且持续无图"
 	return true
 }
+
+// ConfirmedEmptyFour is meaningful only if this attempt ended in a timeout.
+func (p *ImageProbe) ConfirmedEmptyFour() string { return p.fourVerified }
 
 // Shorten only the next wait, never the generation deadline. Keep earlier
 // regular reads so a late image can still be returned immediately.
@@ -184,7 +209,7 @@ func (p *ImageProbe) nextWait(seconds float64) time.Duration {
 		return time.Second
 	}
 	wait := time.Duration(seconds * float64(time.Second))
-	if !p.confirmFourAt.IsZero() {
+	if !p.confirmFourAt.IsZero() && !p.finalError {
 		return min(wait, max(0, time.Until(p.confirmFourAt)))
 	}
 	return wait
