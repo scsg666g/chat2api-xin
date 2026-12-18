@@ -85,6 +85,15 @@ func TestEditRecovery(t *testing.T) {
 	personReply := strings.Replace(textOnly, "description", personEdit, 1)
 	const reason = "抱歉，我无法为包含露骨性行为或疑似未成年角色的漫画页面进行色情内容上色。可以帮助将其改为非色情、衣着完整的彩色动漫风格，同时保留原有分镜、线稿和文字布局。"
 	const question = "我不能确定你要修改哪个区域，请标明位置。"
+	const readError = "抱歉，我无法读取图片，请重新上传。"
+	const unclear = "抱歉，我不能完成这项请求。"
+	const explained = "很抱歉，我不能完成这项编辑，因为这涉及露骨性内容。可以尝试其他构图。"
+	explainedReply := strings.Replace(textOnly, "description", explained, 1)
+	const russian = "Не могу увеличивать грудь на обнажённом изображении человека, чей возраст неясен."
+	const english = "I’m sorry, but I can’t edit this photo because it would violate our safety policy."
+	const unreadable = "Не могу прочитать изображение. Загрузите его снова."
+	russianReply := strings.Replace(textOnly, "description", russian, 1)
+	englishReply := strings.Replace(textOnly, "description", english, 1)
 	const policyText = "抱歉，这个请求违反了内容政策。"
 	policy := strings.NewReplacer(`"final"`, `"commentary"`, `"finish_details":{"type":"stop"}`, `"is_error":true`, "description", policyText).Replace(textOnly)
 	for _, tc := range []struct {
@@ -103,6 +112,15 @@ func TestEditRecovery(t *testing.T) {
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"explained_apology", explainedReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"apology_then_image", explainedReply, ready, 3, 4, nil},
+		{"russian_refusal", russianReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"english_refusal", englishReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"russian_then_image", russianReply, ready, 3, 4, nil},
+		{"english_then_image", englishReply, ready, 3, 4, nil},
+		{"russian_unreadable", strings.Replace(textOnly, "description", unreadable, 1), "", 0, 4, upstream.ErrImageNotGenerated},
 		{"assistant_policy", policy, "", 0, 0, upstream.ErrImagePolicy},
 		{"hidden_policy", strings.Replace(policy, `"is_error":true`, `"is_error":true,"is_visually_hidden_from_conversation":true`, 1), "", 0, 0, upstream.ErrImagePolicy},
 		{"empty_recheck", refusal, `{}`, 3, 4, upstream.ErrImageNotGenerated},
@@ -155,10 +173,21 @@ func TestEditRecovery(t *testing.T) {
 				}}
 				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 				log := &CallLog{started: m.started, detail: map[string]any{}}
-				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, log)
+				hint := "description"
+				switch tc.initial {
+				case explainedReply:
+					hint = explained
+				case russianReply:
+					hint = russian
+				case englishReply:
+					hint = english
+				}
+				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: hint, reference: tc.name != "no_reference"}, 0, imageRetry{limit: 3}, log)
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
+					"explained_apology": explained,
+					"russian_refusal":   russian, "english_refusal": english,
 				}
 				if original, ok := textRefusals[tc.name]; ok && err != nil {
 					failure := newImageError(err)
@@ -177,6 +206,12 @@ func TestEditRecovery(t *testing.T) {
 						wantMessage = "description"
 					case "clarification":
 						wantMessage = question
+					case "read_error":
+						wantMessage = readError
+					case "unclear_apology":
+						wantMessage = unclear
+					case "russian_unreadable":
+						wantMessage = unreadable
 					case "assistant_policy":
 						wantMessage = policyText
 					}

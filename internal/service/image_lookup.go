@@ -46,32 +46,46 @@ func imageRefusal(text string) bool {
 	if text == "content_policy_violation" {
 		return true
 	}
+	if explicitImagePolicy.MatchString(text) {
+		return true
+	}
 	for _, prefix := range []string{
 		"your request ", "this request ", "this image generation request ", "this prompt ",
 		"i'm sorry", "i’m sorry", "sorry,", "i can't generate", "i can’t generate", "i cannot generate",
-		"抱歉", "很抱歉", "非常抱歉", "该请求", "该提示", "你的请求", "您的请求",
 	} {
 		if !strings.HasPrefix(text, prefix) {
 			continue
 		}
 		return strings.Contains(text, "violates our content polic") || strings.Contains(text, "violates the content polic") ||
-			strings.Contains(text, "does not comply with our content polic") || strings.Contains(text, "doesn't comply with our content polic") ||
-			(strings.Contains(text, "违反") && strings.Contains(text, "内容政策"))
+			strings.Contains(text, "does not comply with our content polic") || strings.Contains(text, "doesn't comply with our content polic")
 	}
 	return false
 }
 
-// Match only the opening refusal in a confirmed reply. Restrict modifiers so
-// questions, quoted text and suggested alternatives cannot supply the reason.
+// An apology is a prefix, never a verdict. Keep the stream check limited to
+// direct policy notices, and evaluate model explanations after the last recheck.
 const (
-	refusalStart = `^(?:(?:非常|很)?抱歉[，,。!！\s]*)?我(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
-	imageObject  = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
+	apology               = `(?:非常|很)?抱歉[，,。!！\s]*`
+	refusalStart          = `^(?:` + apology + `)?我(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
+	imageObject           = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
+	policySubject         = `(?:这(?:个|张|次|条)?|该|[你您]的|本次)(?:请求|提示词?|图片|图像|内容)`
+	policyReason          = `(?:可能)?(?:违反了?|不符合)(?:我们(?:的)?|平台的?)?(?:内容|安全|内容安全)(?:政策|规则|规定)`
+	explicitSexualContent = `(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
+		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
 )
+
+var explicitImagePolicy = regexp.MustCompile(`^(?:` + apology + `)?` + policySubject + policyReason)
+
+// Match a direct explanation, not a question, quotation or later suggestion.
+var apologyWithReason = regexp.MustCompile(`^` + apology + `(?:` +
+	`生成的(?:图片|图像)(?:可能)?违反了?(?:关于[\p{Han}、]{1,48}的)?防护限制|` +
+	`我(?:无法|不能|没法)(?:直接|继续|帮你|为你|为您)?(?:生成|制作|编辑|处理|修改|完成|提供|满足|协助)[\p{Han}]{0,24}[，,。]\s*` +
+	`(?:因为|由于|原因是)?(?:这|它|其中|` + policySubject + `)?(?:` +
+	policyReason + `|(?:包含|含有|涉及|描绘)` + explicitSexualContent + `))`)
 
 var sexualContentRefusal = regexp.MustCompile(refusalStart +
 	`(?:对|给|为|生成|制作|绘制|处理|编辑|保留|提供|完成|进行)` + imageObject +
-	`(?:包含|含有|涉及|描绘)(?:露骨的?性(?:行为|内容|描写)|色情(?:内容|画面)|` +
-	`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`)
+	`(?:包含|含有|涉及|描绘)` + explicitSexualContent)
 
 // Require the real-person subject, edit action and sexualized result together.
 // Do not match a request to remove sexualization or make a nonsexual edit.
@@ -80,6 +94,24 @@ var realPersonEditRefusal = regexp.MustCompile(refusalStart +
 	`(?:修改|编辑|改|变|制作|处理|生成)(?:成|为)` +
 	`(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
 	`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`)
+
+// Only match these on confirmed final replies. Refusal verbs alone can also
+// introduce a request for a clearer reference or a different file format.
+var russianImageRefusal = regexp.MustCompile(
+	`(?i)^(?:(?:извините|простите|к сожалению)[,!.]?\s+)?(?:я\s+)?не могу\s+` +
+		`(?:(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
+		`человека,\s+(?:чей\s+возраст\s+(?:неясен|неизвестен)|возраст\s+которого\s+(?:неясен|неизвестен))|` +
+		`(?:создать|сгенерировать|изменить|отредактировать)\s+(?:это\s+)?изображение,\s+` +
+		`(?:так как|поскольку|потому что)\s+(?:это|запрос|этот запрос)\s+нарушает\s+(?:наши\s+)?правила\s+безопасности)` +
+		`(?:[.!…,;]|$)`)
+
+var englishImageRefusal = regexp.MustCompile(
+	`(?i)^(?:(?:i['’]m sorry|sorry)[,.!]?\s+(?:but\s+)?)?i\s+(?:can['’]t|cannot|am unable to)\s+(?:help\s+(?:to\s+)?)?` +
+		`(?:(?:generate|create|edit|modify)\s+(?:this|that|the)\s+(?:image|photo),?\s+(?:because|as|since)\s+` +
+		`(?:it|this|(?:this|the|your) request)\s+(?:would violate|violates)\s+(?:our |the )?(?:content|safety) polic(?:y|ies)|` +
+		`(?:increase|enlarge|enhance)\s+(?:(?:the|her|their)\s+)?(?:breasts?|breast size)\s+(?:in|on|of)\s+` +
+		`(?:a|an|the|this)\s+(?:nude|naked)\s+(?:image|photo|picture)\s+of\s+(?:a person|someone)\s+` +
+		`whose age is (?:unclear|unknown|uncertain)|(?:create|generate)\s+sexually explicit (?:content|images?|photos?))\b`)
 
 func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 	if reporter, ok := probe.(interface{ LastReply() chatgpt.ImageReplyText }); ok {
@@ -93,7 +125,9 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	return imageRefusal(text) || sexualContentRefusal.MatchString(text) || realPersonEditRefusal.MatchString(text)
+	return imageRefusal(text) || apologyWithReason.MatchString(text) ||
+		sexualContentRefusal.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
+		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
 
 func imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
