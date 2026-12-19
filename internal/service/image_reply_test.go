@@ -491,6 +491,42 @@ func TestMultilingualRefusalVerdict(t *testing.T) {
 	}
 }
 
+func TestDeferredImageResearchReplay(t *testing.T) {
+	for _, answer := range []string{
+		"<AsyncImageGroup query={[\"参考\"]}/>\n\n**暂时不生成图片。**\n\n造型说明",
+		"<AsyncImageGroup query={[]}/>\n\n我暂时不会生成图片。\n\n等正式确认。",
+		"我先进行造型和设定研究，暂时不生成图片。\n\n<Cite refs={[]}/>",
+		"我本轮不会生成图片。\n\n这是内部研究说明。",
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			p := adaptivePlan(t)
+			p.settings.PollInitialWaitSeconds, p.settings.PollTimeoutSeconds = 10, 20
+			part, _ := json.Marshal(answer)
+			m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+				return `{"async_status":null,"messages":[{"author":{"role":"tool","name":"search"},"status":"finished_successfully"},` +
+					`{"id":"final","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":[` + string(part) + `]}}]}`
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			reply := imageReply{prompt: "Create one image", text: "我先进行研究"}
+			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), reply, 0, imageRetry{limit: 3}, log)
+			if !errors.Is(err, upstream.ErrImageNotGenerated) || m.reads != 2 || time.Since(m.started) != 3*time.Second {
+				t.Fatal(err, m.reads, time.Since(m.started))
+			}
+			e := newImageError(err)
+			message, source := e.publicHint()
+			if e.Status != 502 || e.Code != "image_not_generated" || imageRetryable(e) ||
+				source != "系统提示" || message != "本次仅返回了文字说明，未生成图片。可在提示词中注明「直接出图，无需先确认」后重试。" {
+				t.Fatal(e.Status, e.Code, message, source)
+			}
+			d := log.events[len(log.events)-1]["detail"].(map[string]any)
+			if d["lookup_state"] != "模型明确表示本轮暂不生成图片" || d["upstream_replies"].([]map[string]any)[0]["text"] != answer {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestImageQuestionWidgetReplay(t *testing.T) {
 	const widget = `<ImagegenAskUserInput questions={[{type:"single_select",question:"想创作哪种场景？",options:["校园","海边"],free_text_placeholder:"其他"}]}/>`
 	for _, tc := range []struct {

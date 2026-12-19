@@ -117,6 +117,14 @@ func RequestsImageUpload(text string) bool {
 	return requestImageUpload.MatchString(strings.TrimSpace(text))
 }
 
+// Match a standalone decision, not a caption, conditional or search widget.
+// This is only for the assistant's completed answer, never the user prompt.
+var deferredImageLine = regexp.MustCompile(`(?m)^[ \t]*(?:\*\*)?(?:我(?:先进行[^，。！？\r\n]{1,32}研究[，,]\s*)?)?(?:暂时|目前|本轮|本次)不(?:会)?生成(?:图片|图像)[。！!]?(?:\*\*)?[ \t\r]*$`)
+
+func ImageGenerationDeferred(text string) bool {
+	return !strings.Contains(text, "```") && deferredImageLine.MatchString(text)
+}
+
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
@@ -130,8 +138,9 @@ type ImageProbe struct {
 	state         string
 	textKey       [32]byte
 	confirmedKey  [32]byte
-	uploadCheckAt time.Time
+	textCheckAt   time.Time
 	sawTask       bool
+	sawImageTask  bool
 	active        bool
 	processing    bool
 	fourCandidate bool
@@ -152,8 +161,8 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	}
 	p.checks++
 	p.finalReply = false
-	previous, checkAt := p.textKey, p.uploadCheckAt
-	p.textKey, p.uploadCheckAt = [32]byte{}, time.Time{}
+	previous, checkAt := p.textKey, p.textCheckAt
+	p.textKey, p.textCheckAt = [32]byte{}, time.Time{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
@@ -177,10 +186,14 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	p.diagnostics.observe(raw, present, out.info, len(out.ids) > 0)
 	p.state, p.active, p.processing = out.state, out.active, out.processing
 	p.sawTask = p.sawTask || out.task || out.active
+	// Keep image evidence across snapshots even if a later response only
+	// includes the completed search tool and the assistant's final text.
+	p.sawImageTask = p.sawImageTask || out.imageTask || out.active || out.info.pointer
 	// An edit recheck must still point to the same message, even if its
 	// replacement has identical text. Keep diagnostic history independent.
-	upload := out.textKey != ([32]byte{}) && RequestsImageUpload(out.reply.Text)
-	p.finalReply = out.errorReply || ((!p.sawTask || upload && out.task) && out.textKey != ([32]byte{}) && out.reply.Assistant &&
+	deferred := out.deferred && !p.sawImageTask
+	allowText := out.textKey != ([32]byte{}) && (!p.sawTask || out.task && (deferred || RequestsImageUpload(out.reply.Text)))
+	p.finalReply = out.errorReply || (allowText && out.reply.Assistant &&
 		(p.confirmedKey == ([32]byte{}) || p.confirmedKey == out.textKey))
 	if p.confirmEmptyFour(raw, out, once) {
 		p.state = "状态 4 持续无图"
@@ -188,18 +201,24 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	}
 	if out.textKey != ([32]byte{}) {
 		switch {
-		case p.sawTask && !(upload && out.task):
+		case !allowText:
 			p.state = "已发现生成任务，等待图片"
-		case upload && p.sawTask && (previous != out.textKey || checkAt.IsZero() || time.Now().Before(checkAt)):
+		case (p.sawTask || deferred) && (previous != out.textKey || checkAt.IsZero() || time.Now().Before(checkAt)):
 			// Allow a late image or a changed message to supersede the hint.
 			if previous != out.textKey || checkAt.IsZero() {
 				checkAt = time.Now().Add(3 * time.Second)
 			}
-			p.textKey, p.uploadCheckAt = out.textKey, checkAt
+			p.textKey, p.textCheckAt = out.textKey, checkAt
 			p.state = "等待确认补图请求"
+			if deferred {
+				p.state = "等待确认本轮暂不生图"
+			}
 		case previous == out.textKey:
 			p.confirmedKey = out.textKey
 			p.state = "上游仅返回文字，未生成图片"
+			if deferred {
+				p.state = "模型明确表示本轮暂不生成图片"
+			}
 			return nil, ErrImageNotGenerated
 		default:
 			p.textKey = out.textKey
@@ -277,8 +296,8 @@ func (p *ImageProbe) ConfirmedEmptyFour() string { return p.fourVerified }
 // Shorten only the next wait, never the generation deadline. Keep earlier
 // regular reads so a late image can still be returned immediately.
 func (p *ImageProbe) nextWait(seconds float64) time.Duration {
-	if !p.uploadCheckAt.IsZero() {
-		return max(0, time.Until(p.uploadCheckAt))
+	if !p.textCheckAt.IsZero() {
+		return max(0, time.Until(p.textCheckAt))
 	}
 	if p.textKey != ([32]byte{}) {
 		// Even with an initial wait of zero, do not confirm the same instant.

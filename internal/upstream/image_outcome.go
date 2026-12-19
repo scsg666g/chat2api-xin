@@ -15,6 +15,8 @@ type imageObservation struct {
 	state       string
 	err         error
 	task        bool
+	imageTask   bool
+	deferred    bool
 	active      bool
 	processing  bool
 	fourBlock   string
@@ -193,7 +195,10 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		if role == "assistant" {
 			last = m
 		}
-		if tool || role == "tool" || imageToolName(recipient) || meta["image_gen_estimated_duration_ms"] != nil ||
+		if tool || imageToolName(recipient) || meta["image_gen_estimated_duration_ms"] != nil {
+			out.imageTask = true
+		}
+		if out.imageTask || role == "tool" ||
 			(role == "assistant" && content["content_type"] == "code") {
 			out.task = true
 		}
@@ -304,11 +309,13 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 	case out.task:
 		out.state = "工具消息尚无生成图片"
 	}
-	// A completed helper tool can precede a final request for a missing
-	// photo. Never treat an earlier reply or an unresolved tool as final.
+	// A completed helper tool can precede a request for a missing photo
+	// or a research-only answer. Never use an earlier reply as the verdict.
 	if !unfinished && !out.active && len(out.ids) == 0 && out.err == nil && reply.Assistant {
 		text := finalImageText(last)
-		if out.task && (uncertainTool || out.info.role != "assistant" || !RequestsImageUpload(text) ||
+		out.deferred = !out.imageTask && out.info.role == "assistant" &&
+			(!out.task || out.info.tool == "finished_successfully") && ImageGenerationDeferred(text)
+		if out.task && (uncertainTool || out.info.role != "assistant" || !(RequestsImageUpload(text) || out.deferred) ||
 			detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true) {
 			return out
 		}

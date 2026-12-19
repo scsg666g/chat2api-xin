@@ -112,6 +112,61 @@ func TestTextCandidateDoesNotDiscardDelayedImage(t *testing.T) {
 	}
 }
 
+func TestDeferredImageRequiresTerminalHelper(t *testing.T) {
+	const helper = `{"author":{"role":"tool","name":"search"},"status":"finished_successfully"}`
+	answer := strings.Replace(imageTurnText, "A description of the picture", "暂时不生成图片。", 1)
+	for _, body := range []string{
+		imageSnapshot(helper, imageTurnText),
+		imageSnapshot(helper, strings.Replace(answer, "暂时", "海报文案：暂时", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "暂时", "如果暂时", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "图片。", "图片以外的内容。", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "图片。", "图片，稍后自动生成。", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "暂时不生成图片。", "```\\n暂时不生成图片。\\n```", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "true", "false", 1)),
+		imageSnapshot(helper, strings.Replace(answer, "stop", "length", 1)),
+		imageSnapshot(answer, helper),
+		imageSnapshot(strings.Replace(helper, "finished_successfully", "running", 1), answer),
+		imageSnapshot(strings.Replace(helper, "search", "image_gen", 1), answer),
+		imageSnapshot(imageTurnCall, helper, answer),
+		imageSnapshot(imageTurnRunning, helper, answer),
+		imageSnapshot(`{"author":{"role":"assistant"},"metadata":{"image_gen_estimated_duration_ms":20000}}`, helper, answer),
+		imageSnapshot(strings.Replace(imageTurnResult, "true", "false", 1), helper, answer),
+		`{"async_status":4,` + imageSnapshot(helper, answer)[1:],
+	} {
+		var d map[string]any
+		if err := json.Unmarshal([]byte(body), &d); err != nil {
+			t.Fatal(err)
+		}
+		if out := inspectImageTurn(d); out.textKey != ([32]byte{}) {
+			t.Errorf("unexpected early text verdict: %s", body)
+		}
+	}
+}
+
+func TestDeferredImageKeepsLateResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const helper = `{"author":{"role":"tool","name":"search"},"status":"finished_successfully"}`
+		answer := strings.Replace(imageTurnText, "A description of the picture", "我暂时不会生成图片。", 1)
+		candidate := imageSnapshot(helper, answer)
+		for _, reads := range [][]string{
+			{imageSnapshot(imageTurnCall, helper, answer), candidate, candidate},
+			{imageSnapshot(imageTurnRunning), candidate, candidate},
+			{candidate, strings.Replace(candidate, `"answer"`, `"replacement"`, 1), candidate},
+		} {
+			m := &probeTransport{statuses: []int{200, 200, 200, 200}}
+			p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("test")
+			for _, body := range append(reads, imageSnapshot(imageTurnResult)) {
+				m.body = body
+				ids, err := p.Check(t.Context(), false)
+				if err != nil || (len(ids) == 1) != (body == imageSnapshot(imageTurnResult)) {
+					t.Fatal(ids, err, body)
+				}
+				time.Sleep(3 * time.Second)
+			}
+		}
+	})
+}
+
 func TestCancelTextConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &probeTransport{statuses: []int{200}, body: imageSnapshot(imageTurnText)}

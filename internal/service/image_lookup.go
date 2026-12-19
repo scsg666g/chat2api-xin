@@ -429,6 +429,8 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImagePrompt
 	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.rules.match(r) != "":
 		err = chatgpt.ErrImagePolicy
+	case chatgpt.ImageGenerationDeferred(text):
+		return withImageReply(err, "本次仅返回了文字说明，未生成图片。可在提示词中注明「直接出图，无需先确认」后重试。", "系统提示")
 	}
 	return err
 }
