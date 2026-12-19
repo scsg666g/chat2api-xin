@@ -541,11 +541,13 @@ func (h *AIHandler) images(c *gin.Context) {
 		data = append(data, item)
 	}
 	response := gin.H{"created": time.Now().Unix(), "data": data, "usage": service.ImageUsage(request, results)}
+	if request.Model != "" || request.Stream {
+		response["model"] = request.Model
+	}
 	addPartialImages(response, request.Count, len(results), failures)
 	if request.Stream {
 		startSSE(c)
 		response["object"] = "image.generation.result"
-		response["model"] = request.Model
 		writeSSE(c, response)
 		c.Writer.WriteString("data: [DONE]\n\n")
 		c.Writer.Flush()

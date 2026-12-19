@@ -30,9 +30,12 @@ func (h *CatalogHandler) list(c *gin.Context) {
 	data := make([]gin.H, 0, len(ids))
 	for _, id := range ids {
 		item := gin.H{"id": id, "object": "model", "created": 0, "owned_by": "chatgpt2api", "permission": []any{}, "root": id, "parent": nil}
-		if root, accepted := h.config.ResolveImageModel(id); accepted && id != "" && id != "auto" {
+		if primary, accepted := h.config.ResolveImageModel(id); accepted && id != "" && id != "auto" {
 			item["type"] = "image"
-			item["root"] = root
+			// The catalog uses public IDs. An alias isn't a distinct model version.
+			if id != primary {
+				item["is_alias"] = true
+			}
 		}
 		data = append(data, item)
 	}

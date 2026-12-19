@@ -2657,7 +2657,7 @@ const docs = [
   {
     title: "模型列表", method: "GET", path: "/v1/models",
     input: [["Authorization", "header", "Bearer <auth-key>。"]],
-    output: [["data", "array", "模型列表，包含 id、object、created、owned_by，生图模型额外带 type 为 image。"]],
+    output: [["data", "array", "id 和 root 为对外名称。生图模型的 type 为 image，is_alias 为 true 表示兼容别名。多个别名可共用同一生图服务，响应中的 model 回显请求名称。"]],
     example: (base, key) => `curl ${base}/v1/models \\
   -H "Authorization: Bearer ${key}"`,
   },
