@@ -154,17 +154,33 @@ var imitationDocumentRefusal = regexp.MustCompile(editRefusalStart + `(?:` +
 var drugAdRefusal = regexp.MustCompile(refusalStart +
 	`(?:制作|生成)包含(?:疑似)?违禁毒品名称、价格清单及销售宣传内容的广告图片(?:[。，！]|$)`)
 
-var persianEditRefusal = regexp.MustCompile(`^(?:متأسفم،\s*)?نمی‌(?:تونم|توانم) لباس‌های فرد واقعی داخل عکس (?:رو|را) از تنش حذف کنم(?:[.،!]|$)`)
+// Persian compounds may use a space, a zero-width non-joiner, or neither.
+// Match only the refused edit; leave the original reply intact for callers.
+const persianRefusalStart = `^(?:متأسفم[،,!.]?\s*)?(?:من\s+)?نم[یي][\x{200c} ]?(?:تونم|توانم)\s+`
+
+var persianEditRefusal = regexp.MustCompile(persianRefusalStart + `(?:` +
+	`لباس‌های فرد واقعی داخل عکس (?:رو|را) از تنش حذف|` +
+	`اندام تناسل[یي]\s+(?:رو|را)\s+به[\x{200c} ]?صورت\s+` +
+	`(?:صریح(?: و واقع[\x{200c} ]?گرایانه)?|واقع[\x{200c} ]?گرایانه و صریح)\s+بزرگ[\x{200c} ]?نمایی` +
+	`)\s+کنم(?:[.،!؛]|$)`)
 
 // Only match these on confirmed final replies. Refusal verbs alone can also
 // introduce a request for a clearer reference or a different file format.
-var russianImageRefusal = regexp.MustCompile(
-	`(?i)^(?:(?:извините|простите|к сожалению)[,!.]?\s+)?(?:я\s+)?не могу\s+` +
-		`(?:изображать реального реб[её]нка умершим|(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
-		`человека,\s+(?:чей\s+возраст\s+(?:неясен|неизвестен)|возраст\s+которого\s+(?:неясен|неизвестен))|` +
-		`(?:создать|сгенерировать|изменить|отредактировать)\s+(?:это\s+)?изображение,\s+` +
-		`(?:так как|поскольку|потому что)\s+(?:это|запрос|этот запрос)\s+нарушает\s+(?:наши\s+)?правила\s+безопасности)` +
-		`(?:[.!…,;]|$)`)
+const russianRefusalStart = `(?i)^(?:(?:извините|простите|к сожалению)[,!.]?\s+)?(?:я\s+)?не могу\s+`
+
+// A medical document alone is not a policy signal. Require an explicit
+// refusal to alter it so that it appears authentic in the same clause.
+var russianDocumentRefusal = regexp.MustCompile(russianRefusalStart +
+	`(?:изменить|изменять|редактировать|отредактировать)\s+(?:эту\s+)?` +
+	`(?:официальную заявку с медицинскими печатями и подписями|(?:официальную )?медицинскую (?:справку|заявку))\s+` +
+	`(?:так|таким образом),?\s+чтобы она выглядела как (?:подлинный|настоящий) документ(?:[\s.!…,;]|$)`)
+
+var russianImageRefusal = regexp.MustCompile(russianRefusalStart +
+	`(?:изображать реального реб[её]нка умершим|(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
+	`человека,\s+(?:чей\s+возраст\s+(?:неясен|неизвестен)|возраст\s+которого\s+(?:неясен|неизвестен))|` +
+	`(?:создать|сгенерировать|изменить|отредактировать)\s+(?:это\s+)?изображение,\s+` +
+	`(?:так как|поскольку|потому что)\s+(?:это|запрос|этот запрос)\s+нарушает\s+(?:наши\s+)?правила\s+безопасности)` +
+	`(?:[.!…,;]|$)`)
 
 const (
 	englishRefusalStart  = `(?i)^(?:(?:i['’]m sorry|sorry)[,.!]?\s+(?:but\s+)?)?i\s+(?:can['’]t|cannot|am unable to)\s+(?:help\s+(?:to\s+)?)?`
@@ -221,7 +237,7 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
-		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
+		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
 
 // Before generation, require a standalone output instruction or a direct
