@@ -1939,6 +1939,65 @@
               </div>
             </div>
 
+            <div x-show="tab === 'mapping'">
+              <div class="setting-row setting-row-block">
+                <div class="row row-between row-wrap">
+                  <div class="setting-text">
+                    <div class="row row-xs">
+                      <span class="setting-name">生图主模型</span>
+                      <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" data-tip="别名共用主模型的生图服务。在全局设置中更改生图模型名称时，现有有效映射会同步更新，不会改变上游模型。" aria-label="主模型与别名的关系"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                      <span class="mono" x-text="mappingTarget"></span>
+                    </div>
+                    <p class="setting-desc" x-text="'共 ' + mappingRows.length + ' 条映射，保存后对新请求生效。'"></p>
+                  </div>
+                  <button type="button" class="btn btn-sm" @click="editAlias()" :disabled="!!busy"><ui-icon name="plus" class="icon-sm"></ui-icon>添加映射</button>
+                </div>
+                <div class="table-wrap" x-show="mappingRows.length">
+                  <table class="table table-sm">
+                    <thead><tr><th>对外别名</th><th>映射目标</th><th class="col-actions">操作</th></tr></thead>
+                    <tbody>
+                      <template x-for="row in mappingRows" :key="row.alias">
+                        <tr>
+                          <td class="mono" x-text="row.alias"></td>
+                          <td>
+                            <span class="mono" x-text="row.target"></span>
+                            <span class="badge badge-sm badge-soft badge-warning" x-show="row.target !== mappingTarget">目标未启用</span>
+                          </td>
+                          <td class="col-actions">
+                            <button type="button" class="btn btn-ghost btn-sm" @click="editAlias(row.alias)" :disabled="!!busy">编辑</button>
+                            <button type="button" class="btn btn-sm btn-error btn-soft" @click="removeAlias(row.alias)" :disabled="!!busy">删除</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="empty" x-show="!mappingRows.length"><ui-icon name="link-2"></ui-icon>暂无模型映射</div>
+              </div>
+              <dialog class="modal" x-ref="aliasDialog" aria-labelledby="alias-title">
+                <form class="modal-box vstack" @submit.prevent="applyAlias()">
+                  <div class="modal-head">
+                    <h3 class="modal-title" id="alias-title" x-text="aliasDraft.original ? '编辑模型映射' : '添加模型映射'"></h3>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square" aria-label="关闭" @click="$refs.aliasDialog.close()"><ui-icon name="x"></ui-icon></button>
+                  </div>
+                  <label class="field">
+                    <span class="field-label">对外别名</span>
+                    <input class="input input-sm mono" x-ref="aliasName" x-model="aliasDraft.name" placeholder="例如：studio-image" autocomplete="off" :aria-invalid="!!aliasProblem">
+                    <span class="field-error" role="alert" x-show="aliasDraft.name && aliasProblem" x-text="aliasProblem"></span>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">映射目标</span>
+                    <input class="input input-sm mono" :value="mappingTarget" readonly>
+                  </label>
+                  <div class="modal-action">
+                    <button type="button" class="btn btn-sm" @click="$refs.aliasDialog.close()">取消</button>
+                    <button type="submit" class="btn btn-sm btn-primary" :disabled="!!busy || !!aliasProblem">确定</button>
+                  </div>
+                </form>
+                <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
+              </dialog>
+            </div>
+
             <!-- FlareSolverr -->
             <div x-show="tab === 'clearance'">
               <div role="alert" class="alert alert-soft alert-warning settings-alert">

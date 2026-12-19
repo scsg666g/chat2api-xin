@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -72,6 +73,61 @@ func (c *Config) ImageModelNames() []string {
 		}
 	}
 	return names
+}
+
+var ErrModelMapping = errors.New("模型映射无效")
+
+func validModelName(name string) bool {
+	return name != "" && name != "auto" && utf8.RuneCountInString(name) <= 255 &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+// Only aliases of the current public image model follow a rename. Keep
+// unrelated legacy entries intact, but don't accept new inactive targets.
+func (c *Config) prepareModelMappings(values map[string]any) error {
+	primary := c.ImageModelName
+	model, rename := values["image_model_name"]
+	input, edit := values["model_aliases"]
+	if !rename && !edit {
+		return nil
+	}
+	if rename {
+		name, ok := model.(string)
+		if !ok || (name != "" && !validModelName(name)) {
+			return fmt.Errorf("%w：请检查生图模型名称", ErrModelMapping)
+		}
+		primary = name
+		if primary == "" {
+			primary = defaultImageModelName
+		}
+	}
+	aliases := maps.Clone(c.ModelAliases)
+	if edit {
+		items, ok := input.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%w：请提交别名与目标模型的对应表", ErrModelMapping)
+		}
+		aliases = make(map[string]string, len(items))
+		for alias, value := range items {
+			target, ok := value.(string)
+			if !ok || target == "" || (target != primary && target != c.ImageModelName && target != c.ModelAliases[alias]) {
+				return fmt.Errorf("%w：别名「%s」须指向当前生图模型", ErrModelMapping, alias)
+			}
+			aliases[alias] = target
+		}
+	}
+	for alias, target := range aliases {
+		if !validModelName(alias) || alias == primary {
+			return fmt.Errorf("%w：别名不能与主模型同名、使用 auto、包含空白或超过 255 个字符", ErrModelMapping)
+		}
+		if target == c.ImageModelName {
+			aliases[alias] = primary
+		}
+	}
+	if edit || len(aliases) > 0 {
+		values["model_aliases"] = aliases
+	}
+	return nil
 }
 
 type AccountSettings struct {
@@ -352,6 +408,9 @@ func (c *Config) ImageQuotaCooldownSeconds() int {
 func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.prepareModelMappings(values); err != nil {
+		return nil, err
+	}
 	raw := maps.Clone(c.raw)
 	limits := c.RequestLimits
 	if err := limits.apply(values); err != nil {
@@ -581,6 +640,11 @@ func (c *Config) publicLocked() map[string]any {
 	result["request_queue_size"] = c.QueueSize
 	result["request_queue_timeout_secs"] = c.QueueTimeoutSeconds
 	result["image_model_name"] = c.ImageModelName
+	aliases := maps.Clone(c.ModelAliases)
+	if aliases == nil {
+		aliases = map[string]string{}
+	}
+	result["model_aliases"] = aliases
 	result["global_system_prompt"] = c.SystemPrompt
 	result["image_generation_prompt"] = c.Image.GenerationPrompt
 	result["image_edit_prompt"] = c.Image.EditPrompt

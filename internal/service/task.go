@@ -52,7 +52,7 @@ func (s *TaskService) List(ctx context.Context, ownerID string, ids []int64, typ
 func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, request ImageRequest, historyID *int64, turnID *int64, kind string) (repository.Task, error) {
 	model := request.Model
 	if model == "" || model == "auto" {
-		model = s.config.ImageModelName
+		model, _ = s.config.ResolveImageModel(model)
 	}
 	slot, err := s.requests.ReserveContext(context.WithoutCancel(ctx), RequestInfo{Kind: kind, Model: model, Source: "创作台"})
 	if err != nil {

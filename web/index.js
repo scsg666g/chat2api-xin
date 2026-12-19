@@ -2470,6 +2470,7 @@ const SETTING_TABS = [
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
   { key: "policy", label: "违规词管理", fields: POLICY_LISTS.map(list => list.key) },
+  { key: "mapping", label: "模型映射", fields: ["model_aliases"] },
 ];
 
 Alpine.data("settings", () => ({
@@ -2479,6 +2480,40 @@ Alpine.data("settings", () => ({
   saved: null,
   busy: "",
   targetUrl: "https://chatgpt.com",
+  aliasDraft: { original: "", name: "" },
+  get mappingTarget() {
+    return this.config?.image_model_name || "gpt-image-2.6";
+  },
+  get mappingRows() {
+    return Object.entries(this.config?.model_aliases || {}).map(([alias, target]) => ({
+      alias, target: target === this.saved?.image_model_name ? this.mappingTarget : target,
+    }));
+  },
+  get aliasProblem() {
+    const name = this.aliasDraft.name.trim();
+    if (!name) return "请输入对外别名";
+    if (name === "auto" || name === this.mappingTarget) return "别名不能使用 auto 或与主模型同名";
+    if (/[\s\p{Cc}]/u.test(name) || [...name].length > 255) return "别名不能包含空白或控制字符，最多 255 个字符";
+    if (name !== this.aliasDraft.original && Object.hasOwn(this.config.model_aliases, name)) return "该别名已存在";
+    return "";
+  },
+  editAlias(alias = "") {
+    this.aliasDraft = { original: alias, name: alias };
+    this.$refs.aliasDialog.showModal();
+    this.$nextTick(() => this.$refs.aliasName.select());
+  },
+  applyAlias() {
+    if (this.aliasProblem || this.busy) return;
+    const { original, name } = this.aliasDraft;
+    const aliases = { ...this.config.model_aliases, [name.trim()]: this.mappingTarget };
+    if (original && original !== name.trim()) delete aliases[original];
+    this.config.model_aliases = aliases;
+    this.$refs.aliasDialog.close();
+  },
+  async removeAlias(alias) {
+    if (!await confirmDialog({ title: "删除模型映射", text: "保存后将移除别名「" + alias + "」，不影响其他映射。", ok: "删除" })) return;
+    delete this.config.model_aliases[alias];
+  },
   policySample: "",
   policyLists: POLICY_LISTS,
   policyIndex: 0,
@@ -2553,6 +2588,7 @@ Alpine.data("settings", () => ({
   async load() {
     try {
       const { config } = await api("/api/settings");
+      config.model_aliases ??= {};
       // Minimal installations may start with only an admin key and no proxy block.
       config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
       config.proxy_runtime.clearance ??= { mode: "none" };
@@ -2606,6 +2642,8 @@ Alpine.data("settings", () => ({
       throw new Error("排队超时时间必须是 1 至 3600 之间的整数秒");
     }
     const { config } = await api("/api/settings", { method: "POST", body: Object.fromEntries(fields.map((key) => [key, this.config[key]])) });
+    // A rename also moves aliases that pointed to the previous primary.
+    if (fields.includes("image_model_name") && !fields.includes("model_aliases")) fields.push("model_aliases");
     fields.forEach((key) => {
       this.config[key] = config[key];
       this.saved[key] = JSON.parse(JSON.stringify(config[key]));
