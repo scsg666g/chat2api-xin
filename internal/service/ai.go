@@ -340,17 +340,21 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		} else {
 			var stream chatgpt.ImageReplyText
 			var failure *chatgpt.CodexImageError
+			reply := imageReply{prompt: request.Prompt, reference: hasReferenceImages, keywords: p.settings.PolicyKeywords}
 			if errors.As(err, &failure) {
 				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
 				if failure.Assistant {
 					stream.Finish, stream.Status = "stop", "finished_successfully"
-					signal := (imageReply{prompt: request.Prompt, reference: hasReferenceImages}).classifyFinalText(failure.Message, stream, failure.Signal)
+					signal := reply.classifyFinalText(failure.Message, stream, failure.Signal)
 					err = withImageReply(signal, failure.Message, "AI 最终回复")
 				} else {
 					err = withBusinessReply(failure.Signal, failure.Message)
 				}
 			}
 			fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": newImageError(err).Code}
+			if stream.Assistant && errors.Is(err, chatgpt.ErrImagePolicy) {
+				reply.logPolicySource(fields, stream)
+			}
 			recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
 			callLog.Add("Codex 图片生成失败", fields)
 		}

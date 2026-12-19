@@ -1903,6 +1903,32 @@
               </div>
             </div>
 
+            <div x-show="tab === 'policy'">
+              <div class="setting-row setting-row-block">
+                <div class="setting-text">
+                  <div class="row row-between">
+                    <label for="policy-words" class="setting-name">自定义违规词</label>
+                    <span class="text-xs text-muted num" x-text="policyWords.length + ' / 200 条'"></span>
+                  </div>
+                  <p class="setting-desc">仅匹配未出图的模型最终回复。每行一条，2 至 128 个字符，忽略大小写，自动去重。</p>
+                </div>
+                <textarea id="policy-words" class="textarea textarea-sm" rows="8" x-model="config.image_policy_keywords" :disabled="busy" :aria-invalid="!!policyProblem" placeholder="例如：此内容不符合社区规范&#10;This request conflicts with our safety guidelines"></textarea>
+                <span class="text-xs text-danger" x-show="policyProblem" x-text="policyProblem" role="alert"></span>
+                <p class="setting-desc">命中后归为安全拦截。删除对应行并保存即可移除；清空后仍保留「抱歉」等内置规则。</p>
+              </div>
+              <div class="setting-row setting-row-block">
+                <div class="setting-text">
+                  <label for="policy-sample" class="setting-name">试匹配</label>
+                  <p class="setting-desc">仅检查当前自定义词表，测试内容不保存。实际分类优先采用已识别的错误原因。</p>
+                </div>
+                <textarea id="policy-sample" class="textarea textarea-sm" rows="4" x-model="policySample" placeholder="粘贴一段模型回复，实时查看命中的词语"></textarea>
+                <div class="row" aria-live="polite" x-show="policyPreview">
+                  <span class="text-sm pre-wrap" x-text="policyPreview"></span>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="policySample = ''">清空测试</button>
+                </div>
+              </div>
+            </div>
+
             <!-- FlareSolverr -->
             <div x-show="tab === 'clearance'">
               <div role="alert" class="alert alert-soft alert-warning settings-alert">

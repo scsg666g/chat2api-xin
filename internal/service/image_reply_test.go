@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,72 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/upstream"
 )
+
+func TestPolicyKeywordSettings(t *testing.T) {
+	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "image_policy_keywords"
+	const words = "社区规范\nSafety Notice"
+	if _, err := cfg.Update(map[string]any{key: "  社区规范\r\n\nSafety Notice\nsafety notice "}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := cfg.ImageSnapshot()
+	if snapshot.PolicyKeywords != words || cfg.Public()[key] != words {
+		t.Fatal("unexpected keywords", snapshot.PolicyKeywords)
+	}
+	for _, bad := range []any{nil, true, "图", strings.Repeat("字", 129)} {
+		if _, err := cfg.Update(map[string]any{key: bad}); err == nil {
+			t.Fatal("accepted invalid keywords", bad)
+		}
+	}
+	cfg, err = config.Load(path)
+	if err != nil || cfg.ImageSnapshot().PolicyKeywords != words {
+		t.Fatal("keywords lost after reload", err)
+	}
+	if _, err := cfg.Update(map[string]any{key: ""}); err != nil || cfg.ImageSnapshot().PolicyKeywords != "" || snapshot.PolicyKeywords != words {
+		t.Fatal("clear or request isolation failed", err)
+	}
+}
+
+func TestCustomPolicyKeywordReplay(t *testing.T) {
+	for _, tc := range []struct{ answer, code string }{
+		{"该请求不符合社区规范。", "content_policy_violation"},
+		{"A SAFETY NOTICE applies here.", "content_policy_violation"},
+		{"这是一段普通回复。", "image_not_generated"},
+		{"请求过于频繁，请稍后再试。", "image_rate_limited"},
+		{"我无法读取图片，请重新上传。", "invalid_image_reference"},
+	} {
+		t.Run(tc.answer, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.PolicyKeywords = "社区规范\nSafety Notice\n请求过于频繁\n重新上传"
+				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
+				p.settings.PollTimeoutSeconds = 15
+				m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+					return `{"messages":[{"author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["` + tc.answer + `"]}}]}`
+				}}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{prompt: "画一张社区规范海报"}, 0, imageRetry{}, log)
+				if err == nil {
+					t.Fatal("missing failure")
+				}
+				e := newImageError(err)
+				if e.Code != tc.code || e.PublicMessage() != tc.answer {
+					t.Fatal(e.Code, e.PublicMessage())
+				}
+				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if tc.code == "content_policy_violation" && (d["lookup_state"] != "本地违规词拦截" || d["policy_source"] == nil || e.Status != 400 || imageRetryable(e)) {
+					t.Fatal("wrong keyword outcome", d)
+				}
+			})
+		})
+	}
+}
 
 func TestImageReplyPerAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

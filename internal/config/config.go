@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -109,6 +110,7 @@ type ImageSettings struct {
 	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
 	GenerationPrompt       string       `yaml:"generation_prompt" json:"generation_prompt"`
 	EditPrompt             string       `yaml:"edit_prompt" json:"edit_prompt"`
+	PolicyKeywords         string       `yaml:"policy_keywords" json:"policy_keywords"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
 	Storage                ImageStorage `yaml:"storage" json:"storage"`
 }
@@ -250,7 +252,32 @@ func (c *Config) Limits() RequestLimits {
 
 var ErrImageSchedule = errors.New("图片调度设置无效")
 
-func (s ImageSettings) validateSchedule() error {
+// Keep the first spelling for diagnostics, but match without regard to case.
+func normalizePolicyKeywords(raw string) (string, error) {
+	if len(raw) > 128*1024 {
+		return "", fmt.Errorf("%w：违规词文本过长", ErrImageSchedule)
+	}
+	seen := make(map[string]bool)
+	var words []string
+	for _, line := range strings.Split(raw, "\n") {
+		word := strings.TrimSpace(line)
+		key := strings.ToLower(word)
+		if word == "" || seen[key] {
+			continue
+		}
+		if n := utf8.RuneCountInString(word); n < 2 || n > 128 || strings.ContainsAny(word, "\r\x00") {
+			return "", fmt.Errorf("%w：每条违规词须为 2 至 128 个字符，不能包含换行或空字符", ErrImageSchedule)
+		}
+		if len(words) >= 200 {
+			return "", fmt.Errorf("%w：最多保存 200 条违规词", ErrImageSchedule)
+		}
+		seen[key] = true
+		words = append(words, word)
+	}
+	return strings.Join(words, "\n"), nil
+}
+
+func (s *ImageSettings) validateSchedule() error {
 	switch {
 	case s.APIBudget < 1 || s.TaskBudget < 1 || s.APIBudget > 3600 || s.TaskBudget > 3600:
 		return fmt.Errorf("%w：总预算须为 1 至 3600 秒", ErrImageSchedule)
@@ -265,6 +292,11 @@ func (s ImageSettings) validateSchedule() error {
 	case min(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
 		return fmt.Errorf("%w：重试次数须为 0 至 100 的整数", ErrImageSchedule)
 	}
+	words, err := normalizePolicyKeywords(s.PolicyKeywords)
+	if err != nil {
+		return err
+	}
+	s.PolicyKeywords = words
 	return nil
 }
 
@@ -357,6 +389,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_codex_image_model":       "codex_image_model",
 		"image_generation_prompt":       "generation_prompt",
 		"image_edit_prompt":             "edit_prompt",
+		"image_policy_keywords":         "policy_keywords",
 		"image_min_free_mb":             "min_free_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
@@ -370,6 +403,16 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
+			case "policy_keywords":
+				rawWords, ok := value.(string)
+				if !ok {
+					return nil, fmt.Errorf("%w：违规词必须是文本", ErrImageSchedule)
+				}
+				words, err := normalizePolicyKeywords(rawWords)
+				if err != nil {
+					return nil, err
+				}
+				value = words
 			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
@@ -519,6 +562,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["global_system_prompt"] = c.SystemPrompt
 	result["image_generation_prompt"] = c.Image.GenerationPrompt
 	result["image_edit_prompt"] = c.Image.EditPrompt
+	result["image_policy_keywords"] = c.Image.PolicyKeywords
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
 	result["image_poll_interval_secs"] = c.Image.PollIntervalSeconds

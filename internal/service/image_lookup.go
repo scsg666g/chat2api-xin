@@ -24,6 +24,7 @@ type imageLookup interface {
 }
 
 type imageReply struct {
+	keywords  string
 	prompt    string
 	stream    chatgpt.ImageReplyText
 	reference bool
@@ -330,6 +331,28 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 	return withImageReply(err, r.Text, "AI 最终回复")
 }
 
+func (reply imageReply) customPolicyWord(r chatgpt.ImageReplyText) string {
+	if reply.keywords == "" || !r.Assistant || r.IsError || r.Partial || r.Status != "finished_successfully" || r.Finish != "stop" {
+		return ""
+	}
+	text := strings.ToLower(r.Text)
+	for word := range strings.SplitSeq(reply.keywords, "\n") {
+		if word != "" && strings.Contains(text, strings.ToLower(word)) {
+			return word
+		}
+	}
+	return ""
+}
+
+func (reply imageReply) logPolicySource(fields map[string]any, r chatgpt.ImageReplyText) {
+	if source := imageRefusalSource(r); source != "" {
+		fields["policy_source"] = source
+	} else if word := reply.customPolicyWord(r); word != "" {
+		fields["policy_source"] = "自定义违规词「" + word + "」"
+		fields["lookup_state"] = "本地违规词拦截"
+	}
+}
+
 func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText, err error) error {
 	switch {
 	case imageQuotaDenied(text):
@@ -351,6 +374,8 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImageReference
 	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text):
 		err = chatgpt.ErrImagePrompt
+	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.customPolicyWord(r) != "":
+		err = chatgpt.ErrImagePolicy
 	}
 	return err
 }
@@ -358,6 +383,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 // resolveImage never submits a new generation. All lookups happen before the
 // original account is released and use the generation (not download) deadline.
 func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply imageReply, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
+	reply.keywords = p.settings.PolicyKeywords
 	start := time.Now()
 	source := "正常轮询"
 	var extra *pollExtension
@@ -409,7 +435,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
 			if textOnlyVerdict && errors.Is(err, chatgpt.ErrImagePolicy) {
-				fields["policy_source"] = imageRefusalSource(final)
+				reply.logPolicySource(fields, final)
 			}
 			recordImageReplies(fields, err, final, reply.stream)
 		}

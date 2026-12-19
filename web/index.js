@@ -2441,6 +2441,7 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
+  { key: "policy", label: "违规词管理", fields: ["image_policy_keywords"] },
 ];
 
 Alpine.data("settings", () => ({
@@ -2450,6 +2451,27 @@ Alpine.data("settings", () => ({
   saved: null,
   busy: "",
   targetUrl: "https://chatgpt.com",
+  policySample: "",
+  get policyWords() {
+    const words = new Map();
+    for (const line of (this.config?.image_policy_keywords || "").split("\n")) {
+      const word = line.trim();
+      if (word && !words.has(word.toLowerCase())) words.set(word.toLowerCase(), word);
+    }
+    return [...words.values()];
+  },
+  get policyProblem() {
+    const words = this.policyWords;
+    if (words.length > 200) return "最多保存 200 条违规词";
+    const invalid = words.findIndex(word => [...word].length < 2 || [...word].length > 128 || /[\r\0]/.test(word));
+    return invalid < 0 ? "" : "第 " + (invalid + 1) + " 条违规词须为 2 至 128 个字符";
+  },
+  get policyPreview() {
+    const text = this.policySample.trim().toLowerCase();
+    if (!text || this.policyProblem) return "";
+    const word = this.policyWords.find(word => text.includes(word.toLowerCase()));
+    return word ? "命中自定义词「" + word + "」" : "未命中自定义词";
+  },
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
   thinking: [["auto", "自动"], ["standard", "标准"], ["extended", "扩展"], ["max", "最大"]],
@@ -2539,6 +2561,7 @@ Alpine.data("settings", () => ({
   async save() {
     const fields = SETTING_TABS.flatMap((item) => item.fields).filter((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
     if (!fields.length) return;
+    if (fields.includes("image_policy_keywords") && this.policyProblem) throw new Error(this.policyProblem);
     for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
     }
