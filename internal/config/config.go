@@ -111,6 +111,8 @@ type ImageSettings struct {
 	GenerationPrompt       string       `yaml:"generation_prompt" json:"generation_prompt"`
 	EditPrompt             string       `yaml:"edit_prompt" json:"edit_prompt"`
 	PolicyKeywords         string       `yaml:"policy_keywords" json:"policy_keywords"`
+	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
+	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
 	Storage                ImageStorage `yaml:"storage" json:"storage"`
 }
@@ -253,14 +255,30 @@ func (c *Config) Limits() RequestLimits {
 var ErrImageSchedule = errors.New("图片调度设置无效")
 
 // Keep the first spelling for diagnostics, but match without regard to case.
-func normalizePolicyKeywords(raw string) (string, error) {
+func normalizePolicyKeywords(raw string, grouped bool) (string, error) {
 	if len(raw) > 128*1024 {
 		return "", fmt.Errorf("%w：违规词文本过长", ErrImageSchedule)
 	}
 	seen := make(map[string]bool)
 	var words []string
-	for _, line := range strings.Split(raw, "\n") {
+	for index, line := range strings.Split(raw, "\n") {
 		word := strings.TrimSpace(line)
+		if grouped && word != "" {
+			parts := strings.Split(strings.ReplaceAll(word, "＋", "+"), "+")
+			terms := make(map[string]bool)
+			for i, part := range parts {
+				parts[i] = strings.TrimSpace(part)
+				key := strings.ToLower(parts[i])
+				if key == "" || terms[key] {
+					return "", fmt.Errorf("%w：组合词第 %d 行含空词或重复词", ErrImageSchedule, index+1)
+				}
+				terms[key] = true
+			}
+			if len(parts) < 2 {
+				return "", fmt.Errorf("%w：组合词第 %d 行请用 + 连接至少两个词", ErrImageSchedule, index+1)
+			}
+			word = strings.Join(parts, "+")
+		}
 		key := strings.ToLower(word)
 		if word == "" || seen[key] {
 			continue
@@ -292,11 +310,13 @@ func (s *ImageSettings) validateSchedule() error {
 	case min(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
 		return fmt.Errorf("%w：重试次数须为 0 至 100 的整数", ErrImageSchedule)
 	}
-	words, err := normalizePolicyKeywords(s.PolicyKeywords)
-	if err != nil {
-		return err
+	for _, field := range []*string{&s.PolicyKeywords, &s.PolicyGroups, &s.PolicyExclusions} {
+		words, err := normalizePolicyKeywords(*field, field == &s.PolicyGroups)
+		if err != nil {
+			return err
+		}
+		*field = words
 	}
-	s.PolicyKeywords = words
 	return nil
 }
 
@@ -390,6 +410,8 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_generation_prompt":       "generation_prompt",
 		"image_edit_prompt":             "edit_prompt",
 		"image_policy_keywords":         "policy_keywords",
+		"image_policy_groups":           "policy_groups",
+		"image_policy_exclusions":       "policy_exclusions",
 		"image_min_free_mb":             "min_free_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
@@ -403,12 +425,12 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
-			case "policy_keywords":
+			case "policy_keywords", "policy_groups", "policy_exclusions":
 				rawWords, ok := value.(string)
 				if !ok {
 					return nil, fmt.Errorf("%w：违规词必须是文本", ErrImageSchedule)
 				}
-				words, err := normalizePolicyKeywords(rawWords)
+				words, err := normalizePolicyKeywords(rawWords, key == "policy_groups")
 				if err != nil {
 					return nil, err
 				}
@@ -563,6 +585,8 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_generation_prompt"] = c.Image.GenerationPrompt
 	result["image_edit_prompt"] = c.Image.EditPrompt
 	result["image_policy_keywords"] = c.Image.PolicyKeywords
+	result["image_policy_groups"] = c.Image.PolicyGroups
+	result["image_policy_exclusions"] = c.Image.PolicyExclusions
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
 	result["image_poll_interval_secs"] = c.Image.PollIntervalSeconds

@@ -24,7 +24,7 @@ type imageLookup interface {
 }
 
 type imageReply struct {
-	keywords  string
+	rules     imagePolicyRules
 	prompt    string
 	stream    chatgpt.ImageReplyText
 	reference bool
@@ -357,15 +357,40 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 	return withImageReply(err, r.Text, "AI 最终回复")
 }
 
-func (reply imageReply) customPolicyWord(r chatgpt.ImageReplyText) string {
-	if reply.keywords == "" || !r.Assistant || r.IsError || r.Partial || r.Status != "finished_successfully" || r.Finish != "stop" {
+type imagePolicyRules struct {
+	words, groups, exclusions string
+}
+
+func (p imagePlan) policyRules() imagePolicyRules {
+	return imagePolicyRules{
+		words: p.settings.PolicyKeywords, groups: p.settings.PolicyGroups, exclusions: p.settings.PolicyExclusions,
+	}
+}
+
+// Exclusions apply only to this fallback, never to upstream or built-in refusals.
+func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) string {
+	if (rules.words == "" && rules.groups == "") || !r.Assistant || r.IsError || r.Partial || r.Status != "finished_successfully" || r.Finish != "stop" {
 		return ""
 	}
 	text := strings.ToLower(r.Text)
-	for word := range strings.SplitSeq(reply.keywords, "\n") {
+	for word := range strings.SplitSeq(rules.exclusions, "\n") {
 		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			return word
+			return ""
 		}
+	}
+	for word := range strings.SplitSeq(rules.words, "\n") {
+		if word != "" && strings.Contains(text, strings.ToLower(word)) {
+			return "自定义违规词「" + word + "」"
+		}
+	}
+groups:
+	for group := range strings.SplitSeq(rules.groups, "\n") {
+		for term := range strings.SplitSeq(group, "+") {
+			if term == "" || !strings.Contains(text, strings.ToLower(term)) {
+				continue groups
+			}
+		}
+		return "自定义组合词「" + group + "」"
 	}
 	return ""
 }
@@ -373,8 +398,8 @@ func (reply imageReply) customPolicyWord(r chatgpt.ImageReplyText) string {
 func (reply imageReply) logPolicySource(fields map[string]any, r chatgpt.ImageReplyText) {
 	if source := imageRefusalSource(r); source != "" {
 		fields["policy_source"] = source
-	} else if word := reply.customPolicyWord(r); word != "" {
-		fields["policy_source"] = "自定义违规词「" + word + "」"
+	} else if source := reply.rules.match(r); source != "" {
+		fields["policy_source"] = source
 		fields["lookup_state"] = "本地违规词拦截"
 	}
 }
@@ -402,7 +427,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		return withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示")
 	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text):
 		err = chatgpt.ErrImagePrompt
-	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.customPolicyWord(r) != "":
+	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.rules.match(r) != "":
 		err = chatgpt.ErrImagePolicy
 	}
 	return err
@@ -411,7 +436,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 // resolveImage never submits a new generation. All lookups happen before the
 // original account is released and use the generation (not download) deadline.
 func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply imageReply, index int, retry imageRetry, log *CallLog) (ids []string, err error) {
-	reply.keywords = p.settings.PolicyKeywords
+	reply.rules = p.policyRules()
 	start := time.Now()
 	source := "正常轮询"
 	var extra *pollExtension

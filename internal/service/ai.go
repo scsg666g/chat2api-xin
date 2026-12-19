@@ -340,7 +340,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		} else {
 			var stream chatgpt.ImageReplyText
 			var failure *chatgpt.CodexImageError
-			reply := imageReply{prompt: request.Prompt, reference: hasReferenceImages, keywords: p.settings.PolicyKeywords}
+			reply := imageReply{prompt: request.Prompt, reference: hasReferenceImages, rules: p.policyRules()}
 			if errors.As(err, &failure) {
 				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
 				if failure.Assistant {

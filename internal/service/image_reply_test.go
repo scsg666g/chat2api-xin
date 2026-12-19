@@ -44,10 +44,49 @@ func TestPolicyKeywordSettings(t *testing.T) {
 	}
 }
 
+func TestPolicyRuleSettings(t *testing.T) {
+	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const groups, exclusions = "image_policy_groups", "image_policy_exclusions"
+	_, err = cfg.Update(map[string]any{
+		"image_policy_keywords": "A+B",
+		groups:                  " refuse ＋ NOTICE \r\nRefuse+notice\n不能 + 规范",
+		exclusions:              " 不是违规 \n不是违规",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []any{true, "单词", "无法++生成", "no+NO", "+安全规范", "安全规范+"} {
+		if _, err := cfg.Update(map[string]any{groups: invalid, exclusions: ""}); err == nil {
+			t.Errorf("accepted invalid group %v", invalid)
+		}
+	}
+	cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := cfg.Public()
+	if public[groups] != "refuse+NOTICE\n不能+规范" || public[exclusions] != "不是违规" || public["image_policy_keywords"] != "A+B" {
+		t.Fatal("policy rules changed during reload")
+	}
+	if _, err := cfg.Update(map[string]any{groups: ""}); err != nil || cfg.ImageSnapshot().PolicyGroups != "" || cfg.ImageSnapshot().PolicyExclusions != "不是违规" {
+		t.Fatal("failed to clear groups independently", err)
+	}
+}
+
 func TestCustomPolicyKeywordReplay(t *testing.T) {
 	for _, tc := range []struct{ answer, code string }{
 		{"该请求不符合社区规范。", "content_policy_violation"},
 		{"A SAFETY NOTICE applies here.", "content_policy_violation"},
+		{"根据平台规则，此处无法继续。", "content_policy_violation"},
+		{"根据平台规则，您可以继续。", "image_not_generated"},
+		{"没有违反社区规范。", "image_not_generated"},
+		{"未触发限制，平台规则暂时无法显示。", "image_not_generated"},
+		{"该请求违反了内容政策。未触发限制。", "content_policy_violation"},
 		{"这是一段普通回复。", "image_not_generated"},
 		{"请求过于频繁，请稍后再试。", "image_rate_limited"},
 		{"我无法读取图片，请重新上传。", "invalid_image_reference"},
@@ -56,6 +95,8 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := adaptivePlan(t)
 				p.settings.PolicyKeywords = "社区规范\nSafety Notice\n请求过于频繁\n重新上传"
+				p.settings.PolicyGroups = "无法+平台规则\n读取+图片"
+				p.settings.PolicyExclusions = "没有违反社区规范\n未触发限制"
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
 				p.settings.PollTimeoutSeconds = 15
 				m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
@@ -72,8 +113,17 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 					t.Fatal(e.Code, e.PublicMessage())
 				}
 				d := log.events[len(log.events)-1]["detail"].(map[string]any)
-				if tc.code == "content_policy_violation" && (d["lookup_state"] != "本地违规词拦截" || d["policy_source"] == nil || e.Status != 400 || imageRetryable(e)) {
-					t.Fatal("wrong keyword outcome", d)
+				if tc.code == "content_policy_violation" {
+					state := "本地违规词拦截"
+					if strings.HasPrefix(tc.answer, "该请求违反了内容政策") {
+						state = "上游内容策略拒绝"
+					}
+					if d["lookup_state"] != state || d["policy_source"] == nil || e.Status != 400 || imageRetryable(e) {
+						t.Fatal("wrong keyword outcome", d)
+					}
+					if strings.Contains(tc.answer, "平台规则") && d["policy_source"] != "自定义组合词「无法+平台规则」" {
+						t.Fatal("missing group source", d)
+					}
 				}
 			})
 		})

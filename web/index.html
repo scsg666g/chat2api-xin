@@ -1906,20 +1906,30 @@
             <div x-show="tab === 'policy'">
               <div class="setting-row setting-row-block">
                 <div class="setting-text">
-                  <div class="row row-between">
-                    <label for="policy-words" class="setting-name">自定义违规词</label>
-                    <span class="text-xs text-muted num" x-text="policyWords.length + ' / 200 条'"></span>
+                  <div class="row row-between row-wrap">
+                    <div class="row row-xs">
+                      <div class="tabs tabs-box tabs-sm" role="group" aria-label="自定义违规词类型">
+                        <template x-for="(list, index) in policyLists" :key="list.key">
+                          <button type="button" class="tab" :class="{ 'tab-active': policyIndex === index }" :aria-pressed="policyIndex === index" @click="policyIndex = index" x-text="list.label"></button>
+                        </template>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" :data-tip="policyListInfo.hint" :aria-label="policyListInfo.label + '：' + policyListInfo.hint">
+                        <svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14M12 17h.01"/>
+                        </svg>
+                      </button>
+                    </div>
+                    <span class="text-xs text-muted num" x-text="policyRules[policyIndex].words.length + ' / 200 条'"></span>
                   </div>
-                  <p class="setting-desc">仅匹配未出图的模型最终回复。每行一条，2 至 128 个字符，忽略大小写，自动去重。</p>
+                  <p class="setting-desc" x-text="policyIndex === 1 ? '每行一组，用 + 连接，同组词全部出现才命中。' : policyIndex === 2 ? '每行一条，仅排除自定义匹配，内置安全规则仍生效。' : '每行一条，仅匹配未出图的模型最终回复。'"></p>
                 </div>
-                <textarea id="policy-words" class="textarea textarea-sm" rows="8" x-model="config.image_policy_keywords" :disabled="!!busy" :aria-invalid="!!policyProblem" placeholder="例如：此内容不符合社区规范&#10;This request conflicts with our safety guidelines"></textarea>
+                <textarea id="policy-words" class="textarea textarea-sm" rows="8" x-model="config[policyListInfo.key]" :aria-label="policyListInfo.label" :disabled="!!busy" :aria-invalid="!!policyRules[policyIndex].problem" :placeholder="'例如：' + policyListInfo.example"></textarea>
                 <span class="text-xs text-danger" x-show="policyProblem" x-text="policyProblem" role="alert"></span>
-                <p class="setting-desc">命中后归为安全拦截。删除对应行并保存即可移除；清空后仍保留「抱歉」等内置规则。</p>
               </div>
               <div class="setting-row setting-row-block">
                 <div class="setting-text">
                   <label for="policy-sample" class="setting-name">试匹配</label>
-                  <p class="setting-desc">仅检查当前自定义词表，测试内容不保存。实际分类优先采用已识别的错误原因。</p>
+                  <p class="setting-desc">同时检查三类自定义规则，包含未保存的修改。测试内容不保存，实际分类优先采用已识别的原因。</p>
                 </div>
                 <textarea id="policy-sample" class="textarea textarea-sm" rows="4" x-model="policySample" placeholder="粘贴一段模型回复，实时查看命中的词语"></textarea>
                 <div class="row" aria-live="polite" x-show="policyPreview">

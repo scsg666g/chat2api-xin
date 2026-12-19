@@ -2434,6 +2434,34 @@ Alpine.data("logs", () => {
 
 /* ---------- 页面：settings ---------- */
 /** 左侧分组：保存时只提交改动字段，服务端按字段合并。 */
+const POLICY_LISTS = [
+  { key: "image_policy_keywords", label: "普通词", hint: "每行一个词或短语，回复包含任意一条即命中。每条 2 至 128 个字符，忽略大小写，自动去重。", example: "不符合社区规范\nThis request conflicts with our safety guidelines" },
+  { key: "image_policy_groups", label: "组合词", hint: "每行一组，用 + 分隔至少两个不同的词。同一组的词必须全部出现，顺序不限。每组最多 128 个字符。", example: "无法生成 + 社区规范\ncannot create + safety guidelines" },
+  { key: "image_policy_exclusions", label: "排除词", hint: "每行一个短语，2 至 128 个字符。回复包含任意一条时，跳过整条回复的普通词和组合词。上游和内置安全规则仍生效。", example: "没有违反安全政策\n未违反社区规范" },
+];
+
+function policyList(raw, list) {
+  const words = new Map();
+  let problem = "";
+  for (const [index, line] of (raw || "").split("\n").entries()) {
+    let word = line.trim();
+    if (!word) continue;
+    const where = list.label + "第 " + (index + 1) + " 行";
+    if (list.key === "image_policy_groups") {
+      const parts = word.split(/[+＋]/).map(term => term.trim());
+      if (parts.length < 2 || parts.includes("") || new Set(parts.map(term => term.toLowerCase())).size !== parts.length) {
+        problem ||= where + "请用 + 连接至少两个不同的词，不能留空";
+      }
+      word = parts.join("+");
+    }
+    const length = [...word].length;
+    if (length < 2 || length > 128 || /[\r\0]/.test(word)) problem ||= where + "须为 2 至 128 个字符，不能包含控制符";
+    if (!words.has(word.toLowerCase())) words.set(word.toLowerCase(), word);
+  }
+  if (words.size > 200) problem ||= list.label + "最多保存 200 条";
+  return { words: [...words.values()], problem };
+}
+
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt", "image_generation_prompt", "image_edit_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
@@ -2441,7 +2469,7 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
-  { key: "policy", label: "违规词管理", fields: ["image_policy_keywords"] },
+  { key: "policy", label: "违规词管理", fields: POLICY_LISTS.map(list => list.key) },
 ];
 
 Alpine.data("settings", () => ({
@@ -2452,25 +2480,28 @@ Alpine.data("settings", () => ({
   busy: "",
   targetUrl: "https://chatgpt.com",
   policySample: "",
-  get policyWords() {
-    const words = new Map();
-    for (const line of (this.config?.image_policy_keywords || "").split("\n")) {
-      const word = line.trim();
-      if (word && !words.has(word.toLowerCase())) words.set(word.toLowerCase(), word);
-    }
-    return [...words.values()];
+  policyLists: POLICY_LISTS,
+  policyIndex: 0,
+  get policyListInfo() {
+    return this.policyLists[this.policyIndex];
+  },
+  get policyRules() {
+    return this.policyLists.map(list => policyList(this.config?.[list.key], list));
   },
   get policyProblem() {
-    const words = this.policyWords;
-    if (words.length > 200) return "最多保存 200 条违规词";
-    const invalid = words.findIndex(word => [...word].length < 2 || [...word].length > 128 || /[\r\0]/.test(word));
-    return invalid < 0 ? "" : "第 " + (invalid + 1) + " 条违规词须为 2 至 128 个字符";
+    return this.policyRules.find(list => list.problem)?.problem || "";
   },
   get policyPreview() {
     const text = this.policySample.trim().toLowerCase();
     if (!text || this.policyProblem) return "";
-    const word = this.policyWords.find(word => text.includes(word.toLowerCase()));
-    return word ? "命中自定义词「" + word + "」" : "未命中自定义词";
+    const [ordinary, groups, exclusions] = this.policyRules;
+    const has = word => text.includes(word.toLowerCase());
+    const excluded = exclusions.words.find(has);
+    if (excluded) return "命中排除词「" + excluded + "」，跳过自定义拦截";
+    const word = ordinary.words.find(has);
+    if (word) return "命中普通词「" + word + "」";
+    const group = groups.words.find(line => line.split("+").every(has));
+    return group ? "命中组合词「" + group + "」" : "未命中自定义规则";
   },
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
@@ -2561,7 +2592,7 @@ Alpine.data("settings", () => ({
   async save() {
     const fields = SETTING_TABS.flatMap((item) => item.fields).filter((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
     if (!fields.length) return;
-    if (fields.includes("image_policy_keywords") && this.policyProblem) throw new Error(this.policyProblem);
+    if (this.isDirty("policy") && this.policyProblem) throw new Error(this.policyProblem);
     for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
     }
