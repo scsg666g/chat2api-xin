@@ -42,7 +42,7 @@ func publicImageReply(text string) string {
 		return ""
 	}
 	text = imageReplyURL.ReplaceAllString(redactImageReply(text), "[已隐藏]")
-	if privateImageReply.MatchString(text) || strings.TrimSpace(strings.ReplaceAll(text, "[已隐藏]", "")) == "" {
+	if privateImageReply.MatchString(text) || imageOperationalReply.MatchString(text) || strings.TrimSpace(strings.ReplaceAll(text, "[已隐藏]", "")) == "" {
 		return ""
 	}
 	const limit = 2048
@@ -51,6 +51,9 @@ func publicImageReply(text string) string {
 	}
 	return text
 }
+
+// A visible assistant message can also contain service diagnostics.
+var imageOperationalReply = regexp.MustCompile(`(?i)\b(?:proxy error|upstream error|failed to connect|stack trace|database error|internal error|access token|refresh token|api key)\b|(?:代理|数据库)(?:服务器)?(?:连接|错误|异常)|(?:账号|账户)(?:已被|已)?(?:封禁|禁用|过期|异常)|(?:内部错误|内部服务异常)`)
 
 func imageReplyBody(body string) string {
 	var data any

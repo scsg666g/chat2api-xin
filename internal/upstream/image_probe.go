@@ -180,7 +180,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	// An edit recheck must still point to the same message, even if its
 	// replacement has identical text. Keep diagnostic history independent.
 	upload := out.textKey != ([32]byte{}) && RequestsImageUpload(out.reply.Text)
-	p.finalReply = out.policyReply || ((!p.sawTask || upload && out.task) && out.textKey != ([32]byte{}) && out.reply.Assistant &&
+	p.finalReply = out.errorReply || ((!p.sawTask || upload && out.task) && out.textKey != ([32]byte{}) && out.reply.Assistant &&
 		(p.confirmedKey == ([32]byte{}) || p.confirmedKey == out.textKey))
 	if p.confirmEmptyFour(raw, out, once) {
 		p.state = "状态 4 持续无图"

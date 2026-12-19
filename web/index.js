@@ -1767,7 +1767,7 @@ const LOG_FIELDS = {
   error: "失败原因",
   image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
   error_code: "错误代码",
-  error_param: "错误参数", public_message: "返回提示", message_source: "提示来源",
+  error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -2395,8 +2395,31 @@ Alpine.data("logs", () => {
       lightbox(this.urls(log).map((src) => ({ src })), index);
     },
 
+    get failureComparison() {
+      const d = this.detail?.detail;
+      if (!d?.error_code || !("public_message" in d)) return null;
+      // The API selects the first failed slot in request order, not completion order.
+      const failed = d.events.filter(e => e.message === "单图失败" && Number.isInteger(e.detail?.position))
+        .sort((a, b) => a.detail.position - b.detail.position)[0]?.detail;
+      const position = failed?.position ?? 0;
+      const attempt = d.events.findLast(e => e.detail?.position === position && "upstream_replies" in e.detail)?.detail;
+      const sameFailure = (!failed || (failed.error_code === d.error_code && failed.public_message === d.public_message)) &&
+        attempt?.error_code === d.error_code;
+      const replies = sameFailure ? attempt.upstream_replies || [] : [];
+      const model = replies.find(r => r.role === "assistant" && !r.partial && r.status === "finished_successfully" &&
+        (!r.finish || ["stop", "content_filter"].includes(r.finish)) &&
+        (d.message_source !== "AI 流式回复" || r.source === "流式回复"));
+      return {
+        reason: d.error || imageReasons[d.error_code] || d.error_code,
+        source: d.message_source, message: d.public_message,
+        model, slot: failed && d.requested_count > 1 ? position + 1 : null,
+      };
+    },
+
     get scalars() {
+      const comparing = this.failureComparison !== null;
       return Object.entries(this.detail.detail).filter(([key, value]) =>
+        !(comparing && ["error", "public_message", "message_source"].includes(key)) &&
         !["urls", "events"].includes(key) && typeof value !== "object" &&
         (key !== "retry_at" || !this.retryAt(this.detail)) && (key !== "duration_ms" || this.detail.detail.status !== "interrupted"));
     },

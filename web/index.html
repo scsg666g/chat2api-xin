@@ -1616,6 +1616,41 @@
                     <div class="num" x-show="retryAt(detail)" x-text="'本次记录的预计恢复时间 ' + $retryTime(retryAt(detail))"></div>
                   </div>
                 </div>
+                <template x-if="failureComparison">
+                  <dl class="logs-overview tile">
+                    <div class="logs-item logs-item-long">
+                      <dt>系统判定</dt>
+                      <dd class="pre-wrap" x-text="failureComparison.reason"></dd>
+                    </div>
+                    <div class="logs-item logs-item-long">
+                      <dt x-text="failureComparison.slot ? '模型回复 · 图片 ' + failureComparison.slot : '模型回复'"></dt>
+                      <dd class="logs-reply-text" x-data="{ expanded: false }">
+                        <span class="loading loading-spinner loading-xs" x-show="repliesLoading"></span>
+                        <template x-if="failureComparison.model">
+                          <div>
+                            <div class="row row-xs text-xs text-muted">
+                              <span x-text="[failureComparison.model.source, failureComparison.model.redacted && '已脱敏', failureComparison.model.truncated && '已截断'].filter(Boolean).join(' · ')"></span>
+                              <button type="button" class="btn btn-ghost btn-sm" x-show="longReply(failureComparison.model.text)" @click="expanded = !expanded" :aria-expanded="expanded" x-text="expanded ? '收起' : '展开'"></button>
+                            </div>
+                            <div :class="{ 'logs-reply-short': !expanded && longReply(failureComparison.model.text) }" x-text="failureComparison.model.text"></div>
+                          </div>
+                        </template>
+                        <span class="text-muted" x-show="!failureComparison.model && !repliesLoading && !replyError">无可核对的完整回复</span>
+                      </dd>
+                    </div>
+                    <div class="logs-item logs-item-long">
+                      <dt>调用者提示</dt>
+                      <dd>
+                        <div class="row row-xs text-xs text-muted">
+                          <span x-text="failureComparison.source"></span>
+                          <button type="button" class="btn btn-ghost btn-sm copyable" x-show="failureComparison.message" @click="$copy(failureComparison.message)">复制</button>
+                        </div>
+                        <span class="loading loading-spinner loading-xs" x-show="repliesLoading && !failureComparison.message"></span>
+                        <div class="logs-reply-text" x-text="failureComparison.message"></div>
+                      </dd>
+                    </div>
+                  </dl>
+                </template>
                 <dl class="logs-overview">
                   <div class="logs-item"><dt>日志 ID</dt><dd><span class="mono copyable" title="点击复制" x-text="detail.id" @click="$copy(detail.id)"></span></dd></div>
                   <div class="logs-item"><dt>记录时间</dt><dd class="num" x-text="$time(detail.time)"></dd></div>

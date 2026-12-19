@@ -6,10 +6,10 @@ import (
 )
 
 // One snapshot of the current user turn. A final text answer needs a second
-// matching read unless the assistant itself reports a policy error.
+// matching read unless the assistant itself reports a terminal error.
 type imageObservation struct {
 	reply       ImageReplyText
-	policyReply bool
+	errorReply  bool
 	info        imageTurnInfo
 	ids         []string
 	state       string
@@ -318,7 +318,9 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			out.state = "纯文字回复待确认"
 		}
 	}
-	out.policyReply = out.err == ErrImagePolicy && assistantErr == ErrImagePolicy &&
+	// Only associate a visible assistant error with its own terminal signal.
+	// A tool or conversation error can supersede the assistant's explanation.
+	out.errorReply = assistantErr != nil && out.err == assistantErr &&
 		reply.Assistant && !unfinished && !out.processing && !out.info.pointer
 	return out
 }

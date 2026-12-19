@@ -47,6 +47,44 @@ func TestImageReplyPerAttempt(t *testing.T) {
 	})
 }
 
+func TestAssistantImageErrorReply(t *testing.T) {
+	for _, tc := range []struct {
+		code, answer, wantCode string
+		private                bool
+	}{
+		{"invalid_image", "请换一张可读的参考图。", "invalid_image_reference", false},
+		{"invalid_prompt", "请具体说明需要调整的区域。", "invalid_image_prompt", false},
+		{"invalid_argument", "请将宽度改成 1024。", "invalid_image_request", false},
+		{"image_edit_not_supported", "这个模式只支持生成新图片。", "image_capability_mismatch", false},
+		{"invalid_image", "代理连接失败，请重新上传。", "invalid_image_reference", true},
+		{"invalid_prompt", "internal error: private detail", "invalid_image_prompt", true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			p := adaptivePlan(t)
+			m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+				return `{"messages":[{"author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"is_error":true,"error_code":"` + tc.code + `"},"content":{"content_type":"text","parts":["` + tc.answer + `"]}}]}`
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{text: "先前的说明"}, 0, imageRetry{}, log)
+			if err == nil {
+				t.Fatal("missing error")
+			}
+			e := newImageError(err)
+			want, source := tc.answer, "AI 最终回复"
+			if tc.private {
+				want, source = e.defaultMessage(), "系统提示"
+			}
+			detail := map[string]any{}
+			e.logHint(detail)
+			if e.Code != tc.wantCode || e.PublicMessage() != want || e.failure(1).Error.Message != want ||
+				detail["public_message"] != want || detail["message_source"] != source || strings.Contains(e.Error(), tc.answer) {
+				t.Fatalf("unexpected response: %s %v", e.Code, detail)
+			}
+		})
+	}
+}
+
 func TestImageParseFailure(t *testing.T) {
 	const parse = "We couldn't process this image. Error code: image_parse_error."
 	const format = "We couldn't process this image. Error code: invalid_image_format."

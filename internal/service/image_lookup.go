@@ -311,6 +311,11 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 		}
 		text := strings.TrimSpace(r.Text)
 		err = reply.classifyFinalText(text, r, err)
+	case errors.Is(err, chatgpt.ErrImageReference), errors.Is(err, chatgpt.ErrImagePrompt),
+		errors.Is(err, chatgpt.ErrImageInput), errors.Is(err, chatgpt.ErrImageCapability):
+		if !r.IsError || (r.Finish != "" && r.Finish != "stop") {
+			return err
+		}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
 		if r.IsError {
 			if r.Finish != "" && r.Finish != "stop" && r.Finish != "content_filter" {
@@ -375,6 +380,11 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		// an explicit upstream error. Only refine the original text verdict.
 		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
 		if len(ids) == 0 && err != nil {
+			// A recheck or extended poll can itself confirm a text-only turn.
+			// FinalReply still rejects stale, replaced or incomplete messages.
+			if textOnlyVerdict && confirmedText == "" {
+				confirmedText = final.Text
+			}
 			err = reply.imageReplyVerdict(probe, err, confirmedText)
 			if final.Text == "" && !probe.ImageActive() {
 				err = withStreamReply(err, reply.stream)
