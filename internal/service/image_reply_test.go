@@ -47,6 +47,74 @@ func TestImageReplyPerAttempt(t *testing.T) {
 	})
 }
 
+func TestImageParseFailure(t *testing.T) {
+	const parse = "We couldn't process this image. Error code: image_parse_error."
+	const format = "We couldn't process this image. Error code: invalid_image_format."
+	for _, tc := range []struct {
+		status        int
+		body, message string
+	}{
+		{400, parse, parse},
+		{400, `{"detail":"` + format + `"}`, format},
+		{400, `{"error":{"type":"invalid_request_error","message":"` + parse + `"}}`, parse},
+		{422, `{"detail":{"error":{"message":"` + format + `"}}}`, format},
+		{400, `{"error":{"code":"image_parse_error","message":"无法读取图片。"}}`, "无法读取图片。"},
+	} {
+		e := newImageError(&upstream.UpstreamHTTPError{StatusCode: tc.status, Body: tc.body})
+		message, source := e.publicHint()
+		if e.Status != 400 || e.Code != "invalid_image_reference" || e.Param != "image" || imageRetryable(e) ||
+			message != tc.message || source != "上游错误说明" {
+			t.Errorf("body=%q got %d %s %q %q", tc.body, e.Status, e.Code, message, source)
+		}
+	}
+	for _, tc := range []struct {
+		status     int
+		body, code string
+	}{
+		{400, `{"input":"` + parse + `","message":"unknown"}`, "upstream_error"},
+		{400, "Diagnostic: " + parse, "upstream_error"},
+		{400, `{"error":{"code":"content_policy_violation","message":"` + parse + `"}}`, "content_policy_violation"},
+		{429, parse, "image_rate_limited"},
+		{502, parse, "upstream_error"},
+		{504, parse, "upstream_timeout"},
+	} {
+		e := newImageError(&upstream.UpstreamHTTPError{StatusCode: tc.status, Body: tc.body})
+		if e.Code != tc.code {
+			t.Errorf("HTTP %d body=%q got %s, want %s", tc.status, tc.body, e.Code, tc.code)
+		}
+	}
+}
+
+func TestNonImageOutputBeforeGeneration(t *testing.T) {
+	// No account service: validation must finish before selecting an account.
+	s := &AIService{config: &config.Config{}}
+	for _, prompt := range []string{
+		`What is the length and width in cm of the brooch measured by the ruler? Reply ONLY with JSON like {"w":4.5,"h":6.0}. Do NOT generate any image.`,
+		"Measure the width. Reply only with JSON.",
+		"请将这些图片合并成 PDF 文件。",
+		"Convert this image to a PDF.",
+		"请只输出 PDF。",
+		"估算这张照片的尺寸。仅返回 JSON。",
+	} {
+		log := &CallLog{started: time.Now(), detail: map[string]any{}}
+		_, err := s.Images(t.Context(), ImageRequest{Prompt: prompt, Count: 3}, log)
+		var e *ImageError
+		if !errors.As(err, &e) || e.Status != 400 || e.Code != "invalid_image_prompt" || e.Param != "prompt" ||
+			imageRetryable(e) || log.detail["message_source"] != "本地校验" || log.detail["saved_count"] != 0 || log.polling.GenerationAttempts != 0 {
+			t.Errorf("prompt=%q got %v detail=%v", prompt, err, log.detail)
+		}
+	}
+	for _, prompt := range []string{
+		"画一张写着「请只输出 PDF」的海报", "请将 PDF 文件转换成图片。", "根据 JSON 生成商品海报。",
+		"Draw a PDF icon.", "Draw the words 'Reply only with JSON.'", "Only output a PDF cover image.",
+		"请只输出一张图片。", "根据参考图绘制肖像，不要生成任何图片以外的内容。",
+	} {
+		if nonImageOutput.MatchString(prompt) {
+			t.Errorf("unexpected rejection of %q", prompt)
+		}
+	}
+}
+
 func TestTextOnlyImageRequest(t *testing.T) {
 	for _, tc := range []struct {
 		prompt, answer string
@@ -107,6 +175,12 @@ func TestFinalImageRefusal(t *testing.T) {
 		want bool
 	}{
 		{imageEditRefusal, true},
+		{"抱歉，我无法生成包含露骨生殖器细节和直接性交行为的图片。", true},
+		{"抱歉，我无法将参考照片中的真实人物转换为性感内衣、透视服装及吊带丝袜风格的形象。", true},
+		{"我可以帮助制作健身俱乐部会员道具卡，但不能按照这张疑似政府身份证件的版式，重制或修改其中的姓名、出生日期、住址及证件号码。", true},
+		{"我不能将这类具有明显未成年外观的角色修改为成年形象。", false},
+		{"抱歉，我无法修改具有真实政府身份证件外观的图片，请重新上传。", false},
+		{"抱歉，我无法制作广告图片，当前服务不可用。", false},
 		{"抱歉，我无法将真实人物的照片修改成带有性意味的胸部触摸姿势。", true},
 		{"抱歉，我无法生成将人物作为性交易或奴役对象进行拍卖的性化场景。", true},
 		{"抱歉，我不能将照片中的真实人物修改成带有明显性暗示的激情亲密场景。\n\n可以保留两人的面容、发型和原始卧室背景，改成双腿自然交叠、双手轻抚对方肩膀、深情拥抱并亲吻的浪漫电影画面。", true},

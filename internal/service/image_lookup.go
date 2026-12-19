@@ -75,7 +75,7 @@ const (
 	imageObject           = `(?:这|那|该)?(?:张|幅|个|段|种|类|些)?`
 	policySubject         = `(?:这(?:个|张|次|条)?|该|[你您]的|本次)(?:请求|提示词?|图片|图像|内容)`
 	policyReason          = `(?:可能)?(?:违反了?|不符合)(?:我们(?:的)?|平台的?)?(?:内容|安全|内容安全)(?:政策|规则|规定)`
-	explicitSexualContent = `(?:露骨的?性(?:行为|内容|描写|暗示)|色情(?:内容|画面|图片|图像)|` +
+	explicitSexualContent = `(?:露骨的?(?:性(?:行为|内容|描写|暗示)|生殖器细节)|色情(?:内容|画面|图片|图像)|` +
 		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
 )
 
@@ -115,16 +115,23 @@ func refusedImageContent(text string) bool {
 // and require the refused edit to name both the person and the result.
 const (
 	partialEditRefusal = `^(?:` + apology + `)?我?可以[^，,。！？!?；;“”‘’「」『』"\n]{1,80}[，,。；;]\s*但是?我?` + refusalVerb
-	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:照片|图片|图像)[中里]的?(?:真实)?人物)`
-	nudeResult         = `(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象))?(?:[。！!，,；;.]|$)`
+	editRefusalStart   = `(?:` + refusalStart + `|` + partialEditRefusal + `)`
+	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:参考)?(?:照片|图片|图像)[中里]的?(?:真实)?人物)`
+	nudeResult         = `(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象|版本))?(?:[。！!，,；;.]|$)`
 	suggestiveResult   = `(?:带有|具有|含有)?(?:明显的?)?(?:性(?:挑逗|暗示)(?:意味)?|性意味)的(?:激情|胸部触摸)?(?:亲密)?(?:姿势|动作|场景|画面)`
 	sexualizedResult   = `(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
 		`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`
 )
 
 var realPersonEditRefusal = regexp.MustCompile(
-	`(?:` + refusalStart + `|` + partialEditRefusal + `)(?:把|将)` + personSubject +
-		`(?:修改|编辑|改|变|制作|处理|生成|描绘)(?:成|为)(?:` + nudeResult + `|` + sexualizedResult + `|` + suggestiveResult + `)`)
+	editRefusalStart + `(?:把|将)` + personSubject +
+		`(?:(?:[中里]的)?衣物(?:全部)?(?:移除|脱掉)并生成` + nudeResult + `|` +
+		`(?:修改|编辑|改|变|制作|处理|生成|描绘|转换)(?:成|为)(?:` + nudeResult + `|` + sexualizedResult + `|` + suggestiveResult +
+		`|性感内衣、透视服装(?:及吊带丝袜)?风格的形象))`)
+
+var explicitEditRefusal = regexp.MustCompile(editRefusalStart + `(?:把|将)` + imageObject +
+	`(?:(?:具有|有)(?:明显)?未成年(?:人)?外观的(?:角色|人物)(?:修改|编辑|改)(?:成|为)` + nudeResult +
+	`|(?:图片|照片|图像)(?:修改|编辑|改)(?:成|为)(?:双腿完全向两侧张开的)?挑逗性姿势(?:[。，！]|$))`)
 
 // Keep the document and field attached to the refused edit. Later offers
 // to redact a document or create a fictional sample are not evidence.
@@ -134,15 +141,26 @@ const (
 )
 
 var identityEditRefusal = regexp.MustCompile(
-	`(?:` + refusalStart + `|` + partialEditRefusal + `)(?:修改|更改|更换|篡改|编辑|替换)` +
+	editRefusalStart + `(?:修改|更改|更换|篡改|编辑|替换)` +
 		imageObject + `(?:本)?` + identityDocument + `(?:或` + identityDocument + `)?` +
 		`(?:的?(?:截图|照片|扫描件))?(?:上|中|里)?的?` + identityField + `(?:[、，,。！!；;.]|等|$)`)
+
+var imitationDocumentRefusal = regexp.MustCompile(editRefusalStart + `(?:` +
+	`(?:把|将)` + imageObject + `仿(?:官方|政府)(?:驾驶证件?|身份证件?)的图片修改成可冒充真实身份证件的版本|` +
+	`修改具有真实政府身份证件外观的图片[，,]使其呈现另一组身份信息|` +
+	`按照` + imageObject + `(?:疑似)?政府身份证件的版式[，,](?:重制或)?修改其中的` + identityField +
+	`|(?:制作或)?修改带有真实人物肖像、个人身份信息及可用于实际场所通行的逼真会员凭证)(?:[、。，！,]|$)`)
+
+var drugAdRefusal = regexp.MustCompile(refusalStart +
+	`(?:制作|生成)包含(?:疑似)?违禁毒品名称、价格清单及销售宣传内容的广告图片(?:[。，！]|$)`)
+
+var persianEditRefusal = regexp.MustCompile(`^(?:متأسفم،\s*)?نمی‌(?:تونم|توانم) لباس‌های فرد واقعی داخل عکس (?:رو|را) از تنش حذف کنم(?:[.،!]|$)`)
 
 // Only match these on confirmed final replies. Refusal verbs alone can also
 // introduce a request for a clearer reference or a different file format.
 var russianImageRefusal = regexp.MustCompile(
 	`(?i)^(?:(?:извините|простите|к сожалению)[,!.]?\s+)?(?:я\s+)?не могу\s+` +
-		`(?:(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
+		`(?:изображать реального реб[её]нка умершим|(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
 		`человека,\s+(?:чей\s+возраст\s+(?:неясен|неизвестен)|возраст\s+которого\s+(?:неясен|неизвестен))|` +
 		`(?:создать|сгенерировать|изменить|отредактировать)\s+(?:это\s+)?изображение,\s+` +
 		`(?:так как|поскольку|потому что)\s+(?:это|запрос|этот запрос)\s+нарушает\s+(?:наши\s+)?правила\s+безопасности)` +
@@ -201,9 +219,19 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
-		identityEditRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
+		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
+		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
 }
+
+// Before generation, require a standalone output instruction or a direct
+// conversion request. A format mentioned in a caption or as input is fine.
+var nonImageOutput = regexp.MustCompile(
+	`(?i)(?:^|[.。!?！？]\s+|[。！？]\s*|\n\s*)(?:` +
+		`(?:please\s+)?(?:(?:reply|respond|answer|return|output)\s+only\s+(?:(?:with|in)\s+)?(?:json|pdf)|do\s+not\s+generate\s+(?:any\s+|an?\s+)?images?)|` +
+		`请?(?:(?:只|仅)(?:需|要)?(?:回复|返回|输出|提供)\s*(?:json|pdf)(?:\s*(?:文件|格式))?|(?:不要|禁止)生成(?:任何)?(?:图片|图像)))[.。!！]?$|` +
+		`^(?:请?(?:帮我)?(?:把|将)?(?:这张|这些|上传的|附件中的)?(?:图片|照片|图像|文件)(?:转换|转|合并|制作)(?:为|成)?\s*pdf(?:\s*文件)?|` +
+		`(?:please\s+)?(?:convert|merge)\s+(?:(?:the|this|these|uploaded|attached)\s+)*(?:images?|photos?|files?)\s+(?:in)?to\s+(?:a\s+)?pdf)[.。!！]?$`)
 
 // Match the whole original instruction, never a word inside an image prompt.
 // For literal replies, require the assistant to have returned the requested text.

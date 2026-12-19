@@ -518,6 +518,11 @@ func (s *AIService) ImagesWithFailures(ctx context.Context, request ImageRequest
 		callLog.SaveImageInputFailure(ctx, err)
 		return nil, nil, err
 	}
+	if nonImageOutput.MatchString(strings.TrimSpace(request.Prompt)) {
+		err := ImageInputError("prompt", "当前接口仅支持生成或编辑图片，请在提示词中描述需要的图片")
+		callLog.SaveImageInputFailure(ctx, err)
+		return nil, nil, err
+	}
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
 	}

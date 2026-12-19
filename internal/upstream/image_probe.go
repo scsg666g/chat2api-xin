@@ -33,7 +33,7 @@ func imageSignal(value any) error {
 			return ErrImagePolicy
 		case "invalid_request_error", "invalid_parameter", "invalid_argument", "invalid_image_size", "invalid_conversation_body", "invalid conversation body", "missing_required_parameter":
 			return ErrImageInput
-		case "invalid_image", "invalid_image_format", "unsupported_image_format", "invalid_image_reference", "image_input_required":
+		case "invalid_image", "image_parse_error", "invalid_image_format", "unsupported_image_format", "invalid_image_reference", "image_input_required":
 			return ErrImageReference
 		case "invalid_prompt", "image_prompt_required", "invalid_image_prompt":
 			return ErrImagePrompt
@@ -59,6 +59,9 @@ func imageSignal(value any) error {
 	return nil
 }
 
+// Some upload errors put the code only in a human-readable message.
+var imageParseMessage = regexp.MustCompile(`(?i)^we couldn['’]t process this image\.\s+error code:\s*(?:image_parse_error|invalid_image_format)\.?$`)
+
 // An opaque 400/422 alone is not enough to identify an invalid parameter.
 func ImageRequestError(e *UpstreamHTTPError) error {
 	if e.StatusCode != 429 && e.StatusCode != 400 && e.StatusCode != 422 && e.StatusCode != 413 && e.StatusCode != 415 {
@@ -74,15 +77,20 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 	if e.StatusCode == 413 || e.StatusCode == 415 {
 		return ErrImageInput
 	}
-	var payload map[string]any
+	var payload any
 	if json.Unmarshal([]byte(e.Body), &payload) != nil {
-		return imageSignal(e.Body)
+		payload = e.Body
 	}
-	if err := imageSignal(payload); err != nil {
+	err := imageSignal(payload)
+	if (err == nil || err == ErrImageInput) && imageParseMessage.MatchString(strings.TrimSpace(ImageErrorText(payload))) {
+		return ErrImageReference
+	}
+	if err != nil {
 		return err
 	}
 	// Structured field validation, not an arbitrary error message containing a keyword.
-	if details, ok := payload["detail"].([]any); ok {
+	body, _ := payload.(map[string]any)
+	if details, ok := body["detail"].([]any); ok {
 		for _, item := range details {
 			field, _ := item.(map[string]any)
 			loc, _ := field["loc"].([]any)
@@ -98,9 +106,12 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // quoted text, or requests to upload a generated result to another site.
 var requestImageUpload = regexp.MustCompile(`(?i)^(?:` +
 	`(?:(?:很|非常)?抱歉[，,。\s]*)?请(?:先)?(?:重新|再次|再)?上传(?:一下)?` +
-	`(?:需要作为(?:人物)?身份参考的|用作参考的|作为参考的)?(?:一张)?(?:清晰的)?` +
-	`(?:你|您)?的?(?:本人|个人|参考|原始)?(?:正面(?:或半身)?|半身)?(?:照片|原图|参考图|图片|图像)` +
-	`(?:[，,。！!；;\s]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)(?:[.,!\s]|$))`)
+	`(?:(?:需要作为|用于)(?:人物)?身份参考的|用作参考的|作为参考的|需要(?:编辑|重新细化)的|待编辑的|父亲和儿子的)?` +
+	`(?:[一两]张)?(?:清晰的)?(?:你|您)?的?(?:本人|个人|角色|身份参考|参考|原始)?` +
+	`(?:正面(?:或半身)?|半身)?(?:肖像)?(?:照片|原图|参考图|图片|图像)(?:（最好各一张）)?` +
+	`\s*(?:[，,。！!；;]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)` +
+	`(?: of (?:yourself|your face))?(?: here)?\s*(?:[.,!]|$)|` +
+	`(?:حتماً\s*(?:❤️?)?\s*)?لطفاً یک عکس واضح از چهره‌ی خودت (?:هم )?بفرست(?: تا |[.،!]|$))`)
 
 func RequestsImageUpload(text string) bool {
 	return requestImageUpload.MatchString(strings.TrimSpace(text))
