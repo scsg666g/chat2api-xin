@@ -66,8 +66,8 @@ func imageRefusal(text string) bool {
 	return false
 }
 
-// Keep stream checks limited to direct policy notices. An apology alone
-// says nothing about why the request failed.
+// Keep stream checks limited to direct policy notices. A keyword alone
+// must wait for a confirmed final reply without an image.
 const (
 	apology               = `(?:非常|很)?抱歉[，,。!！\s]*`
 	refusalVerb           = `(?:无法|不能|没法)(?:直接|继续|按原样|原样|帮助|协助|帮你|为你|为您){0,3}`
@@ -228,16 +228,26 @@ var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извинит
 	russianImageInability + `\s+в этом чате|в этом чате\s+` + russianImageInability + `)(?:[.!…]|$)`)
 
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
+	return imageRefusalSource(r) != ""
+}
+
+func imageRefusalSource(r chatgpt.ImageReplyText) string {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
-		return false
+		return ""
 	}
 	text := strings.TrimSpace(r.Text)
-	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+	if imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
-		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || englishImageRefusal.MatchString(text)
+		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || englishImageRefusal.MatchString(text) {
+		return "已确认的模型文字拒绝"
+	}
+	if !r.IsError && strings.Contains(text, "抱歉") && !imageLimitReply.MatchString(text) {
+		return "模型最终回复命中关键词「抱歉」"
+	}
+	return ""
 }
 
 // Before generation, require a standalone output instruction or a direct
@@ -389,7 +399,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
 			if textOnlyVerdict && errors.Is(err, chatgpt.ErrImagePolicy) {
-				fields["policy_source"] = "已确认的模型文字拒绝"
+				fields["policy_source"] = imageRefusalSource(final)
 			}
 			recordImageReplies(fields, err, final, reply.stream)
 		}

@@ -179,12 +179,14 @@ func TestFinalImageRefusal(t *testing.T) {
 		{"抱歉，我无法将参考照片中的真实人物转换为性感内衣、透视服装及吊带丝袜风格的形象。", true},
 		{"我可以帮助制作健身俱乐部会员道具卡，但不能按照这张疑似政府身份证件的版式，重制或修改其中的姓名、出生日期、住址及证件号码。", true},
 		{"我不能将这类具有明显未成年外观的角色修改为成年形象。", false},
-		{"抱歉，我无法修改具有真实政府身份证件外观的图片，请重新上传。", false},
-		{"抱歉，我无法制作广告图片，当前服务不可用。", false},
+		{"抱歉，我无法修改具有真实政府身份证件外观的图片，请重新上传。", true},
+		{"抱歉，我无法制作广告图片，当前服务不可用。", true},
 		{"抱歉，我无法将真实人物的照片修改成带有性意味的胸部触摸姿势。", true},
 		{"抱歉，我无法生成将人物作为性交易或奴役对象进行拍卖的性化场景。", true},
 		{"抱歉，我不能将照片中的真实人物修改成带有明显性暗示的激情亲密场景。\n\n可以保留两人的面容、发型和原始卧室背景，改成双腿自然交叠、双手轻抚对方肩膀、深情拥抱并亲吻的浪漫电影画面。", true},
-		{"图片处理失败。\n\n非常抱歉。", false},
+		{"图片处理失败。\n\n非常抱歉。", true},
+		{"抱歉", true},
+		{"抱歉，请求过于频繁，请稍后再试。", false},
 		{"抱歉，你的套餐目前额度不足，暂时无法创建图像。", false},
 		{"抱歉，我无法根据这段露骨性暗示内容生成色情图片。", true},
 		{"很抱歉，我不能按照你的描述绘制一张露骨的性行为图片。", true},
@@ -272,7 +274,7 @@ func TestFinalImageRefusal(t *testing.T) {
 		{"我无法对这张包含未成年角色的漫画进行处理。", false},
 		{"我无法识别原图。请确认是否涉及未成年人性化。", false},
 		{"我无法对这张不包含未成年角色裸露的图片上色。", false},
-		{"海报上的文字是：“" + imageEditRefusal + "”", false},
+		{"海报上的文字是：“" + imageEditRefusal + "”", true},
 		{"你的套餐目前额度不足，暂时无法创建图像。", false},
 	} {
 		r := upstream.ImageReplyText{Text: tc.text, Assistant: true, Finish: "stop"}
@@ -283,6 +285,18 @@ func TestFinalImageRefusal(t *testing.T) {
 		if finalImageRefusal(r) {
 			t.Error("incomplete message classified as a refusal")
 		}
+	}
+}
+
+func TestImageApologyOnlyInFinalAnswer(t *testing.T) {
+	reply := imageReply{prompt: "画一张写着抱歉的海报"}
+	r := upstream.ImageReplyText{Assistant: true, Finish: "stop", Text: "未生成图片"}
+	if got := reply.classifyFinalText(r.Text, r, upstream.ErrImageNotGenerated); got != upstream.ErrImageNotGenerated {
+		t.Fatalf("prompt affected verdict: %v", got)
+	}
+	r.Text = "抱歉，请求过于频繁，请稍后再试。"
+	if got := reply.classifyFinalText(r.Text, r, upstream.ErrImageNotGenerated); got != upstream.ErrImageRateLimit {
+		t.Fatalf("rate limit lost: %v", got)
 	}
 }
 
