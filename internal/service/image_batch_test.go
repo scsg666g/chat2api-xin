@@ -123,6 +123,7 @@ func TestInvalidReferenceBeforeBatch(t *testing.T) {
 func TestPartialImageHints(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := testImagePlan(t)
+		p.settings.ErrorMode = "redacted"
 		p.partial = true
 		log := &CallLog{started: time.Now(), detail: map[string]any{}}
 		items, first := p.run(3, log, func(_ context.Context, i int, _ map[string]bool, _ imageRetry, _ *int) (ImageResult, bool, *ImageError) {

@@ -494,7 +494,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			if textOnlyVerdict && errors.Is(err, chatgpt.ErrImagePolicy) {
 				reply.logPolicySource(fields, final)
 			}
-			recordImageReplies(fields, err, final, reply.stream)
+			p.recordImageReplies(fields, err, final, reply.stream)
 		}
 		if confirmation != "" {
 			fields["edit_confirmation"] = confirmation

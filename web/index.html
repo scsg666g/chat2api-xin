@@ -1635,7 +1635,7 @@
                             <div :class="{ 'logs-reply-short': !expanded && longReply(failureComparison.model.text) }" x-text="failureComparison.model.text"></div>
                           </div>
                         </template>
-                        <span class="text-muted" x-show="!failureComparison.model && !repliesLoading && !replyError">无可核对的完整回复</span>
+                        <span class="text-muted" x-show="!failureComparison.model && !repliesLoading && !replyError" x-text="failureComparison.loggingDisabled ? '本次未开启模型回复记录' : '无可核对的完整回复'"></span>
                       </dd>
                     </div>
                     <div class="logs-item logs-item-long">
@@ -1848,6 +1848,43 @@
               <div class="setting-row">
                 <div class="setting-text"><div class="setting-name">任务结束后移除本地对话</div><p class="setting-desc">图片任务完成、失败或超时后，隐藏对应的对话记录。</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff"><button type="button" class="tab" :class="{ 'tab-active': config.remove_conversation_after_result === value }" @click="config.remove_conversation_after_result = value" x-text="label"></button></template></div>
+              </div>
+            </div>
+
+            <!-- 生图错误响应 -->
+            <div x-show="tab === 'errors'">
+              <div class="setting-row">
+                <div class="setting-text">
+                  <div class="row row-xs">
+                    <span class="setting-name">调用者提示模式</span>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="错误响应模式说明" data-tip="标准提示按错误代码返回固定文案；智能分类根据已确认的原因给出具体建议；脱敏原文允许返回过滤后的回复。限流及内部故障始终使用系统提示。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                  </div>
+                  <p class="setting-desc">适用于 API 和创作台的新生图请求，不改变状态码或重试策略。</p>
+                </div>
+                <div class="tabs tabs-box tabs-sm segmented" role="group" aria-label="调用者提示模式">
+                  <template x-for="[value, label] in errorModes" :key="value">
+                    <button type="button" class="tab" :class="{ 'tab-active': config.image_error_mode === value }" :aria-pressed="config.image_error_mode === value" @click="config.image_error_mode = value" x-text="label"></button>
+                  </template>
+                </div>
+              </div>
+              <div class="alert alert-soft alert-warning" x-show="config.image_error_mode === 'redacted'">脱敏原文仍可能包含用户提示词或无关内容。对外服务建议使用智能分类。</div>
+              <div class="setting-row">
+                <div class="setting-text"><div class="setting-name">调用者提示最大长度</div><p class="setting-desc">64 至 2048 个字符，超长的脱敏原文将截断。</p></div>
+                <label class="input input-sm"><input type="number" min="64" max="2048" step="1" aria-label="调用者提示最大长度" x-model.number="config.image_error_max_chars"><span class="text-subtle">字符</span></label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-text">
+                  <div class="row row-xs">
+                    <span class="setting-name">保留模型回复</span>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="模型回复记录说明" data-tip="关闭后，新日志不再单独保存会话、流式、工具及 HTTP 错误正文。仍记录实际返回的调用者提示，不清除历史日志。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                  </div>
+                  <p class="setting-desc">在后台调用详情中保留脱敏后的错误诊断正文。</p>
+                </div>
+                <div class="tabs tabs-box tabs-sm segmented" role="group" aria-label="保留模型回复">
+                  <template x-for="[value, label] in onOff">
+                    <button type="button" class="tab" :class="{ 'tab-active': config.image_log_replies === value }" :aria-pressed="config.image_log_replies === value" @click="config.image_log_replies = value" x-text="label"></button>
+                  </template>
+                </div>
               </div>
             </div>
 

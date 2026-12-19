@@ -101,7 +101,7 @@ func TestBudgetDeadlineAndNonImageIsolation(t *testing.T) {
 func testImagePlan(t *testing.T) imagePlan {
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(stop)
-	return imagePlan{settings: config.ImageSettings{AccountRetries: 3, PollRetries: 1}, result: ctx, generate: ctx, arrived: time.Now()}
+	return imagePlan{settings: config.ImageSettings{AccountRetries: 3, PollRetries: 1, LogReplies: true}, result: ctx, generate: ctx, arrived: time.Now()}
 }
 func TestMultiImagePartialPreservesOrderAndStrictMode(t *testing.T) {
 	plan := testImagePlan(t)

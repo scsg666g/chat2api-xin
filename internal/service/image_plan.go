@@ -273,6 +273,10 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 			defer func() { <-slots }()
 			items[i], failures[i] = p.one(i, log, attempt)
 			if e := failures[i]; e != nil {
+				// Pin the same response policy for the slot, its log, and the
+				// eventual API or studio error without mutating a shared cause.
+				e = e.withResponseSettings(p.settings)
+				failures[i] = e
 				detail := map[string]any{"position": i, "error_code": e.Code, "http_status": e.Status}
 				e.logHint(detail)
 				log.Add("单图失败", detail)

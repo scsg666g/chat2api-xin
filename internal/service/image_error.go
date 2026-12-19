@@ -3,6 +3,11 @@ package service
 import (
 	"errors"
 	"net/http"
+	"regexp"
+	"unicode/utf8"
+
+	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
 )
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
@@ -42,20 +47,98 @@ func (e *ImageError) PublicMessage() string {
 	return message
 }
 
+func (e ImageError) withResponseSettings(s config.ImageSettings) *ImageError {
+	e.responseMode, e.responseLimit = s.ErrorMode, s.ErrorMaxChars
+	return &e
+}
+
 func (e *ImageError) publicHint() (string, string) {
-	if e != nil {
-		// A provider's retry window can be account-specific, even when it
-		// appears only in the assistant text and no RetryAt was parsed.
-		if e.Status == http.StatusTooManyRequests {
-			return e.defaultMessage(), "系统提示"
+	message, source := e.responseHint()
+	limit := config.DefaultImageErrorMaxChars
+	if e != nil && e.responseLimit >= 64 && e.responseLimit <= 2048 {
+		limit = e.responseLimit
+	}
+	if utf8.RuneCountInString(message) > limit {
+		message = string([]rune(message)[:limit-1]) + "…"
+	}
+	return message, source
+}
+
+func (e *ImageError) responseHint() (string, string) {
+	// Never expose account-specific recovery windows, even in redacted mode.
+	if e == nil || e.Status == http.StatusTooManyRequests {
+		return e.defaultMessage(), "系统提示"
+	}
+	if e.inputHint != "" {
+		return e.inputHint, "本地校验"
+	}
+	if e.responseMode == config.ImageErrorStandard {
+		return e.defaultMessage(), "系统提示"
+	}
+	var reply *imageReplyError
+	if !errors.As(e.Err, &reply) {
+		return e.defaultMessage(), "系统提示"
+	}
+	// These messages were already replaced by fixed templates at the
+	// decision point (e.g. a follow-up widget), not supplied by the model.
+	if reply.source == "系统提示" {
+		return reply.message, reply.source
+	}
+	switch e.Code {
+	case "image_not_generated", "invalid_image_reference", "invalid_image_prompt",
+		"invalid_image_request", "content_policy_violation", "image_capability_mismatch",
+		"image_generation_unavailable", "image_reference_unavailable":
+	default:
+		return e.defaultMessage(), "系统提示"
+	}
+	if e.responseMode == config.ImageErrorRedacted {
+		return reply.message, reply.source
+	}
+	return e.classifiedHint(reply.message)
+}
+
+// Only classify the opening of a confirmed text response. An incidental
+// keyword in a prompt, caption or later paragraph is not a reliable reason.
+var (
+	translationHeading = regexp.MustCompile(`(?i)^[#* \t]*(?:提示词[ \t]*[（(](?:中文|英文)?翻译[）)]|(?:以下是|这是)?(?:提示词的?)?(?:中文翻译|英文翻译|翻译结果|翻译后的提示词)|translated prompt\b|prompt translation\b)`)
+	promptHeading      = regexp.MustCompile(`(?i)^[#* \t]*(?:(?:以下是|这是)?(?:优化后|改写后|润色后)的提示词|(?:正向|优化)?提示词[：:]|(?:optimized |revised |positive )?prompt[：:]|正向提示词[（(])`)
+	analysisHeading    = regexp.MustCompile(`(?i)^[#* \t]*(?:(?:图片|图像|画面)分析|image analysis\b)(?:[：: \t*\r\n]|$)`)
+	editAreaHint       = regexp.MustCompile(`(?i)修改(?:的)?区域|标明位置|修改哪个区域|(?:area|region) to (?:edit|modify)`)
+)
+
+// All outputs are local constants. Classification must not change the error
+// code, retry decision, quota accounting, or policy verdict.
+func (e *ImageError) classifiedHint(text string) (string, string) {
+	switch e.Code {
+	case "image_not_generated":
+		switch {
+		case translationHeading.MatchString(text):
+			return "本次仅返回了文字内容，未生成图片。请明确要求直接生成图片，避免仅翻译或整理提示词。", "智能分类 · 提示词翻译"
+		case promptHeading.MatchString(text):
+			return "本次仅返回了提示词，未生成图片。请直接描述需要生成的画面。", "智能分类 · 提示词整理"
+		case analysisHeading.MatchString(text):
+			return "本次仅返回了图片分析结果，未生成新图片。请明确说明需要生成或修改的内容。", "智能分类 · 图片分析"
+		default:
+			return "本次仅返回了文字，未生成图片。请明确描述需要生成的画面后重试。", "智能分类 · 仅返回文字"
 		}
-		if e.inputHint != "" {
-			return e.inputHint, "本地校验"
+	case "invalid_image_reference":
+		if upstream.RequestsImageUpload(text) {
+			return "请提供需要编辑或用于参考的图片。", "智能分类 · 缺少参考图"
 		}
-		var reply *imageReplyError
-		if errors.As(e.Err, &reply) {
-			return reply.message, reply.source
+		return "无法使用参考图片，请检查图片格式或重新上传。", "智能分类 · 参考图无效"
+	case "invalid_image_prompt":
+		switch {
+		case errors.Is(e.Err, errTextOnlyPrompt):
+			return e.defaultMessage(), "智能分类 · 仅要求文字"
+		case editAreaHint.MatchString(text):
+			return "请明确描述需要修改的图片区域。", "智能分类 · 修改区域"
+		case clarifyImageEdit.MatchString(text):
+			return "请说明希望对图片进行哪些修改。", "智能分类 · 修改要求"
+		default:
+			return "请补充具体的画面描述或修改要求后重新提交。", "智能分类 · 提示词"
 		}
+	case "content_policy_violation":
+		return e.defaultMessage(), "智能分类 · 安全审核"
 	}
 	return e.defaultMessage(), "系统提示"
 }
@@ -84,7 +167,7 @@ func (e *ImageError) defaultMessage() string {
 	case "image_reference_unavailable":
 		return "已收到参考图，但模型未能使用，请稍后重试"
 	case "image_not_generated":
-		return "上游仅返回文字，未生成图片"
+		return "本次未生成图片，请调整提示词后重试"
 	case "upstream_prepare_rejected":
 		return "图片请求未通过校验，请尝试减少参考图片数量或稍后重试"
 	case "image_rate_limited":

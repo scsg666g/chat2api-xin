@@ -77,7 +77,15 @@ func imageLogError(e *ImageError) string {
 	return e.Error()
 }
 
-func recordImageReplies(fields map[string]any, err error, final, stream upstream.ImageReplyText) {
+func (p imagePlan) recordImageReplies(fields map[string]any, err error, final, stream upstream.ImageReplyText) {
+	var h *upstream.UpstreamHTTPError
+	if errors.As(err, &h) {
+		fields["http_status"] = h.StatusCode
+	}
+	if !p.settings.LogReplies {
+		fields["reply_logging_disabled"] = true
+		return
+	}
 	replies := make([]map[string]any, 0, 3)
 	add := func(source string, r upstream.ImageReplyText) {
 		if strings.TrimSpace(r.Text) == "" {
@@ -122,9 +130,7 @@ func recordImageReplies(fields map[string]any, err error, final, stream upstream
 	if final.ToolError != final.Text && final.ToolError != stream.Text {
 		add("工具错误", upstream.ImageReplyText{Text: final.ToolError, IsError: true})
 	}
-	var h *upstream.UpstreamHTTPError
-	if errors.As(err, &h) {
-		fields["http_status"] = h.StatusCode
+	if h != nil {
 		add("HTTP 错误", upstream.ImageReplyText{Text: imageReplyBody(h.Body), IsError: true})
 	}
 	fields["upstream_replies"] = replies

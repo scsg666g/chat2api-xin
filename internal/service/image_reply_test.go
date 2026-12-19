@@ -14,6 +14,11 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/upstream"
 )
 
+// Exercise the opt-in compatibility mode in the original reply replays.
+func redactedImageError(err error) *ImageError {
+	return newImageError(err).withResponseSettings(config.ImageSettings{ErrorMode: config.ImageErrorRedacted, ErrorMaxChars: 2048})
+}
+
 func TestPolicyKeywordSettings(t *testing.T) {
 	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -108,7 +113,7 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 				if err == nil {
 					t.Fatal("missing failure")
 				}
-				e := newImageError(err)
+				e := redactedImageError(err)
 				want := tc.answer
 				if tc.code == "image_rate_limited" {
 					want = "图片生成请求暂时受限，请稍后重试"
@@ -160,7 +165,7 @@ func TestImageReplyPerAttempt(t *testing.T) {
 			if d["generation_round"] != n+1 || d["position"] != n || len(rows) != n+1 || rows[0]["text"] != answer || rows[n]["text"] != stream || rows[0]["finish"] != "stop" {
 				t.Fatal(d)
 			}
-			failure := newImageError(err)
+			failure := redactedImageError(err)
 			if failure.Status != 502 || failure.Code != "image_not_generated" || failure.PublicMessage() != answer || strings.Contains(failure.Error(), answer) {
 				t.Fatal("unexpected public or diagnostic message", failure.PublicMessage(), failure.Error())
 			}
@@ -191,7 +196,7 @@ func TestAssistantImageErrorReply(t *testing.T) {
 			if err == nil {
 				t.Fatal("missing error")
 			}
-			e := newImageError(err)
+			e := redactedImageError(err)
 			want, source := tc.answer, "AI 最终回复"
 			if tc.private {
 				want, source = e.defaultMessage(), "系统提示"
@@ -219,7 +224,7 @@ func TestImageParseFailure(t *testing.T) {
 		{422, `{"detail":{"error":{"message":"` + format + `"}}}`, format},
 		{400, `{"error":{"code":"image_parse_error","message":"无法读取图片。"}}`, "无法读取图片。"},
 	} {
-		e := newImageError(&upstream.UpstreamHTTPError{StatusCode: tc.status, Body: tc.body})
+		e := redactedImageError(&upstream.UpstreamHTTPError{StatusCode: tc.status, Body: tc.body})
 		message, source := e.publicHint()
 		if e.Status != 400 || e.Code != "invalid_image_reference" || e.Param != "image" || imageRetryable(e) ||
 			message != tc.message || source != "上游错误说明" {
@@ -307,7 +312,7 @@ func TestTextOnlyImageRequest(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected a text-only result")
 				}
-				failure := newImageError(err)
+				failure := redactedImageError(err)
 				want, status := "image_not_generated", 502
 				if tc.invalid {
 					want, status = "invalid_image_prompt", 400
@@ -603,7 +608,7 @@ func TestPublicImageReplyPrivacy(t *testing.T) {
 func TestReplyPrivacyAndLimit(t *testing.T) {
 	h := &upstream.UpstreamHTTPError{StatusCode: 429, Body: `{"error":{"message":"稍后重试","secret":"private"},"input":"private"}`}
 	fields := map[string]any{}
-	recordImageReplies(fields, h, upstream.ImageReplyText{Text: "Authorization: Bearer private\nCookie: sid=private\napi_key=private\n" + strings.Repeat("🌼", 9000)}, upstream.ImageReplyText{})
+	testImagePlan(t).recordImageReplies(fields, h, upstream.ImageReplyText{Text: "Authorization: Bearer private\nCookie: sid=private\napi_key=private\n" + strings.Repeat("🌼", 9000)}, upstream.ImageReplyText{})
 	rows := fields["upstream_replies"].([]map[string]any)
 	data, _ := json.Marshal(fields)
 	if strings.Contains(string(data), "private") || strings.Contains(imageLogError(newImageError(h)), "private") || rows[1]["text"] != "稍后重试" || rows[0]["truncated"] != true || rows[0]["redacted"] != true || utf8.RuneCountInString(rows[0]["text"].(string)) != imageReplyLimit {
@@ -625,7 +630,7 @@ func TestImagePublicReplySources(t *testing.T) {
 		{withImageReply(upstream.ErrImagePolicy, "请修改提示词。https://example.com/?sig=private", "AI 最终回复"), "请修改提示词。[已隐藏]", "AI 最终回复"},
 		{withImageReply(upstream.ErrImageRateLimit, "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"), "图片生成请求暂时受限，请稍后重试", "系统提示"},
 	} {
-		e := newImageError(tc.err)
+		e := redactedImageError(tc.err)
 		d := map[string]any{}
 		e.logHint(d)
 		if e.PublicMessage() != tc.want || d["public_message"] != tc.want || d["message_source"] != tc.source {

@@ -229,7 +229,7 @@ func TestEditRecovery(t *testing.T) {
 					"russian_refusal":   russian, "english_refusal": english,
 				}
 				if original, ok := textRefusals[tc.name]; ok && err != nil {
-					failure := newImageError(err)
+					failure := redactedImageError(err)
 					d := log.events[len(log.events)-1]["detail"].(map[string]any)
 					rows, _ := d["upstream_replies"].([]map[string]any)
 					wantSource := "已确认的模型文字拒绝"
@@ -262,7 +262,7 @@ func TestEditRecovery(t *testing.T) {
 					case "assistant_policy":
 						wantMessage = policyText
 					}
-					if got := newImageError(err).PublicMessage(); got != wantMessage {
+					if got := redactedImageError(err).PublicMessage(); got != wantMessage {
 						t.Errorf("public message = %q, want %q", got, wantMessage)
 					}
 				}
@@ -549,7 +549,7 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 				if err == nil {
 					t.Fatal("missing verdict")
 				}
-				got := newImageError(err)
+				got := redactedImageError(err)
 				if got.Status != tc.status || got.Code != tc.code || got.PublicMessage() != tc.answer || imageRetryable(got) {
 					t.Fatalf("got %d %s %q after %v", got.Status, got.Code, got.PublicMessage(), time.Since(start))
 				}

@@ -136,6 +136,13 @@ type AccountSettings struct {
 	RemoveConversation    bool `yaml:"remove_conversation_after_result" json:"remove_conversation_after_result"`
 }
 
+const (
+	ImageErrorSmart           = "smart"
+	ImageErrorStandard        = "standard"
+	ImageErrorRedacted        = "redacted"
+	DefaultImageErrorMaxChars = 150
+)
+
 type ImageSettings struct {
 	APIBudget          int  `yaml:"api_budget_secs" json:"api_budget_secs"`
 	TaskBudget         int  `yaml:"task_budget_secs" json:"task_budget_secs"`
@@ -169,6 +176,9 @@ type ImageSettings struct {
 	PolicyKeywords         string       `yaml:"policy_keywords" json:"policy_keywords"`
 	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
 	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
+	ErrorMode              string       `yaml:"error_mode" json:"error_mode"`
+	ErrorMaxChars          int          `yaml:"error_max_chars" json:"error_max_chars"`
+	LogReplies             bool         `yaml:"log_replies" json:"log_replies"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
 	Storage                ImageStorage `yaml:"storage" json:"storage"`
 }
@@ -220,6 +230,7 @@ func Load(path string) (*Config, error) {
 		DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{},
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
+			ErrorMode: ImageErrorSmart, ErrorMaxChars: DefaultImageErrorMaxChars, LogReplies: true,
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
 			AdaptivePoll: true, ActivePollExtend: 15, Async4QuickConfirm: true,
 			PollRecheck: true, RecheckWait: 3, SharedRetries: true,
@@ -352,7 +363,14 @@ func normalizePolicyKeywords(raw string, grouped bool) (string, error) {
 }
 
 func (s *ImageSettings) validateSchedule() error {
+	switch s.ErrorMode {
+	case ImageErrorSmart, ImageErrorStandard, ImageErrorRedacted:
+	default:
+		return fmt.Errorf("%w：请选择有效的错误响应模式", ErrImageSchedule)
+	}
 	switch {
+	case s.ErrorMaxChars < 64 || s.ErrorMaxChars > 2048:
+		return fmt.Errorf("%w：调用者提示长度须为 64 至 2048 个字符", ErrImageSchedule)
 	case s.APIBudget < 1 || s.TaskBudget < 1 || s.APIBudget > 3600 || s.TaskBudget > 3600:
 		return fmt.Errorf("%w：总预算须为 1 至 3600 秒", ErrImageSchedule)
 	case s.ResultReserve < 0 || s.ResultReserve >= min(s.APIBudget, s.TaskBudget) || s.RetryMinimum < 0 || s.RetryMinimum > 3600:
@@ -471,6 +489,9 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_policy_keywords":         "policy_keywords",
 		"image_policy_groups":           "policy_groups",
 		"image_policy_exclusions":       "policy_exclusions",
+		"image_error_mode":              "error_mode",
+		"image_error_max_chars":         "error_max_chars",
+		"image_log_replies":             "log_replies",
 		"image_min_free_mb":             "min_free_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
@@ -484,6 +505,18 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
+			case "error_mode":
+				if _, ok := value.(string); !ok {
+					return nil, fmt.Errorf("%w：请选择有效的错误响应模式", ErrImageSchedule)
+				}
+			case "error_max_chars":
+				if _, ok := nonNegativeInteger(value); !ok {
+					return nil, fmt.Errorf("%w：调用者提示长度须为整数", ErrImageSchedule)
+				}
+			case "log_replies":
+				if _, ok := value.(bool); !ok {
+					return nil, fmt.Errorf("%w：请选择是否保留模型回复", ErrImageSchedule)
+				}
 			case "policy_keywords", "policy_groups", "policy_exclusions":
 				rawWords, ok := value.(string)
 				if !ok {
@@ -651,6 +684,9 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_keywords"] = c.Image.PolicyKeywords
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
+	result["image_error_mode"] = c.Image.ErrorMode
+	result["image_error_max_chars"] = c.Image.ErrorMaxChars
+	result["image_log_replies"] = c.Image.LogReplies
 	result["image_retention_days"] = c.Image.RetentionDays
 	result["image_poll_timeout_secs"] = c.Image.PollTimeoutSeconds
 	result["image_poll_interval_secs"] = c.Image.PollIntervalSeconds

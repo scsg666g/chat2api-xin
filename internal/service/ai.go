@@ -68,6 +68,8 @@ type ImageResult struct {
 }
 type ImageError struct {
 	confirmedFour  string
+	responseMode   string
+	responseLimit  int
 	inputHint      string // Only set by local validation, never from a remote response.
 	Err            error
 	Status         int
@@ -355,7 +357,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			if stream.Assistant && errors.Is(err, chatgpt.ErrImagePolicy) {
 				reply.logPolicySource(fields, stream)
 			}
-			recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
+			p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
 			callLog.Add("Codex 图片生成失败", fields)
 		}
 	} else {
@@ -412,7 +414,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			err = withStreamReply(err, stream)
 			timing["error_code"] = newImageError(err).Code
 			timing["generation_round"] = retry.number + 1
-			recordImageReplies(timing, err, chatgpt.ImageReplyText{}, stream)
+			p.recordImageReplies(timing, err, chatgpt.ImageReplyText{}, stream)
 			callLog.Add("上游对话失败", timing)
 		}
 		if err == nil {
@@ -450,7 +452,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				})
 				if err != nil {
 					fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": "image_download_failed"}
-					recordImageReplies(fields, err, chatgpt.ImageReplyText{}, chatgpt.ImageReplyText{})
+					p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, chatgpt.ImageReplyText{})
 					callLog.Add("图片下载失败", fields)
 					return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_download_failed", AccountEmail: email, ConversationID: conversationID}
 				}

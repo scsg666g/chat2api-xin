@@ -1767,7 +1767,7 @@ const LOG_FIELDS = {
   error: "失败原因",
   image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
   error_code: "错误代码",
-  error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据",
+  error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据", reply_logging_disabled: "未记录模型回复",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -2402,7 +2402,8 @@ Alpine.data("logs", () => {
       const failed = d.events.filter(e => e.message === "单图失败" && Number.isInteger(e.detail?.position))
         .sort((a, b) => a.detail.position - b.detail.position)[0]?.detail;
       const position = failed?.position ?? 0;
-      const attempt = d.events.findLast(e => e.detail?.position === position && "upstream_replies" in e.detail)?.detail;
+      const attempt = d.events.findLast(e => e.detail?.position === position &&
+        ("upstream_replies" in e.detail || e.detail.reply_logging_disabled))?.detail;
       const sameFailure = (!failed || (failed.error_code === d.error_code && failed.public_message === d.public_message)) &&
         attempt?.error_code === d.error_code;
       const replies = sameFailure ? attempt.upstream_replies || [] : [];
@@ -2411,7 +2412,7 @@ Alpine.data("logs", () => {
         (d.message_source !== "AI 流式回复" || r.source === "流式回复"));
       return {
         reason: d.error || imageReasons[d.error_code] || d.error_code,
-        source: d.message_source, message: d.public_message,
+        source: d.message_source, message: d.public_message, loggingDisabled: sameFailure && attempt.reply_logging_disabled,
         model, slot: failed && d.requested_count > 1 ? position + 1 : null,
       };
     },
@@ -2466,6 +2467,7 @@ const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt", "image_generation_prompt", "image_edit_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
   { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_async_4_quick_confirm", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
+  { key: "errors", label: "错误响应", fields: ["image_error_mode", "image_error_max_chars", "image_log_replies"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -2540,6 +2542,7 @@ Alpine.data("settings", () => ({
   },
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
+  errorModes: [["standard", "标准提示"], ["smart", "智能分类"], ["redacted", "脱敏原文"]],
   thinking: [["auto", "自动"], ["standard", "标准"], ["extended", "扩展"], ["max", "最大"]],
   storageModes: [["local", "仅本机"], ["webdav", "仅 WebDAV"], ["both", "本机和 WebDAV"]],
   egressModes: [["direct", "直连"], ["single_proxy", "单代理 / WARP"]],
@@ -2629,6 +2632,10 @@ Alpine.data("settings", () => ({
     const fields = SETTING_TABS.flatMap((item) => item.fields).filter((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
     if (!fields.length) return;
     if (this.isDirty("policy") && this.policyProblem) throw new Error(this.policyProblem);
+    const errorLimit = this.config.image_error_max_chars;
+    if (fields.includes("image_error_max_chars") && (!Number.isSafeInteger(errorLimit) || errorLimit < 64 || errorLimit > 2048)) {
+      throw new Error("调用者提示长度须为 64 至 2048 之间的整数");
+    }
     for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
     }

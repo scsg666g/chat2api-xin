@@ -77,6 +77,11 @@ request_queue_size: 0
 request_queue_timeout_secs: 30
 
 image:
+  # 调用者错误提示：smart 智能分类（默认），standard 标准提示，redacted 脱敏原文。
+  error_mode: smart
+  error_max_chars: 150 # 64 至 2048 个字符
+  # 在后台记录脱敏后的上游回复。关闭不影响调用者提示及其日志。
+  log_replies: true
   # 图片文件本地保留天数
   retention_days: 30
   # 图片任务轮询超时（秒）
