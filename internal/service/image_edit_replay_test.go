@@ -249,7 +249,12 @@ func TestEditRecovery(t *testing.T) {
 					case "text_only", "disabled", "short_budget", "no_reference":
 						wantMessage = "description"
 					case "quota_text":
-						wantMessage = "你的套餐目前额度不足，暂时无法创建图像。"
+						wantMessage = "当前图片生成额度暂时不足，请稍后重试"
+						d := log.events[len(log.events)-1]["detail"].(map[string]any)
+						rows, _ := d["upstream_replies"].([]map[string]any)
+						if len(rows) == 0 || rows[0]["text"] != "你的套餐目前额度不足，暂时无法创建图像。" {
+							t.Fatal("missing admin quota diagnostics", d)
+						}
 					case "clarification":
 						wantMessage = question
 					case "russian_unreadable":

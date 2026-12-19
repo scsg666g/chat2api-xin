@@ -94,22 +94,33 @@ func TestWriteImageErrorPrepareRejected(t *testing.T) {
 	}
 }
 
-func TestWriteImageErrorUploadRateLimited(t *testing.T) {
+func TestWriteImageErrorKeepsCooldownPrivate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	context, _ := gin.CreateTestContext(recorder)
 	retryAt := time.Date(2026, 12, 10, 7, 22, 5, 0, time.UTC)
-	message := "上游参考图上传已达上限，预计 2026-12-10 15:22:05（北京时间）后可重试"
-	writeImageError(context, &service.ImageError{
-		Err: errors.New(message), Status: http.StatusTooManyRequests,
-		Type: "rate_limit_error", Code: "image_upload_rate_limited", RetryAt: retryAt,
-	})
-	if recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") != retryAt.Format(http.TimeFormat) {
-		t.Fatalf("status = %d, Retry-After = %q", recorder.Code, recorder.Header().Get("Retry-After"))
-	}
-	if body := recorder.Body.String(); strings.Contains(body, "上游") ||
-		!strings.Contains(body, "2026-12-10 15:22:05（北京时间）") || !strings.Contains(body, "image_upload_rate_limited") {
-		t.Fatalf("unexpected response: %s", body)
+	for _, tc := range []struct{ code, kind, message string }{
+		{"image_upload_rate_limited", "rate_limit_error", "参考图片上传暂时受限，请稍后重试"},
+		{"insufficient_quota", "insufficient_quota", "当前图片生成额度暂时不足，请稍后重试"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			e := &service.ImageError{
+				Err: errors.New("号池预计 2026-12-10 15:22:05（北京时间）后可重试"), Status: http.StatusTooManyRequests,
+				Type: tc.kind, Code: tc.code, RetryAt: retryAt,
+			}
+			writeImageError(c, fmt.Errorf("internal: %w", e))
+			if recorder.Code != http.StatusTooManyRequests || recorder.Header().Values("Retry-After") != nil {
+				t.Fatalf("status = %d, Retry-After = %q", recorder.Code, recorder.Header().Get("Retry-After"))
+			}
+			var body struct{ Error service.ImageErrorBody }
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Error.Message != tc.message ||
+				body.Error.Code != tc.code || body.Error.Type != tc.kind || strings.Contains(recorder.Body.String(), "2026-12-10") {
+				t.Fatalf("unexpected response: %s", recorder.Body)
+			}
+			if !e.RetryAt.Equal(retryAt) {
+				t.Fatal("internal cooldown changed")
+			}
+		})
 	}
 }
 

@@ -55,6 +55,35 @@ func TestImageQuotaRetriesOnlyAccountDenials(t *testing.T) {
 	}
 }
 
+func TestImageCooldownMessages(t *testing.T) {
+	until := time.Date(2026, 12, 20, 6, 5, 39, 0, time.UTC)
+	const raw = "图片请求频率过高，请等待 16 小时后重试"
+	for _, tc := range []struct {
+		failure *ImageError
+		message string
+	}{
+		{newImageUploadRateLimitError(until), "参考图片上传暂时受限，请稍后重试"},
+		{newImageError(withBusinessReply(chatgpt.ErrImageQuota, raw)), "当前图片生成额度暂时不足，请稍后重试"},
+		{newImageError(withImageReply(chatgpt.ErrImageRateLimit, raw, "AI 最终回复")), "图片生成请求暂时受限，请稍后重试"},
+		{newImageError(&chatgpt.UpstreamHTTPError{Context: "/backend-api/conversation/id", StatusCode: 429, Body: raw}), "图片结果查询暂时受限，请稍后重试"},
+	} {
+		e := tc.failure
+		part := e.failure(1)
+		if part.Status != 429 || part.Error.Message != tc.message || part.Error.Code != e.Code || e.PublicMessage() != tc.message {
+			t.Errorf("unexpected public message for %s: %+v", e.Code, part)
+		}
+		log := &CallLog{started: time.Now(), detail: map[string]any{}}
+		p := imagePlan{result: t.Context(), arrived: log.started}
+		_, err := p.finish(log, 1, nil, e)
+		if err != e || log.detail["public_message"] != tc.message || log.detail["message_source"] != "系统提示" {
+			t.Errorf("incorrect caller hint for %s: %v", e.Code, log.detail)
+		}
+		if e.Code == "image_upload_rate_limited" && (log.detail["retry_at"] != until.Format(time.RFC3339) || log.detail["error"] != e.Error()) {
+			t.Fatal("admin diagnostics lost", log.detail)
+		}
+	}
+}
+
 func TestNewImageErrorKeepsOtherUpstreamErrors(t *testing.T) {
 	err := &chatgpt.UpstreamHTTPError{Context: "/backend-api/f/conversation", StatusCode: http.StatusUnprocessableEntity, Body: "unexpected"}
 	imageErr := newImageError(err)

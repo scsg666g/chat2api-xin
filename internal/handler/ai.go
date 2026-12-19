@@ -1179,9 +1179,6 @@ func writeImageError(c *gin.Context, err error) {
 			code = imageErr.Code
 		}
 		param = imageErr.Param
-		if !imageErr.RetryAt.IsZero() {
-			c.Header("Retry-After", imageErr.RetryAt.UTC().Format(http.TimeFormat))
-		}
 	}
 	c.JSON(status, gin.H{"error": gin.H{"message": imageErr.PublicMessage(), "type": errorType, "param": param, "code": code}})
 }

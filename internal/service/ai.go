@@ -74,7 +74,7 @@ type ImageError struct {
 	Type           string
 	Code           string
 	Param          any
-	RetryAt        time.Time
+	RetryAt        time.Time // Internal account/pool cooldown, not a client Retry-After.
 	ConversationID string
 	AccountEmail   string
 }

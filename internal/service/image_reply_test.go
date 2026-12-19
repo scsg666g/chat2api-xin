@@ -109,7 +109,11 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 					t.Fatal("missing failure")
 				}
 				e := newImageError(err)
-				if e.Code != tc.code || e.PublicMessage() != tc.answer {
+				want := tc.answer
+				if tc.code == "image_rate_limited" {
+					want = "图片生成请求暂时受限，请稍后重试"
+				}
+				if e.Code != tc.code || e.PublicMessage() != want {
 					t.Fatal(e.Code, e.PublicMessage())
 				}
 				d := log.events[len(log.events)-1]["detail"].(map[string]any)
@@ -583,7 +587,7 @@ func TestImagePublicReplySources(t *testing.T) {
 		{&upstream.UpstreamHTTPError{StatusCode: 400, Body: `{"error":{"code":"invalid_image_format","message":"image path /data/private.png"}}`}, "参考图片无效，请检查图片格式或重新上传", "系统提示"},
 		{&upstream.UpstreamHTTPError{StatusCode: 502, Body: `{"error":{"message":"image service debug trace private"}}`}, "图片生成失败，请稍后重试", "系统提示"},
 		{withImageReply(upstream.ErrImagePolicy, "请修改提示词。https://example.com/?sig=private", "AI 最终回复"), "请修改提示词。[已隐藏]", "AI 最终回复"},
-		{withImageReply(upstream.ErrImageRateLimit, "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"), "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"},
+		{withImageReply(upstream.ErrImageRateLimit, "抱歉，请求过于频繁，请稍后再试。", "AI 最终回复"), "图片生成请求暂时受限，请稍后重试", "系统提示"},
 	} {
 		e := newImageError(tc.err)
 		d := map[string]any{}

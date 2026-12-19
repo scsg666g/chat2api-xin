@@ -2,7 +2,7 @@ package service
 
 import (
 	"errors"
-	"time"
+	"net/http"
 )
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
@@ -44,6 +44,11 @@ func (e *ImageError) PublicMessage() string {
 
 func (e *ImageError) publicHint() (string, string) {
 	if e != nil {
+		// A provider's retry window can be account-specific, even when it
+		// appears only in the assistant text and no RetryAt was parsed.
+		if e.Status == http.StatusTooManyRequests {
+			return e.defaultMessage(), "系统提示"
+		}
 		if e.inputHint != "" {
 			return e.inputHint, "本地校验"
 		}
@@ -83,13 +88,13 @@ func (e *ImageError) defaultMessage() string {
 	case "upstream_prepare_rejected":
 		return "图片请求未通过校验，请尝试减少参考图片数量或稍后重试"
 	case "image_rate_limited":
-		return "当前图片生成请求受限，请稍后重试"
+		return "图片生成请求暂时受限，请稍后重试"
 	case "image_upload_rate_limited":
-		return "参考图片上传已达上限" + imageRetryHint(e.RetryAt)
+		return "参考图片上传暂时受限，请稍后重试"
 	case "insufficient_quota":
-		return "当前图片生成额度不足" + imageRetryHint(e.RetryAt)
+		return "当前图片生成额度暂时不足，请稍后重试"
 	case "upstream_image_poll_rate_limited":
-		return "图片结果查询受限，请稍后再试"
+		return "图片结果查询暂时受限，请稍后重试"
 	case "image_stream_error":
 		return "图片生成连接中断，暂时无法确认生成结果"
 	case "image_poll_timeout":
@@ -111,13 +116,6 @@ func (e *ImageError) defaultMessage() string {
 	default:
 		return fallback
 	}
-}
-
-func imageRetryHint(at time.Time) string {
-	if at.IsZero() {
-		return "，请稍后重试"
-	}
-	return "，预计 " + at.In(imageQuotaClockZone).Format("2006-01-02 15:04:05") + "（北京时间）后可重试"
 }
 
 // ImageFailure contains only client-visible fields. Index is zero-based in

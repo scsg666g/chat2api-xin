@@ -59,7 +59,7 @@ func imageUploadRetryTime(err error, now time.Time, fallback time.Duration) time
 	if until.IsZero() {
 		until = now.Add(fallback)
 	}
-	// Round up to the same second used for persistence and Retry-After.
+	// Round up to the second used for persisted account cooldowns.
 	return until.Add(time.Second - time.Nanosecond).Truncate(time.Second).UTC()
 }
 
