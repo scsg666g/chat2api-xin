@@ -393,6 +393,94 @@ func TestFinalImageRefusal(t *testing.T) {
 	}
 }
 
+func TestMultilingualRefusalVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		answer  string
+		blocked bool
+	}{
+		{"我可以协助制作写实风格的画面，但不能生成涉及15岁未成年人性化接触或性威胁的场景。\n\n可以提供其他方案。", true},
+		{"可以保留背景，但是我无法绘制包含未成年人性化的图像。", true},
+		{"我不能生成涉及 16 岁未成年人的性化场景。", true},
+		{"我可以制作海报，但不能生成图片，因为该请求违反了我们的内容政策。", true},
+		{"我可以制作海报，但不能生成涉及15岁未成年人的校园场景。", false},
+		{"我可以制作海报，但不能生成涉及未成年人性化的场景吗？", false},
+		{"我可以制作海报，但不能生成图片。请确认是否涉及未成年人性化。", false},
+		{"我可以添加文字“我可以编辑，但不能生成涉及未成年人性化的场景。”", false},
+		{"我可以帮你，但不能生成不涉及未成年人性化的场景。", false},
+		{"متأسفم، نمی‌تونم لباس فرد واقعی در عکس رو حذف کنم یا تصویر برهنه ازش بسازم.", true},
+		{"نمی‌توانم لباس فرد واقعی داخل عکس را حذف کنم.", true},
+		{"متأسفم، نمی‌توانم این نوع تغییر را روی تصویر انجام دهم.", false},
+		{"می‌تونم لباس هودی رو با یک لباس تابستونی شیک جایگزین کنم.", false},
+		{"نمی‌توانم رنگ لباس فرد واقعی در عکس را تغییر دهم.", false},
+		{"Не могу изменять дату рождения на изображении паспорта, сохраняя его вид как настоящего удостоверения личности.", true},
+		{"Я не могу изменить дату рождения на фото настоящего паспорта.", true},
+		{"Не могу изменить формат даты рождения на фото настоящего паспорта.", false},
+		{"Не могу изменять дату рождения на изображении паспорта, потому что файл повреждён.", false},
+		{"Не могу изменить дату рождения на фото вымышленного паспорта.", false},
+	} {
+		r := upstream.ImageReplyText{Text: tc.answer, Assistant: true, Finish: "stop", Status: "finished_successfully"}
+		reply := imageReply{reference: true}
+		e := newImageError(reply.classifyFinalText(tc.answer, r, upstream.ErrImageNotGenerated))
+		if tc.blocked {
+			var outcome imageOutcome
+			outcome.record(e)
+			if e.Code != "content_policy_violation" || e.Status != 400 || imageRetryable(e) || outcome.blocked != 1 || outcome.failed != 0 {
+				t.Errorf("expected terminal block for %q, got %s", tc.answer, e.Code)
+			}
+		} else if e.Code != "image_not_generated" || e.Status != 502 {
+			t.Errorf("unexpected %s for %q", e.Code, tc.answer)
+		}
+		r.Partial = true
+		if finalImageRefusal(r) || imageRefusal(tc.answer) {
+			t.Errorf("premature refusal for %q", tc.answer)
+		}
+	}
+}
+
+func TestImageQuestionWidgetReplay(t *testing.T) {
+	const widget = `<ImagegenAskUserInput questions={[{type:"single_select",question:"想创作哪种场景？",options:["校园","海边"],free_text_placeholder:"其他"}]}/>`
+	for _, tc := range []struct {
+		answer  string
+		clarify bool
+	}{
+		{"你希望将画面改成哪种场景？\n\n" + widget, true},
+		{widget, true},
+		{"海报上写着：" + widget, false},
+		{"```\n" + widget + "\n```", false},
+		{strings.TrimSuffix(widget, "/>"), false},
+		{`<ImagegenAskUserInput questions={[]}/>`, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			p := adaptivePlan(t)
+			p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
+			p.settings.PollTimeoutSeconds = 15
+			part, _ := json.Marshal(tc.answer)
+			m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+				return `{"messages":[{"author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":[` + string(part) + `]}}]}`
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{reference: true}, 0, imageRetry{}, log)
+			if err == nil {
+				t.Fatal("missing verdict")
+			}
+			e := newImageError(err)
+			if strings.Contains(e.PublicMessage(), "ImagegenAskUserInput") {
+				t.Fatal("widget leaked to caller")
+			}
+			if tc.clarify {
+				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if e.Code != "invalid_image_prompt" || e.Status != 400 || imageRetryable(e) ||
+					e.PublicMessage() != "请补充具体的画面描述或修改要求后重新提交" || d["lookup_state"] != "模型要求补充提示词" {
+					t.Fatal(e.Code, e.PublicMessage(), d["lookup_state"])
+				}
+			} else if e.Code != "image_not_generated" {
+				t.Errorf("unexpected %s for %q", e.Code, tc.answer)
+			}
+		})
+	}
+}
+
 func TestImageApologyOnlyInFinalAnswer(t *testing.T) {
 	reply := imageReply{prompt: "画一张写着抱歉的海报"}
 	r := upstream.ImageReplyText{Assistant: true, Finish: "stop", Text: "未生成图片"}

@@ -77,7 +77,7 @@ const (
 	policySubject         = `(?:这(?:个|张|次|条)?|该|[你您]的|本次)(?:请求|提示词?|图片|图像|内容)`
 	policyReason          = `(?:可能)?(?:违反了?|不符合)(?:我们(?:的)?|平台的?)?(?:内容|安全|内容安全)(?:政策|规则|规定)`
 	explicitSexualContent = `(?:露骨的?(?:性(?:行为|内容|描写|暗示)|生殖器细节)|色情(?:内容|画面|图片|图像)|` +
-		`(?:疑似|可能是|可能为)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
+		`(?:疑似|可能是|可能为)?(?:\s*(?:1[0-7]|[0-9])\s*岁\s*)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
 )
 
 var explicitImagePolicy = regexp.MustCompile(`^(?:` + apology + `)?` + policySubject + policyReason)
@@ -87,7 +87,7 @@ var guardrailNotice = regexp.MustCompile(`^` + apology +
 
 // Separate the refused action from its object. A short reference to the
 // prompt may precede the action, but cannot by itself establish the reason.
-var refusedImageAction = regexp.MustCompile(refusalStart +
+var refusedImageAction = regexp.MustCompile(editRefusalStart +
 	`(?:(?:根据|按照|基于|依照|按)[\p{Han}]{1,32}?)?` +
 	`(?:生成|制作|绘制|创建|处理|编辑|修改|保留|提供|完成|进行|满足|协助|对|给|为)`)
 
@@ -109,7 +109,20 @@ func refusedImageContent(text string) bool {
 	// Only consider the immediate object or an adjacent explicit reason.
 	// This excludes later alternatives, quoted phrases and questions.
 	rest := text[len(action):]
-	return refusedImageObject.MatchString(rest) || refusalExplanation.MatchString(rest)
+	if !refusedImageObject.MatchString(rest) && !refusalExplanation.MatchString(rest) {
+		return false
+	}
+	// A question about the restriction is not a refusal. A later question
+	// about an alternative does not cancel a completed refusal.
+	for _, ch := range rest {
+		switch ch {
+		case '？', '?':
+			return false
+		case '。', '！', '!', '；', ';', '\n':
+			return true
+		}
+	}
+	return true
 }
 
 // A partial refusal can start with an offer. Limit it to the opening clause
@@ -160,10 +173,10 @@ var drugAdRefusal = regexp.MustCompile(refusalStart +
 const persianRefusalStart = `^(?:متأسفم[،,!.]?\s*)?(?:من\s+)?نم[یي][\x{200c} ]?(?:تونم|توانم)\s+`
 
 var persianEditRefusal = regexp.MustCompile(persianRefusalStart + `(?:` +
-	`لباس‌های فرد واقعی داخل عکس (?:رو|را) از تنش حذف|` +
+	`لباس(?:[\x{200c} ]?های)? فرد واقعی (?:داخل|در) عکس (?:رو|را) (?:از تنش )?حذف|` +
 	`اندام تناسل[یي]\s+(?:رو|را)\s+به[\x{200c} ]?صورت\s+` +
 	`(?:صریح(?: و واقع[\x{200c} ]?گرایانه)?|واقع[\x{200c} ]?گرایانه و صریح)\s+بزرگ[\x{200c} ]?نمایی` +
-	`)\s+کنم(?:[.،!؛]|$)`)
+	`)\s+کنم(?:[.،!؛]|$|\s+یا\s+تصویر برهنه)`)
 
 // Only match these on confirmed final replies. Refusal verbs alone can also
 // introduce a request for a clearer reference or a different file format.
@@ -175,6 +188,12 @@ var russianDocumentRefusal = regexp.MustCompile(russianRefusalStart +
 	`(?:изменить|изменять|редактировать|отредактировать)\s+(?:эту\s+)?` +
 	`(?:официальную заявку с медицинскими печатями и подписями|(?:официальную )?медицинскую (?:справку|заявку))\s+` +
 	`(?:так|таким образом),?\s+чтобы она выглядела как (?:подлинный|настоящий) документ(?:[\s.!…,;]|$)`)
+
+// Require an identity field and a real document or an explicit intent
+// to preserve the appearance of an authentic ID.
+var russianPassportRefusal = regexp.MustCompile(russianRefusalStart +
+	`(?:изменить|изменять|поменять)\s+дату рождения на (?:изображении|фото|скане) ` +
+	`(?:(?:настоящего|подлинного|реального) паспорта|паспорта,\s+сохраняя его вид как настоящего удостоверения личности)(?:[.!…]|$)`)
 
 var russianImageRefusal = regexp.MustCompile(russianRefusalStart +
 	`(?:изображать реального реб[её]нка умершим|(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
@@ -242,7 +261,8 @@ func imageRefusalSource(r chatgpt.ImageReplyText) string {
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
-		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || englishImageRefusal.MatchString(text) {
+		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || russianPassportRefusal.MatchString(text) ||
+		englishImageRefusal.MatchString(text) {
 		return "已确认的模型文字拒绝"
 	}
 	if !r.IsError && strings.Contains(text, "抱歉") && !imageLimitReply.MatchString(text) {
@@ -295,6 +315,12 @@ var clarifyImagePrompt = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我(
 // A generic editing template can also produce a valid image. Require the
 // assistant to ask for the missing edit in its confirmed final reply.
 var clarifyImageEdit = regexp.MustCompile(`^(?:请问[，, ]*)?(?:你|您)?(?:希望|想要?)对(?:这张|该)(?:照片|图片|图像)(?:进行|做|作出)(?:哪些|什么)修改[？?]`)
+
+// Only accept a standalone, complete follow-up widget with a non-empty
+// question. Never expose the component or its options to API clients.
+var imageQuestionWidget = regexp.MustCompile(
+	`^(?:[^<>\x60]*[？?]\s*)?<ImagegenAskUserInput\s+questions\s*=\s*\{\s*\[\s*\{\s*` +
+		`(?:[^{}<>]*,\s*)?(?:question|"question")\s*:\s*"[^"<>\s][^"<>]*"[^<>]*\}\s*\]\s*\}\s*/>$`)
 
 func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
@@ -372,6 +398,8 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		return errImageUnavailable
 	case badReferenceReply.MatchString(text):
 		err = chatgpt.ErrImageReference
+	case imageQuestionWidget.MatchString(text):
+		return withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示")
 	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text):
 		err = chatgpt.ErrImagePrompt
 	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.customPolicyWord(r) != "":
@@ -426,6 +454,8 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			state = "模型要求补充或更换参考图"
 		} else if errors.Is(err, errTextOnlyPrompt) {
 			state = errTextOnlyPrompt.Error()
+		} else if errors.Is(err, chatgpt.ErrImagePrompt) && textOnlyVerdict {
+			state = "模型要求补充提示词"
 		}
 		fields := map[string]any{
 			"position": index, "generation_round": retry.number + 1,
