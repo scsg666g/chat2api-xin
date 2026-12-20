@@ -2135,6 +2135,19 @@ button.nav-item {
   grid-column: 1 / -1;
 }
 
+.logs-selection summary {
+  cursor: pointer;
+}
+
+.logs-selection summary span + span {
+  margin-inline-start: var(--space-3);
+}
+
+.logs-selection .logs-overview {
+  margin-top: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr));
+}
+
 .logs-item dt {
   color: var(--color-text-muted);
 }

@@ -146,7 +146,14 @@ func (s *AccountService) RecordTextError(ctx context.Context, token string, err 
 }
 
 func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans []string, hasReferenceImages bool, attempted map[string]bool) (string, error) {
-	for attempts := 0; attempts < 20; {
+	return s.imageToken(ctx, routes, plans, hasReferenceImages, attempted, &selectionTrace{})
+}
+
+const imageCandidateLimit = 20
+
+func (s *AccountService) imageToken(ctx context.Context, routes []string, plans []string, hasReferenceImages bool, attempted map[string]bool, trace *selectionTrace) (string, error) {
+	for attempts := 0; attempts < imageCandidateLimit; {
+		trace.move(selectDB)
 		concurrency := max(1, s.proxy.config.Image.AccountConcurrency)
 		selected, acquired, err := s.repo.AcquireImageAccount(ctx, routes, plans, concurrency, attempted, hasReferenceImages)
 		if err != nil {
@@ -160,6 +167,8 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 			if !available {
 				break
 			}
+			trace.Busy++
+			trace.move(selectWait)
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
@@ -169,7 +178,14 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 		}
 		attempts++
 		attempted[*selected.Email] = true
-		account, err := s.remoteInfo(ctx, selected.AccessToken)
+		trace.move(selectCheck)
+		account, err := s.checkedInfo(ctx, selected.AccessToken, trace)
+		trace.checked(ctx, account.Quota, err)
+		if ctx.Err() != nil {
+			s.repo.ReleaseImageAccountByID(context.WithoutCancel(ctx), selected.ID)
+			return "", ctx.Err()
+		}
+		trace.move(selectDB)
 		now := time.Now().Unix()
 		uploadAvailable := !hasReferenceImages || account.ImageUploadBlockedUntil <= now || (account.IsCodex && slices.Contains(routes, "codex"))
 		if err == nil && account.Status == "正常" && account.Quota > 0 && account.ImageQuotaBlockedUntil <= now && uploadAvailable && (account.IsCodex || slices.Contains(routes, "web")) && (len(plans) == 0 || slices.Contains(plans, account.Type)) {
@@ -342,6 +358,10 @@ func (s *AccountService) refreshToken(ctx context.Context, item repository.Accou
 }
 
 func (s *AccountService) remoteInfo(ctx context.Context, token string) (repository.Account, error) {
+	return s.checkedInfo(ctx, token, nil)
+}
+
+func (s *AccountService) checkedInfo(ctx context.Context, token string, trace *selectionTrace) (repository.Account, error) {
 	email := tokenEmail(token)
 	item, err := s.repo.AccountByEmail(ctx, email)
 	if err != nil {
@@ -352,7 +372,12 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 	if err != nil {
 		return repository.Account{}, err
 	}
-	remaining, resetAfter, err := chatgpt.NewOpenAIBackendAPI(active, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID).QuotaInfo(ctx)
+	queryQuota := func(token string) (int, string, error) {
+		trace.move(selectQuota)
+		defer trace.move(selectCheck)
+		return chatgpt.NewOpenAIBackendAPI(token, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID).QuotaInfo(ctx)
+	}
+	remaining, resetAfter, err := queryQuota(active)
 	if err != nil && invalidTokenError(err) {
 		refreshed, _ := s.refreshToken(ctx, item, true)
 		if refreshed != active {
@@ -360,7 +385,7 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 			if err != nil {
 				return repository.Account{}, err
 			}
-			remaining, resetAfter, err = chatgpt.NewOpenAIBackendAPI(refreshed, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID).QuotaInfo(ctx)
+			remaining, resetAfter, err = queryQuota(refreshed)
 			active = refreshed
 		}
 	}

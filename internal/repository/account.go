@@ -255,6 +255,8 @@ func (r *Repository) AcquireImageAccount(ctx context.Context, routes []string, p
 		}
 		item, err := r.AccountByID(ctx, candidate.ID)
 		if err != nil {
+			// The claim succeeded even if the request was cancelled before the read.
+			r.ReleaseImageAccountByID(context.WithoutCancel(ctx), candidate.ID)
 			return Account{}, false, err
 		}
 		return item, true, nil

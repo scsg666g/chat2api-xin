@@ -32,6 +32,7 @@ func RegisterMonitor(admin *gin.RouterGroup, l *service.RequestLimiter, repo *re
 			writeError(c, 404, errors.New("调用日志已清除或尚未生成"))
 			return
 		}
+		l.AttachSelections(item)
 		writeResult(c, toLogResponse(item), err)
 	})
 	g.GET("/quality", func(c *gin.Context) {

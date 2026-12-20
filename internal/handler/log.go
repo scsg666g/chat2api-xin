@@ -14,6 +14,7 @@ import (
 
 type LogHandler struct {
 	service    *service.LogService
+	limiter    *service.RequestLimiter
 	mu         sync.Mutex
 	selections map[string]*logSelection
 }
@@ -90,8 +91,8 @@ func logFilter(c *gin.Context) (repository.LogFilter, error) {
 	return f, f.Validate()
 }
 
-func NewLogHandler(service *service.LogService) *LogHandler {
-	return &LogHandler{service: service, selections: make(map[string]*logSelection)}
+func NewLogHandler(logs *service.LogService, limiter *service.RequestLimiter) *LogHandler {
+	return &LogHandler{service: logs, limiter: limiter, selections: make(map[string]*logSelection)}
 }
 func (h *LogHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/logs", h.list)
@@ -121,6 +122,7 @@ func (h *LogHandler) list(c *gin.Context) {
 			selected = append(selected, item.ID)
 		}
 		omitImageReplies(item.Detail)
+		h.limiter.AttachSelections(item)
 		result = append(result, toLogResponse(item))
 	}
 	writeResult(c, gin.H{"counts": counts, "selected_ids": selected, "selection_valid": set != nil, "items": result, "total": total, "page": page, "page_size": size}, err)

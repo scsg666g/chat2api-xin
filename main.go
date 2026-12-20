@@ -65,7 +65,7 @@ func main() {
 	handler.NewOAuthHandler(service.NewOAuthService(proxyService), accountService).RegisterRoutes(admin)
 	handler.NewSourceHandler(service.NewSourceService(repo, accountService, proxyService)).RegisterRoutes(admin)
 	imageHandler.RegisterRoutes(admin)
-	handler.NewLogHandler(logService).RegisterRoutes(admin)
+	handler.NewLogHandler(logService, requestLimiter).RegisterRoutes(admin)
 	handler.RegisterMonitor(admin, requestLimiter, repo)
 	handler.NewOverviewHandler(service.NewOverviewService(repo, cfg)).RegisterRoutes(admin)
 	v1 := engine.Group("/v1", identity)

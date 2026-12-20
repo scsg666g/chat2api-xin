@@ -28,6 +28,7 @@ type LiveRequest struct {
 	progress
 	RequestInfo
 	Conversations []LiveConversation `json:"conversations,omitempty"`
+	Selections    []LiveSelection    `json:"live_selections,omitempty"`
 	Started       int64              `json:"started"`
 	Deadline      int64              `json:"deadline,omitempty"`
 }
@@ -125,6 +126,7 @@ func (l *RequestLimiter) Snapshot() MonitorSnapshot {
 	}
 	for r := range l.running {
 		item := LiveRequest{progress: r.progress, RequestInfo: r.info, Started: r.started.UnixMilli()}
+		item.Selections = r.liveSelections()
 		for i, trace := range r.conversations {
 			if trace != nil {
 				item.Conversations = append(item.Conversations, LiveConversation{ConversationState: trace.Snapshot(), Position: i})

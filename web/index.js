@@ -1805,6 +1805,47 @@ const monitorTime = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai"
 const monitorSeconds = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1)} 秒`;
 const slowConversationMS = 45000;
 
+const selectionReasons = {
+  selected: "已选中", account_wait_timeout: "等待空闲超时", account_check_timeout: "账号检查超时",
+  account_select_timeout: "选择超时", account_select_failed: "选择异常", account_check_failed: "账号检查异常",
+  no_eligible_account: "暂无符合条件的账号", candidate_limit: "达到候选检查上限", image_upload_rate_limited: "参考图上传限流",
+};
+
+function selectionLevel(ms) {
+  if (ms > 30000) return ["严重", "text-danger text-strong"];
+  if (ms > 15000) return ["异常", "text-danger"];
+  if (ms > 5000) return ["较慢", "text-warning"];
+  if (ms > 2000) return ["稍慢", "text-info"];
+  return ["正常", "text-success"];
+}
+
+function selectionStage(data, now = data?.selection_now) {
+  const active = data?.live_selections?.reduce((a, b) => a && a.started <= b.started ? a : b, null);
+  if (!active || data.ended) return "";
+  const prefix = (data.total || data.requested_count) > 1 || active.position ? `图 ${active.position + 1} · ` : "";
+  return `${prefix}${active.phase} · 选择用时 ${monitorSeconds(now - active.started)}`;
+}
+
+function selectionRows(data, now = data?.selection_now) {
+  const rows = [...(data?.account_selections || []), ...(data?.live_selections || [])];
+  return rows.sort((a, b) => a.position - b.position || a.generation_round - b.generation_round).map(s => {
+    const ms = s.account_select_ms ?? Math.max(0, now - s.started);
+    const [level, tone] = selectionLevel(ms);
+    const reason = s.account_select_reason;
+    return {
+      id: s.position + ":" + s.generation_round, ms, level, tone,
+      label: `图 ${s.position + 1} · 第 ${s.generation_round} 轮`,
+      result: s.phase || selectionReasons[reason] || imageReasons[reason] || reason,
+      fields: s.phase ? [["当前阶段", fmtDuration(Math.max(0, now - s.phase_started))]] : [
+        ["候选查库", fmtDuration(s.account_db_ms)], ["等待空闲", fmtDuration(s.account_wait_ms)],
+        ["账号检查", fmtDuration(s.account_check_ms)], ["额度查询", fmtDuration(s.account_quota_ms)],
+        ["检查候选", s.account_check_count + " 次"], ["等待次数", s.account_busy_count + " 次"],
+        ["额度为零", s.account_quota_empty_count + " 次"], ["检查异常", `${s.account_check_error_count} 次（超时 ${s.account_check_timeout_count} 次）`],
+      ],
+    };
+  });
+}
+
 // On the monitor page the live snapshot already includes the sidebar count.
 Alpine.data("queueBadge", () => {
   let timer, request;
@@ -1954,6 +1995,8 @@ Alpine.data("monitor", () => {
     },
     reason: (code) => imageReasons[code] || code,
     seconds: monitorSeconds,
+    selectionStage,
+    selectionLevel,
     eventTitle: imageEventTitle,
     percent(item) { return item.until ? Math.min(100, Math.max(0, (this.now - item.arrived) * 100 / Math.max(1, item.until - item.arrived))) : 0; },
     oldestConversation(item) {
@@ -1996,7 +2039,9 @@ Alpine.data("monitor", () => {
       return Array.from({ length: total }, (_, position) => {
         const events = (this.entry?.detail.events || []).filter((e) => e.detail?.position === position);
         const last = events.at(-1);
-        return { position, stage: last?.message || "准备中", url: last?.detail?.url, code: last?.detail?.error_code, retries: events.filter((e) => e.detail.attempt).length };
+        const active = !this.selected?.ended && this.selected?.live_selections?.find(s => s.position === position);
+        const stage = active ? active.phase + " · " + monitorSeconds(this.now - active.phase_started) : last?.message || "准备中";
+        return { position, stage, url: last?.detail?.url, code: active ? null : last?.detail?.error_code, retries: events.filter((e) => e.detail.attempt).length };
       });
     },
     async cancelRequest(item) {
@@ -2135,7 +2180,7 @@ Alpine.data("monitor", () => {
 });
 
 Alpine.data("logs", () => {
-  let timer;
+  let timer, clock, received;
   let loadVersion = 0;
   let replyVersion = 0;
 
@@ -2152,6 +2197,11 @@ Alpine.data("logs", () => {
     interval: "5",
     detail: null,
     detailTab: "overview",
+    detailError: "",
+    selectionTick: 0,
+    selectionNow(data) { return data?.selection_now ? data.selection_now + this.selectionTick : undefined; },
+    selectionStage(data) { return selectionStage(data, this.selectionNow(data)); },
+    get selections() { return selectionRows(this.detail?.detail, this.selectionNow(this.detail?.detail)); },
     replyError: "",
     repliesLoading: false,
     eventFields: (event) => Object.entries(event.detail ?? {}).filter(([key]) => key !== "position" && key !== "upstream_replies" && !(key === "public_message" && event.detail.public_message === null)),
@@ -2187,6 +2237,7 @@ Alpine.data("logs", () => {
     },
     showLog(log) {
       replyVersion++;
+      this.detailError = "";
       this.repliesLoading = false;
       this.replyError = "";
       this.detail = log;
@@ -2239,6 +2290,9 @@ Alpine.data("logs", () => {
         this.$store.app.logFilter = null;
       }
       if (this.$store.app.openLog) { this.showLog(this.$store.app.openLog); this.$store.app.openLog = null; }
+      clock = setInterval(() => {
+        if (this.auto && received && !document.hidden && !this.error) this.selectionTick = Math.floor(performance.now() - received);
+      }, 1000);
       this.load();
       this.schedule();
       this.$watch("auto", () => this.schedule());
@@ -2248,6 +2302,7 @@ Alpine.data("logs", () => {
     destroy() {
       this.clearSelection();
       clearInterval(timer);
+      clearInterval(clock);
       loadVersion++;
       replyVersion++;
     },
@@ -2271,15 +2326,26 @@ Alpine.data("logs", () => {
         }
         const last = Math.max(1, Math.ceil(data.total / this.size));
         if (this.page > last) return this.go(last, this.size);
+        // A running entry can leave the first page before selection finishes.
+        const open = this.detail;
+        let next = open && data.items.find(log => log.id === open.id);
+        if (!next && open?.detail.status === "running") {
+          try {
+            next = await api("/api/monitor/logs/" + encodeURIComponent(open.id));
+          } catch (error) {
+            if (version === loadVersion && this.detail?.id === open.id) this.detailError = "详情未更新：" + error.message;
+          }
+          if (version !== loadVersion) return;
+        }
+        received = performance.now();
+        this.selectionTick = 0;
         this.items = data.items;
         this.snapshotPage = data.selected_ids ?? [];
-        if (this.detail) {
-          const next = data.items.find((log) => log.id === this.detail.id);
-          if (next) {
-            this.mergeReplies(next, this.detail);
-            this.detail = next;
-            if (!this.replyError) this.loadReplies();
-          }
+        if (next && this.detail?.id === next.id) {
+          this.detailError = "";
+          this.mergeReplies(next, this.detail);
+          this.detail = next;
+          if (!this.replyError) this.loadReplies();
         }
         this.error = "";
         this.refreshedAt = dayjs().format("HH:mm:ss");
@@ -2421,7 +2487,7 @@ Alpine.data("logs", () => {
       const comparing = this.failureComparison !== null;
       return Object.entries(this.detail.detail).filter(([key, value]) =>
         !(comparing && ["error", "public_message", "message_source"].includes(key)) &&
-        !["urls", "events"].includes(key) && typeof value !== "object" &&
+        !["urls", "events", "selection_now"].includes(key) && typeof value !== "object" &&
         (key !== "retry_at" || !this.retryAt(this.detail)) && (key !== "duration_ms" || this.detail.detail.status !== "interrupted"));
     },
 

@@ -1396,7 +1396,8 @@
                     <td class="num" x-text="time(item.entered ?? item.started)"></td><td class="num" x-text="elapsed(item)"></td>
                     <td class="num" x-show="tab === 'waiting'" x-text="item.deadline ? remaining(item) : ''"></td>
                     <td x-show="tab === 'running'">
-                      <span x-text="conversationLabel(item) || item.stage || '—'"></span>
+                      <span x-text="conversationLabel(item) || selectionStage(item, now) || item.stage || '—'"></span>
+                      <div class="text-muted text-xs" x-show="oldestConversation(item) && item.live_selections?.length" x-text="selectionStage(item, now)"></div>
                       <template x-if="oldestConversation(item)"><div class="text-muted text-xs" x-text="activityLabel(oldestConversation(item))"></div></template>
                       <div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 重试 ${item.retries}`"></div>
                     </td>
@@ -1445,7 +1446,7 @@
               </div>
               <dl class="inline-stats">
                 <div><dt>状态</dt><dd x-text="selected.ended ? '已结束' : state(selected)[0]"></dd></div>
-                <div><dt>阶段</dt><dd x-text="entry?.detail.stage || selected.stage || '—'"></dd></div>
+                <div><dt>阶段</dt><dd x-text="selectionStage(selected, now) || entry?.detail.stage || selected.stage || '—'"></dd></div>
                 <div><dt>已保存</dt><dd x-text="(entry?.detail.saved_count ?? selected.saved ?? 0) + ' / ' + (entry?.detail.requested_count || selected.total || '—')"></dd></div>
                 <div><dt>剩余预算</dt><dd x-text="!selected.ended && selected.until ? seconds(selected.until - now) : '—'"></dd></div>
               </dl>
@@ -1457,6 +1458,15 @@
                 <div class="logs-item"><dt>排队耗时</dt><dd x-text="selected.result || selected.deadline ? elapsed(selected) : seconds(entry?.detail.queue_ms ?? Math.max(0,selected.started - selected.arrived))"></dd></div>
                 <div class="logs-item"><dt>总预算</dt><dd x-text="selected.until ? seconds(selected.until - selected.arrived) : '—'"></dd></div>
                 <div class="logs-item"><dt>重试次数</dt><dd x-text="entry?.detail.retry_count ?? selected.retries ?? '—'"></dd></div>
+                <template x-for="s in (selected.ended ? [] : selected.live_selections || [])" :key="s.position">
+                  <div class="logs-item">
+                    <dt x-text="'图 ' + (s.position + 1) + ' · 第 ' + s.generation_round + ' 轮'"></dt>
+                    <dd>
+                      <div x-text="s.phase + ' · ' + seconds(now - s.phase_started)"></div>
+                      <div :class="selectionLevel(now - s.started)[1]" x-text="'选择总耗时 ' + seconds(now - s.started) + ' · ' + selectionLevel(now - s.started)[0]"></div>
+                    </dd>
+                  </div>
+                </template>
                 <template x-for="c in (selected.ended ? [] : selected.conversations || [])" :key="c.position">
                   <div class="logs-item">
                     <dt x-text="conversationLabel(selected, c)"></dt>
@@ -1549,7 +1559,7 @@
                       <div class="vstack vstack-xs">
                         <div class="row">
                           <ui-icon class="icon-sm" :class="status(log).tone + (log.detail.status === 'running' ? ' spin' : '')" :name="status(log).icon"></ui-icon>
-                          <span class="grow truncate" :title="log.detail.stage" x-text="log.detail.stage"></span>
+                          <span class="grow truncate" :title="selectionStage(log.detail) || log.detail.stage" x-text="selectionStage(log.detail) || log.detail.stage"></span>
                           <span class="logs-duration num text-muted" x-text="$duration(duration(log))"></span>
                           <span class="badge badge-sm badge-soft" :class="status(log).badge" x-text="status(log).label"></span>
                         </div>
@@ -1605,7 +1615,7 @@
               <div class="vstack vstack-lg" x-show="detailTab === 'overview'">
                 <dl class="inline-stats">
                   <div><dt>状态</dt><dd class="row row-xs"><ui-icon class="icon-sm" :class="status(detail).tone" :name="status(detail).icon"></ui-icon><span x-text="status(detail).title"></span></dd></div>
-                  <div><dt>阶段</dt><dd class="truncate" :title="detail.detail.stage" x-text="detail.detail.stage"></dd></div>
+                  <div><dt>阶段</dt><dd class="truncate" :title="selectionStage(detail.detail) || detail.detail.stage" x-text="selectionStage(detail.detail) || detail.detail.stage"></dd></div>
                   <div><dt>耗时</dt><dd class="num" x-text="$duration(duration(detail))"></dd></div>
                   <div><dt>进度节点</dt><dd class="num" x-text="detail.detail.events.length"></dd></div>
                 </dl>
@@ -1616,6 +1626,27 @@
                     <div class="num" x-show="retryAt(detail)" x-text="'本次记录的预计恢复时间 ' + $retryTime(retryAt(detail))"></div>
                   </div>
                 </div>
+                <div class="alert alert-soft alert-warning" x-show="detailError" x-text="detailError"></div>
+                <section class="vstack vstack-sm" x-show="selections.length">
+                  <div class="row row-xs">
+                    <h4 class="title-section">账号选择</h4>
+                    <span class="tooltip tooltip-right field-help" data-tip="按单图、轮次独立计时，不含全局排队。账号检查不含额度查询。耗时超过 2、5、15、30 秒分级提示，不会终止请求。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+                  </div>
+                  <template x-for="s in selections" :key="s.id">
+                    <details class="tile logs-selection">
+                      <summary>
+                        <span class="text-strong" x-text="s.label"></span>
+                        <span class="text-muted" x-text="s.result"></span>
+                        <span class="num" :class="s.tone" x-text="$duration(s.ms) + ' · ' + s.level"></span>
+                      </summary>
+                      <dl class="logs-overview">
+                        <template x-for="[label, value] in s.fields" :key="label">
+                          <div class="logs-item"><dt x-text="label"></dt><dd class="num" x-text="value"></dd></div>
+                        </template>
+                      </dl>
+                    </details>
+                  </template>
+                </section>
                 <template x-if="failureComparison">
                   <dl class="logs-overview tile">
                     <div class="logs-item logs-item-long">

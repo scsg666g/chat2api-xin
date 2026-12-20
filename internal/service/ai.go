@@ -288,8 +288,10 @@ func (retry *imageRetry) advance(ctx context.Context, err *ImageError, retryable
 // generateImage selects one account and generates a single image.
 func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry, p imagePlan, left *int) (ImageResult, bool, *ImageError) {
 	hasReferenceImages := len(request.Images) > 0
-	token, err := s.accounts.ImageToken(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, attempted)
+	selection := startSelection(callLog, index, retry.number+1)
+	token, err := s.accounts.imageToken(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, attempted, selection)
 	if err != nil {
+		selection.finish(ctx, err)
 		return ImageResult{}, false, newImageError(err)
 	}
 	success := false
@@ -305,8 +307,18 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	}()
 	account, err := s.accounts.Account(ctx, token)
 	if err != nil {
+		selection.finish(ctx, err)
 		return ImageResult{}, false, newImageError(err)
 	}
+	// Selection can consume the entire retry window. Do not count a skipped
+	// submission as an upstream attempt, an account failure or a quota charge.
+	if failure := p.submissionError(ctx, retry); failure != nil {
+		neutralID = account.ID
+		selection.finish(ctx, failure)
+		callLog.Add("选中账号后停止提交", map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": failure.Code})
+		return ImageResult{}, false, failure
+	}
+	selection.finish(ctx, nil)
 	codex := account.IsCodex && slices.Contains(callLog.identity.Routes, "codex")
 	email := ""
 	if account.Email != nil {

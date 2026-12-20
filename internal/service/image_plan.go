@@ -162,6 +162,21 @@ func repeatedInputFailure(previous, current *ImageError) bool {
 
 type imageAttempt func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError)
 
+func insufficientRetryBudget() *ImageError {
+	return &ImageError{Status: 504, Type: "server_error", Code: "insufficient_retry_budget", Err: errors.New("剩余时间不足以重新生成图片")}
+}
+
+func (p imagePlan) submissionError(ctx context.Context, retry imageRetry) *ImageError {
+	if cause := context.Cause(ctx); cause != nil {
+		return ImageContextError(cause)
+	}
+	// The generation deadline already excludes time reserved for saving results.
+	if end, ok := ctx.Deadline(); ok && retry.number > 0 && time.Until(end) < time.Duration(p.settings.RetryMinimum)*time.Second {
+		return insufficientRetryBudget()
+	}
+	return nil
+}
+
 func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResult, *ImageError) {
 	attempted := make(map[string]bool)
 	retry := imageRetry{limit: p.settings.AccountRetries}
@@ -228,7 +243,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		if time.Until(end) < minimum {
 			log.Add("剩余重试时间不足", map[string]any{"position": index, "error_code": err.Code})
-			return ImageResult{}, &ImageError{Status: 504, Type: "server_error", Code: "insufficient_retry_budget", Err: errors.New("剩余时间不足以重新生成图片")}
+			return ImageResult{}, insufficientRetryBudget()
 		}
 		if cause := context.Cause(p.generate); cause != nil {
 			return ImageResult{}, ImageContextError(cause)

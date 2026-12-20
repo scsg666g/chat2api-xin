@@ -40,7 +40,7 @@ func TestDeleteLogsByDateRange(t *testing.T) {
 	}
 
 	router := gin.New()
-	NewLogHandler(service.NewLogService(repo)).RegisterRoutes(router.Group("/api"))
+	NewLogHandler(service.NewLogService(repo), nil).RegisterRoutes(router.Group("/api"))
 	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		recorder := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestFilteredLogSelection(t *testing.T) {
 	}
 	defer repo.Close()
 	router := gin.New()
-	NewLogHandler(service.NewLogService(repo)).RegisterRoutes(router.Group("/api"))
+	NewLogHandler(service.NewLogService(repo), nil).RegisterRoutes(router.Group("/api"))
 	stamp := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
 	save := func(id, status string, when time.Time) {
 		t.Helper()

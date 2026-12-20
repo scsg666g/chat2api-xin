@@ -44,6 +44,7 @@ type execution struct {
 	cancel        context.CancelCauseFunc
 	stop          context.CancelFunc
 	stages        []string
+	selections    map[int]LiveSelection
 	conversations []*upstream.ConversationTrace
 	arrival
 }
