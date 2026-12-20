@@ -91,6 +91,7 @@ type CredentialConfigPath struct{ Legacy, Path string }
 // CredentialConfigPaths returns the ordered OAuth and upstream prefixes used by the V8 parser.
 func CredentialConfigPaths() []CredentialConfigPath {
 	return []CredentialConfigPath{
+		{"auth-file-retention-seconds", "oauth.auth-file-retention-seconds"},
 		{"auth-dir", "oauth.auth-dir"}, {"auth-auto-refresh-workers", "oauth.auth-auto-refresh-workers"},
 		{"oauth-model-alias", "oauth.model-alias"}, {"oauth-excluded-models", "oauth.excluded-models"},
 		{"oauth-request-scoped-errors", "oauth.request-scoped-errors"}, {"oauth-settings", "oauth.settings"}, {"ws-auth", "oauth.providers.aistudio.ws-auth"},
@@ -308,6 +309,9 @@ func (cfg *Config) UnmarshalYAML(node *yaml.Node) error {
 	id, errID := configuredServerID(node)
 	if errID != nil {
 		return errID
+	}
+	if age := yamlPath(root, "auth-file-retention-seconds"); age != nil && age.ShortTag() != "!!int" {
+		return fmt.Errorf("oauth.auth-file-retention-seconds must be an integer")
 	}
 	decoded := legacyConfig(*cfg)
 	if err = root.Decode(&decoded); err != nil {

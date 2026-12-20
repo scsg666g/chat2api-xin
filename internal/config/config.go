@@ -67,6 +67,9 @@ type Config struct {
 	// AuthDir is the directory where authentication token files are stored.
 	AuthDir string `yaml:"auth-dir" json:"-"`
 
+	// AuthFileRetentionSeconds expires local credentials from first registration. Zero disables deletion.
+	AuthFileRetentionSeconds int64 `yaml:"auth-file-retention-seconds,omitempty" json:"auth-file-retention-seconds,omitempty"`
+
 	// Debug enables or disables debug-level logging and other debug features.
 	Debug bool `yaml:"debug" json:"debug"`
 

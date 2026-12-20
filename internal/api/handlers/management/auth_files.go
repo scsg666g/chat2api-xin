@@ -773,6 +773,14 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 		if info, err := os.Stat(path); err == nil {
 			entry["size"] = info.Size()
 			entry["modtime"] = info.ModTime()
+			if quota.v8 {
+				if first, deadline := h.retention.times(path); !first.IsZero() {
+					entry["first_seen_at"] = first.UTC()
+					if !deadline.IsZero() {
+						entry["auto_delete_at"] = deadline.UTC()
+					}
+				}
+			}
 		} else if os.IsNotExist(err) {
 			// Hide credentials removed from disk but still lingering in memory.
 			if !runtimeOnly && (auth.Disabled || auth.Status == coreauth.StatusDisabled || strings.EqualFold(strings.TrimSpace(auth.StatusMessage), "removed via management api")) {

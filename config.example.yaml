@@ -1160,6 +1160,11 @@ oauth:
   # Authentication directory (supports ~ for home directory)
   auth-dir: "~/.cli-proxy-api"
 
+  # Permanently delete local auth files this many seconds after first registration.
+  # Zero disables deletion. Refreshing a credential does not reset its age.
+  # Enabling this also applies to files already tracked by the server.
+  auth-file-retention-seconds: 0
+
   # Core auth auto-refresh and manual refresh-all worker pool size (OAuth/file-based auth token refresh).
   # When > 0, overrides the default worker count (16).
   # auth-auto-refresh-workers: 16

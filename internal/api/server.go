@@ -372,6 +372,10 @@ func (s *Server) Start() error {
 		log.Debugf("Starting API server on %s", addr)
 	}
 
+	if s.mgmt != nil {
+		stopRetention := s.mgmt.StartFileRetention()
+		defer stopRetention()
+	}
 	httpListener := newMuxListener(listener.Addr(), 1024)
 	s.listenerMu.Lock()
 	s.muxBaseListener = listener

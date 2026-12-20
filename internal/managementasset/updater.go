@@ -115,6 +115,9 @@ func autoUpdateSkipReason(cfg *config.Config) (string, bool) {
 	if cfg.RemoteManagement.DisableControlPanel {
 		return "control panel disabled", true
 	}
+	if UseBundledPanel(cfg) {
+		return "using bundled management panel", true
+	}
 	if cfg.RemoteManagement.DisableAutoUpdatePanel {
 		return "disable-auto-update-panel is enabled", true
 	}

@@ -182,6 +182,7 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 				if errRemove := os.Remove(full); errRemove != nil {
 					return nil
 				}
+				h.retention.forget(full)
 				if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
 					return errDel
 				}
@@ -562,6 +563,7 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 		}
 		return filepath.Base(name), http.StatusInternalServerError, fmt.Errorf("failed to remove file: %w", errRemove)
 	}
+	h.retention.forget(targetPath)
 	if errDeleteRecord := h.deleteTokenRecord(ctx, targetPath); errDeleteRecord != nil {
 		return filepath.Base(name), http.StatusInternalServerError, errDeleteRecord
 	}

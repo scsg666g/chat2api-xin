@@ -1,0 +1,612 @@
+diff --git a/src/features/authFiles/AuthFilesPage.tsx b/src/features/authFiles/AuthFilesPage.tsx
+index bb73c64..b169697 100644
+--- a/src/features/authFiles/AuthFilesPage.tsx
++++ b/src/features/authFiles/AuthFilesPage.tsx
+@@ -396,6 +396,23 @@ export function AuthFilesPage() {
+ 
+   /* ---------- 过滤 / 排序 / 分页 memos ---------- */
+ 
++  useEffect(() => {
++    if (!isCurrentLayer) return;
++    let earliest = Infinity;
++    for (const file of files) {
++      if (file.deleteAtMs !== undefined) earliest = Math.min(earliest, file.deleteAtMs);
++    }
++    const delay = earliest - Date.now();
++    if (delay > 240_000) return;
++    const timer = window.setTimeout(
++      () => {
++        void loadFiles({ background: true }).catch(() => {});
++      },
++      delay <= 0 ? 3000 : delay + 300
++    );
++    return () => window.clearTimeout(timer);
++  }, [files, isCurrentLayer, loadFiles]);
++
+   const existingTypes = useMemo(() => {
+     const types = new Set<string>(['all']);
+     files.forEach((file) => {
+diff --git a/src/features/authFiles/components/AuthFileCard.tsx b/src/features/authFiles/components/AuthFileCard.tsx
+index c09447f..0f8e804 100644
+--- a/src/features/authFiles/components/AuthFileCard.tsx
++++ b/src/features/authFiles/components/AuthFileCard.tsx
+@@ -1,4 +1,5 @@
+-import { useState, type CSSProperties } from 'react';
++import { createSharedClock } from '@/utils/time/sharedClock';
++import { useState, useSyncExternalStore, type CSSProperties } from 'react';
+ import { getAuthFileRefreshKey } from '@/features/authFiles/manualRefresh';
+ import { useTranslation } from 'react-i18next';
+ import { Button } from '@/components/ui/Button';
+@@ -254,6 +255,7 @@ export function AuthFileCard(props: AuthFileCardProps) {
+           ·
+         </span>
+         <span title={t('auth_files.file_modified')}>{formatModified(file)}</span>
++        {file.deleteAtMs !== undefined && <DeletionCountdown deadline={file.deleteAtMs} />}
+         {priorityValue !== undefined && (
+           <>
+             <span className={styles.metaDivider} aria-hidden="true">
+@@ -378,3 +380,20 @@ export function AuthFileCard(props: AuthFileCardProps) {
+     </article>
+   );
+ }
++
++const deletionClock = createSharedClock({ intervalMs: 1000 });
++
++function DeletionCountdown({ deadline }: { deadline: number }) {
++  const { t } = useTranslation();
++  const now = useSyncExternalStore(
++    deletionClock.subscribe,
++    deletionClock.getSnapshot,
++    deletionClock.getSnapshot
++  );
++  const seconds = Math.ceil((deadline - now) / 1000);
++  return (
++    <span className={styles.metaPriority}>
++      {seconds > 0 ? t('auth_files.delete_in', { seconds }) : t('auth_files.delete_pending')}
++    </span>
++  );
++}
+diff --git a/src/features/config/ConfigPage.tsx b/src/features/config/ConfigPage.tsx
+index 5a9bb46..cb9d95a 100644
+--- a/src/features/config/ConfigPage.tsx
++++ b/src/features/config/ConfigPage.tsx
+@@ -47,6 +47,7 @@ import { SectionCommon } from './components/sections/SectionCommon';
+ import { SectionConnectivity } from './components/sections/SectionConnectivity';
+ import { SectionLogging } from './components/sections/SectionLogging';
+ import { SectionNetwork } from './components/sections/SectionNetwork';
++import { SectionFiles } from './components/sections/SectionFiles';
+ import { SectionPayload } from './components/sections/SectionPayload';
+ import { SectionStreaming } from './components/sections/SectionStreaming';
+ import styles from './ConfigPage.module.scss';
+@@ -294,6 +295,8 @@ export function ConfigPage() {
+         return <SectionStreaming {...sectionProps} />;
+       case 'advanced':
+         return <SectionAdvanced {...sectionProps} />;
++      case 'files':
++        return <SectionFiles {...sectionProps} />;
+       case 'payload':
+         return <SectionPayload {...sectionProps} />;
+     }
+diff --git a/src/features/config/components/sections/SectionFiles.tsx b/src/features/config/components/sections/SectionFiles.tsx
+new file mode 100644
+index 0000000..59d8eda
+--- /dev/null
++++ b/src/features/config/components/sections/SectionFiles.tsx
+@@ -0,0 +1,44 @@
++import { useTranslation } from 'react-i18next';
++import { CONFIG_TAB_ICONS, SECTION_INDEX_LABELS } from '../../constants';
++import type { ConfigSectionProps } from '../../types';
++import { SectionCard } from '../SectionCard';
++import { SettingList, TextSetting } from '../fields/FieldPrimitives';
++import { getValidationMessage } from '../blocks/shared';
++
++const Icon = CONFIG_TAB_ICONS.files;
++
++export function SectionFiles({
++  values,
++  validationErrors,
++  disabled,
++  animateIn,
++  onChange,
++}: ConfigSectionProps) {
++  const { t } = useTranslation();
++  return (
++    <SectionCard
++      indexLabel={SECTION_INDEX_LABELS.files}
++      icon={<Icon size={16} />}
++      title={t('config_management.visual.sections.files.title')}
++      animateIn={animateIn}
++    >
++      <SettingList>
++        <TextSetting
++          fieldId="authFileRetentionSeconds"
++          label={t('config_management.visual.sections.files.retention')}
++          description={t('config_management.visual.sections.files.retention_hint')}
++          keepDescriptionVisible
++          type="number"
++          size="sm"
++          min={0}
++          max={9223372036}
++          placeholder="0"
++          value={values.authFileRetentionSeconds}
++          onChange={(authFileRetentionSeconds) => onChange({ authFileRetentionSeconds })}
++          disabled={disabled}
++          error={getValidationMessage(t, validationErrors?.authFileRetentionSeconds)}
++        />
++      </SettingList>
++    </SectionCard>
++  );
++}
+diff --git a/src/features/config/constants.ts b/src/features/config/constants.ts
+index e870df3..7b25f18 100644
+--- a/src/features/config/constants.ts
++++ b/src/features/config/constants.ts
+@@ -1,6 +1,7 @@
+ import type { ComponentType } from 'react';
+ import {
+   IconCode,
++  IconFileText,
+   IconKey,
+   IconNetwork,
+   IconSatellite,
+@@ -25,6 +26,7 @@ export const CONFIG_SECTION_IDS = [
+   'streaming',
+   'advanced',
+   'payload',
++  'files',
+ ] as const satisfies readonly VisualSectionId[];
+ 
+ export const CONFIG_TAB_IDS: readonly ConfigTabId[] = ['common', ...CONFIG_SECTION_IDS];
+@@ -37,6 +39,7 @@ export const SECTION_INDEX_LABELS: Record<VisualSectionId, string> = {
+   streaming: '04',
+   advanced: '05',
+   payload: '06',
++  files: '07',
+ };
+ 
+ export const CONFIG_TAB_ICONS: Record<ConfigTabId, ComponentType<IconProps>> = {
+@@ -47,6 +50,7 @@ export const CONFIG_TAB_ICONS: Record<ConfigTabId, ComponentType<IconProps>> = {
+   streaming: IconSatellite,
+   advanced: IconShield,
+   payload: IconCode,
++  files: IconFileText,
+ };
+ 
+ /** 常用 tab 的 6 个字段（原简单模式），渲染源与正典分区共享（fields/sharedFields.tsx）。 */
+@@ -103,6 +107,7 @@ export const SECTION_VALIDATION_FIELDS: Record<VisualSectionId, readonly VisualC
+       'codexLiveMediaRelayICEServers',
+     ],
+     payload: [],
++    files: ['authFileRetentionSeconds'],
+   };
+ 
+ /**
+@@ -179,6 +184,7 @@ export const FIELD_VALUE_KEYS: Record<string, readonly string[]> = {
+   maxRetryCredentials: ['maxRetryCredentials'],
+   maxRetryInterval: ['maxRetryInterval'],
+   authAutoRefreshWorkers: ['authAutoRefreshWorkers'],
++  authFileRetentionSeconds: ['authFileRetentionSeconds'],
+   routingStrategy: ['routingStrategy'],
+   disableImageGeneration: ['disableImageGeneration'],
+   gptImage2BaseModel: ['gptImage2BaseModel'],
+diff --git a/src/features/config/searchIndex.ts b/src/features/config/searchIndex.ts
+index c9c4ad9..ac8c7b7 100644
+--- a/src/features/config/searchIndex.ts
++++ b/src/features/config/searchIndex.ts
+@@ -9,7 +9,7 @@
+ // extra entry anywhere fails CI.
+ 
+ export type VisualSectionId =
+-  'connectivity' | 'network' | 'logging' | 'streaming' | 'advanced' | 'payload';
++  'connectivity' | 'network' | 'logging' | 'streaming' | 'advanced' | 'payload' | 'files';
+ 
+ export interface ConfigFieldSearchEntry {
+   /** Stable anchor id; matches FieldAnchor's `fieldId` and the rendered DOM id. */
+@@ -449,6 +449,14 @@ export const CONFIG_FIELD_SEARCH_INDEX: ConfigFieldSearchEntry[] = [
+     yamlKeys: ['requests', 'tls-handshake-timeout-seconds'],
+     keywords: ['tls', 'handshake', 'timeout', 'utls'],
+   },
++  {
++    fieldId: 'authFileRetentionSeconds',
++    sectionId: 'files',
++    labelKey: L('sections.files.retention'),
++    hintKey: L('sections.files.retention_hint'),
++    yamlKeys: ['oauth', 'auth-file-retention-seconds'],
++    keywords: ['ttl', 'retention'],
++  },
+   {
+     fieldId: 'authAutoRefreshWorkers',
+     sectionId: 'network',
+diff --git a/src/hooks/useVisualConfig.ts b/src/hooks/useVisualConfig.ts
+index 2b9fd92..d90cf02 100644
+--- a/src/hooks/useVisualConfig.ts
++++ b/src/hooks/useVisualConfig.ts
+@@ -334,6 +334,7 @@ export function getVisualConfigValidationErrors(
+     maxRetryCredentials: getIntegerError(values.maxRetryCredentials),
+     maxRetryInterval: getIntegerError(values.maxRetryInterval),
+     authAutoRefreshWorkers: getIntegerError(values.authAutoRefreshWorkers),
++    authFileRetentionSeconds: getNonNegativeIntegerError(values.authFileRetentionSeconds),
+     'streaming.keepaliveSeconds': getIntegerError(values.streaming.keepaliveSeconds),
+     'streaming.bootstrapRetries': getIntegerError(values.streaming.bootstrapRetries),
+     'streaming.nonstreamKeepaliveInterval': getIntegerError(
+@@ -1643,6 +1644,7 @@ function getNextDirtyFields(
+       'disableImageGeneration',
+       'gptImage2BaseModel',
+       'authAutoRefreshWorkers',
++      'authFileRetentionSeconds',
+       'antigravitySignatureCacheEnabled',
+       'antigravitySignatureBypassStrict',
+       'claudeHeaderUserAgent',
+@@ -1932,6 +1934,7 @@ function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
+         ? v8Multimedia?.['gpt-image-2-base-model']
+         : '',
+     authAutoRefreshWorkers: String(v8Oauth?.['auth-auto-refresh-workers'] ?? ''),
++    authFileRetentionSeconds: String(v8Oauth?.['auth-file-retention-seconds'] ?? 0),
+     wsAuth: readConfigBoolean(v8OauthProvidersAistudio?.['ws-auth'], DEFAULT_VISUAL_VALUES.wsAuth),
+     antigravitySensitiveWordsReplace: parseSensitiveWordsReplace(
+       antigravity?.['sensitive-words-replace']
+@@ -2335,6 +2338,13 @@ export function useVisualConfig() {
+         if (dirtyFields.has('gptImage2BaseModel')) {
+           setStringInDoc(doc, ['multimedia', 'gpt-image-2-base-model'], values.gptImage2BaseModel);
+         }
++        if (dirtyFields.has('authFileRetentionSeconds')) {
++          setIntFromStringInDoc(
++            doc,
++            ['oauth', 'auth-file-retention-seconds'],
++            values.authFileRetentionSeconds || '0'
++          );
++        }
+         if (dirtyFields.has('authAutoRefreshWorkers')) {
+           setIntFromStringInDoc(
+             doc,
+diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
+index 4b3f301..1b79f1c 100644
+--- a/src/i18n/locales/en.json
++++ b/src/i18n/locales/en.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "Delete All",
+     "search_empty_title": "No matching files",
+     "search_empty_desc": "Try changing the filters or clearing the search box.",
++    "delete_in": "Auto-delete in {{seconds}} s",
++    "delete_pending": "Deletion pending",
+     "file_size": "Size",
+     "file_modified": "Modified",
+     "card_select": "Select credential {{name}}",
+@@ -1553,6 +1555,11 @@
+           "nonstream_keepalive_hint": "Send blank lines every N seconds for non-streaming responses; 0, a negative integer, or an empty field disables keepalive",
+           "disabled": "Disabled"
+         },
++        "files": {
++          "title": "File settings",
++          "retention": "Auto-delete auth files after (seconds)",
++          "retention_hint": "Measured from first registration. Refreshing credentials keeps the original start time. Set to 0 to disable. Saving permanently deletes overdue files."
++        },
+         "payload": {
+           "title": "Payload Configuration",
+           "default_rules": "Default Rules",
+diff --git a/src/i18n/locales/ko.json b/src/i18n/locales/ko.json
+index 930e81c..be8b3a7 100644
+--- a/src/i18n/locales/ko.json
++++ b/src/i18n/locales/ko.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "모두 삭제",
+     "search_empty_title": "일치하는 파일이 없습니다",
+     "search_empty_desc": "필터를 변경하거나 검색어를 지우고 다시 시도해 보세요.",
++    "delete_in": "{{seconds}}초 후 자동 삭제",
++    "delete_pending": "삭제 대기 중",
+     "file_size": "크기",
+     "file_modified": "수정 일시",
+     "card_select": "{{name}} 자격 증명 선택",
+@@ -1553,6 +1555,11 @@
+           "nonstream_keepalive_hint": "비스트리밍 응답 시 N초마다 빈 줄을 전송합니다. 0, 음의 정수 또는 빈 필드는 keepalive를 비활성화합니다.",
+           "disabled": "비활성화됨"
+         },
++        "files": {
++          "title": "파일 설정",
++          "retention": "인증 파일 자동 삭제 시간(초)",
++          "retention_hint": "최초 등록 시점부터 계산하며 갱신해도 유지됩니다. 0이면 비활성화됩니다. 저장 시 기한이 지난 파일이 영구 삭제됩니다."
++        },
+         "payload": {
+           "title": "페이로드 설정",
+           "default_rules": "기본 규칙",
+diff --git a/src/i18n/locales/ru.json b/src/i18n/locales/ru.json
+index 41c864e..0a77fff 100644
+--- a/src/i18n/locales/ru.json
++++ b/src/i18n/locales/ru.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "Удалить всё",
+     "search_empty_title": "Файлы не найдены",
+     "search_empty_desc": "Попробуйте изменить фильтры или очистить строку поиска.",
++    "delete_in": "Удаление через {{seconds}} с",
++    "delete_pending": "Ожидает удаления",
+     "file_size": "Размер",
+     "file_modified": "Изменён",
+     "card_select": "Выбрать файл авторизации {{name}}",
+@@ -1567,6 +1569,11 @@
+           "nonstream_keepalive_hint": "Отправлять пустые строки каждые N секунд для непотоковых ответов; 0, отрицательное целое число или пустое поле отключает keepalive",
+           "disabled": "Отключено"
+         },
++        "files": {
++          "title": "Настройки файлов",
++          "retention": "Автоудаление файлов авторизации (секунды)",
++          "retention_hint": "Срок отсчитывается с первого добавления и сохраняется при обновлении. 0 отключает удаление. После сохранения просроченные файлы удаляются безвозвратно."
++        },
+         "payload": {
+           "title": "Настройки полезной нагрузки",
+           "default_rules": "Правила по умолчанию",
+diff --git a/src/i18n/locales/tr.json b/src/i18n/locales/tr.json
+index 194beeb..cd85186 100644
+--- a/src/i18n/locales/tr.json
++++ b/src/i18n/locales/tr.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "Tümünü Sil",
+     "search_empty_title": "Eşleşen Dosya Yok",
+     "search_empty_desc": "Süzgeçleri Değiştirmeyi veya Arama Kutusunu Temizlemeyi Dene.",
++    "delete_in": "{{seconds}} sn sonra otomatik silinecek",
++    "delete_pending": "Silinmeyi bekliyor",
+     "file_size": "Boyut",
+     "file_modified": "Değiştirilme",
+     "card_select": "{{name}} Kimlik Bilgisini Seç",
+@@ -1553,6 +1555,11 @@
+           "nonstream_keepalive_hint": "Akış Dışı Yanıtlar için Her N Saniyede Boş Satır Gönder. 0, Negatif Tam Sayı veya Boş Alan Canlı Tutmayı Kapatır",
+           "disabled": "Devre Dışı"
+         },
++        "files": {
++          "title": "Dosya ayarları",
++          "retention": "Kimlik dosyalarını otomatik silme süresi (saniye)",
++          "retention_hint": "Süre ilk eklemede başlar ve yenilemede sıfırlanmaz. Kapatmak için 0 girin. Kaydedince süresi dolan dosyalar kalıcı olarak silinir."
++        },
+         "payload": {
+           "title": "Yük Yapılandırması",
+           "default_rules": "Varsayılan Kurallar",
+diff --git a/src/i18n/locales/vi.json b/src/i18n/locales/vi.json
+index 94aeef2..6b73b20 100644
+--- a/src/i18n/locales/vi.json
++++ b/src/i18n/locales/vi.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "Xóa tất cả",
+     "search_empty_title": "Không có file phù hợp",
+     "search_empty_desc": "Hãy thử đổi bộ lọc hoặc xóa ô tìm kiếm.",
++    "delete_in": "Tự xóa sau {{seconds}} giây",
++    "delete_pending": "Đang chờ xóa",
+     "file_size": "Kích thước",
+     "file_modified": "Đã sửa",
+     "health_status_label": "Sức khỏe",
+@@ -1293,6 +1295,11 @@
+           "nonstream_keepalive_hint": "Gửi dòng trống mỗi N giây cho phản hồi phi stream để tránh timeout nhàn rỗi, đặt 0 hoặc để trống để tắt",
+           "disabled": "Đã tắt"
+         },
++        "files": {
++          "title": "Cấu hình tệp",
++          "retention": "Tự động xóa tệp xác thực sau (giây)",
++          "retention_hint": "Tính từ lần thêm đầu tiên, giữ nguyên khi làm mới. Đặt 0 để tắt. Khi lưu, các tệp quá hạn sẽ bị xóa vĩnh viễn."
++        },
+         "payload": {
+           "title": "Cấu hình Payload",
+           "default_rules": "Quy tắc mặc định",
+diff --git a/src/i18n/locales/zh-CN.json b/src/i18n/locales/zh-CN.json
+index d95b025..7ddf94a 100644
+--- a/src/i18n/locales/zh-CN.json
++++ b/src/i18n/locales/zh-CN.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "删除全部",
+     "search_empty_title": "没有匹配的凭证",
+     "search_empty_desc": "换个关键词，或清除筛选条件。",
++    "delete_in": "{{seconds}} 秒后自动删除",
++    "delete_pending": "等待删除",
+     "file_size": "大小",
+     "file_modified": "修改时间",
+     "card_select": "选择认证文件 {{name}}",
+@@ -1546,6 +1548,11 @@
+           "nonstream_keepalive_hint": "非流式响应时每隔 N 秒发送空行；设置为 0、负整数或留空表示禁用保活",
+           "disabled": "已禁用"
+         },
++        "files": {
++          "title": "文件配置",
++          "retention": "认证文件自动删除时间（秒）",
++          "retention_hint": "从文件首次加入认证列表开始计时，刷新凭证不会重置。0 表示关闭。保存后，已超时的文件将被永久删除。"
++        },
+         "payload": {
+           "title": "Payload 配置",
+           "default_rules": "默认规则",
+diff --git a/src/i18n/locales/zh-TW.json b/src/i18n/locales/zh-TW.json
+index 8aec4f4..aa8872a 100644
+--- a/src/i18n/locales/zh-TW.json
++++ b/src/i18n/locales/zh-TW.json
+@@ -236,6 +236,8 @@
+     "delete_all_button": "刪除全部",
+     "search_empty_title": "沒有符合的憑證",
+     "search_empty_desc": "換個關鍵字，或清除篩選條件。",
++    "delete_in": "{{seconds}} 秒後自動刪除",
++    "delete_pending": "等待刪除",
+     "file_size": "大小",
+     "file_modified": "修改時間",
+     "card_select": "選取驗證檔案 {{name}}",
+@@ -1546,6 +1548,11 @@
+           "nonstream_keepalive_hint": "非串流回應時每隔 N 秒發送空行；設定為 0、負整數或留空表示停用保活",
+           "disabled": "已停用"
+         },
++        "files": {
++          "title": "檔案設定",
++          "retention": "驗證檔案自動刪除時間（秒）",
++          "retention_hint": "從首次加入驗證清單起算，更新憑證不會重設。0 表示停用。儲存後會永久刪除已逾時的檔案。"
++        },
+         "payload": {
+           "title": "Payload 設定",
+           "default_rules": "預設規則",
+diff --git a/src/services/api/authFiles.ts b/src/services/api/authFiles.ts
+index 93c46fb..2ea667b 100644
+--- a/src/services/api/authFiles.ts
++++ b/src/services/api/authFiles.ts
+@@ -297,6 +297,11 @@ const normalizeAuthFileEntry = (
+   observedAt: string | undefined,
+   receivedAtMs: number
+ ): AuthFileEntry => {
++  const deleteAt = normalizeCooldownTimestamp(entry['auto_delete_at']);
++  const deleteAtMs =
++    deleteAt && observedAt
++      ? receivedAtMs + (Date.parse(deleteAt) - Date.parse(observedAt))
++      : undefined;
+   const declaredStatusMessage =
+     typeof entry.statusMessage === 'string' ? entry.statusMessage.trim() : '';
+   const statusMessage = readTextField(entry, 'status_message') || declaredStatusMessage;
+@@ -320,10 +325,13 @@ const normalizeAuthFileEntry = (
+     useSiwc: entry.use_siwc === true,
+     siwcBound: entry.siwc_bound === true,
+     siwcStatus:
+-      entry.siwc_status === 'off' || entry.siwc_status === 'valid' || entry.siwc_status === 'invalid'
++      entry.siwc_status === 'off' ||
++      entry.siwc_status === 'valid' ||
++      entry.siwc_status === 'invalid'
+         ? entry.siwc_status
+         : undefined,
+     siwcExpiresAt: readTextField(entry, 'siwc_expires_at') || undefined,
++    deleteAtMs,
+     cooldownSnapshot: normalizeAuthFileCooldowns(entry.cooldowns, observedAt, receivedAtMs),
+     runtimeOnly: readRuntimeOnlyField(entry),
+     authIndex: normalizeRecentRequestAuthIndex(entry['auth_index'] ?? entry.authIndex),
+@@ -713,8 +721,7 @@ export const authFilesApi = {
+     );
+   },
+ 
+-  deleteOauthModelAlias: (channel: string) =>
+-    updateOauthProviderMap('model-alias', channel),
++  deleteOauthModelAlias: (channel: string) => updateOauthProviderMap('model-alias', channel),
+ 
+   // Get models supported by the credential
+   async getModelsForAuthFile(
+diff --git a/src/types/authFile.ts b/src/types/authFile.ts
+index fdd1111..b12f3c9 100644
+--- a/src/types/authFile.ts
++++ b/src/types/authFile.ts
+@@ -93,6 +93,7 @@ export interface AuthFileItem {
+   recent_requests?: RecentRequestBucket[];
+   recentRequests?: RecentRequestBucket[];
+   /** Absent on older servers. Never interpreted as credential health. */
++  deleteAtMs?: number;
+   cooldownSnapshot?: AuthFileCooldownSnapshot;
+   [key: string]: unknown;
+ }
+diff --git a/src/types/visualConfig.ts b/src/types/visualConfig.ts
+index 6b3c0ff..b87a43b 100644
+--- a/src/types/visualConfig.ts
++++ b/src/types/visualConfig.ts
+@@ -46,6 +46,7 @@ export type VisualConfigFieldPath =
+   | 'maxRetryCredentials'
+   | 'maxRetryInterval'
+   | 'authAutoRefreshWorkers'
++  | 'authFileRetentionSeconds'
+   | 'streaming.keepaliveSeconds'
+   | 'streaming.bootstrapRetries'
+   | 'streaming.nonstreamKeepaliveInterval';
+@@ -228,6 +229,7 @@ export type VisualConfigValues = {
+   disableImageGeneration: DisableImageGenerationMode;
+   gptImage2BaseModel: string;
+   authAutoRefreshWorkers: string;
++  authFileRetentionSeconds: string;
+   /** OAuth-only: oauth.providers.antigravity.antigravity-credits. */
+   quotaAntigravityCredits: boolean;
+   routingSessionAffinityRebindOn: 'any' | 'quota' | 'never';
+@@ -347,6 +349,7 @@ export const DEFAULT_VISUAL_VALUES: VisualConfigValues = {
+   disableImageGeneration: 'false',
+   gptImage2BaseModel: '',
+   authAutoRefreshWorkers: '',
++  authFileRetentionSeconds: '0',
+   quotaAntigravityCredits: false,
+   routingSessionAffinityRebindOn: 'any',
+   routingSessionAffinityRebindOnModels: [],
+diff --git a/tests/configFieldParity.test.ts b/tests/configFieldParity.test.ts
+index 7cae746..7ed8079 100644
+--- a/tests/configFieldParity.test.ts
++++ b/tests/configFieldParity.test.ts
+@@ -15,6 +15,7 @@ import { SectionAdvanced } from '@/features/config/components/sections/SectionAd
+ import { SectionConnectivity } from '@/features/config/components/sections/SectionConnectivity';
+ import { SectionLogging } from '@/features/config/components/sections/SectionLogging';
+ import { SectionNetwork } from '@/features/config/components/sections/SectionNetwork';
++import { SectionFiles } from '@/features/config/components/sections/SectionFiles';
+ import { SectionPayload } from '@/features/config/components/sections/SectionPayload';
+ import { SectionStreaming } from '@/features/config/components/sections/SectionStreaming';
+ import {
+@@ -94,6 +95,7 @@ describe('search hints are explanations the page still renders', () => {
+     logging: SectionLogging,
+     streaming: SectionStreaming,
+     advanced: SectionAdvanced,
++    files: SectionFiles as ComponentType<Record<string, unknown>>,
+     payload: SectionPayload as ComponentType<Record<string, unknown>>,
+   };
+   const markupOf = (sectionId: string) =>
+diff --git a/tests/configOAuthBehaviorUi.test.ts b/tests/configOAuthBehaviorUi.test.ts
+index e84cd46..fc69434 100644
+--- a/tests/configOAuthBehaviorUi.test.ts
++++ b/tests/configOAuthBehaviorUi.test.ts
+@@ -30,8 +30,8 @@ const server = {
+ };
+ 
+ describe('OAuth behavior configuration UI', () => {
+-  test('keeps six canonical tabs and places every addition in its designated section', () => {
+-    expect(CONFIG_SECTION_IDS).toHaveLength(6);
++  test('keeps seven canonical tabs and places every addition in its designated section', () => {
++    expect(CONFIG_SECTION_IDS).toHaveLength(7);
+     const sections: Record<string, string> = {
+       connectivity: render(createElement(SectionConnectivity, props)),
+       network: render(createElement(SectionNetwork, props)),
+diff --git a/tests/configServerUi.test.ts b/tests/configServerUi.test.ts
+index 7d3f06c..61627d0 100644
+--- a/tests/configServerUi.test.ts
++++ b/tests/configServerUi.test.ts
+@@ -32,7 +32,7 @@ const populated = {
+ 
+ describe('server configuration UI', () => {
+   test('keeps nine searchable anchors in connectivity without adding a tab', () => {
+-    expect(CONFIG_SECTION_IDS).toHaveLength(6);
++    expect(CONFIG_SECTION_IDS).toHaveLength(7);
+     expect(extras).toHaveLength(9);
+     expect(extras.map((e) => e.yamlKeys?.join('.'))).not.toContain(
+       'server.discovery.advertise-management'
+diff --git a/tests/configUiState.test.ts b/tests/configUiState.test.ts
+index 1b7339c..142b6d7 100644
+--- a/tests/configUiState.test.ts
++++ b/tests/configUiState.test.ts
+@@ -172,6 +172,7 @@ describe('Antigravity credits UI and search', () => {
+       '04',
+       '05',
+       '06',
++      '07',
+     ]);
+     expect(CONFIG_FIELD_SEARCH_INDEX.some((entry) => String(entry.sectionId) === 'quota')).toBe(
+       false
+diff --git a/tests/visualConfigAdditions.test.ts b/tests/visualConfigAdditions.test.ts
+index 0885548..4b3b22a 100644
+--- a/tests/visualConfigAdditions.test.ts
++++ b/tests/visualConfigAdditions.test.ts
+@@ -40,6 +40,18 @@ api-keys: {codex: [{future: untouched}]}
+ `;
+ 
+ describe('visual config additions', () => {
++  test('auth file retention defaults to disabled and round-trips integer seconds', () => {
++    const yaml = 'oauth: {auth-dir: ./auths}';
++    expect(runVisualConfig(yaml).visualValues.authFileRetentionSeconds).toBe('0');
++    const changed = runVisualConfig(yaml, [{ authFileRetentionSeconds: '8' }]);
++    const output = changed.applyVisualChangesToYaml(yaml);
++    expect(parseDocument(output).getIn(['oauth', 'auth-file-retention-seconds'])).toBe(8);
++    expect(runVisualConfig(output).visualValues.authFileRetentionSeconds).toBe('8');
++    for (const value of ['-1', '1.5']) {
++      expect(errors({ authFileRetentionSeconds: value }).authFileRetentionSeconds).toBeTruthy();
++    }
++  });
++
+   test('Google(SIWG) directs login to the first missing setting until all three are saved', () => {
+     const yaml = 'oauth: {providers: {antigravity: {enabled: true}}}';
+     const firstMissing = (source: string) =>
+diff --git a/tests/visualConfigV8.test.ts b/tests/visualConfigV8.test.ts
+index 7d4a55b..8f62602 100644
+--- a/tests/visualConfigV8.test.ts
++++ b/tests/visualConfigV8.test.ts
+@@ -348,6 +348,7 @@ describe('v8 scalar read/write path parity', () => {
+     'maxRetryCredentials',
+     'maxRetryInterval',
+     'authAutoRefreshWorkers',
++    'authFileRetentionSeconds',
+     'transientErrorCooldownSeconds',
+     'antigravityConnectionPoolMaxIdleConnsPerHost',
+     'codexLiveMediaRelayMaxSessions',

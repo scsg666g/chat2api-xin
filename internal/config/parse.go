@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
@@ -116,6 +118,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.KVStore.ThoughtSignatureTTL = strings.TrimSpace(cfg.KVStore.ThoughtSignatureTTL)
 	cfg.KVStore.SyncMode = strings.ToLower(strings.TrimSpace(cfg.KVStore.SyncMode))
 	cfg.KVStore.SyncInterval = strings.TrimSpace(cfg.KVStore.SyncInterval)
+	if cfg.AuthFileRetentionSeconds < 0 || cfg.AuthFileRetentionSeconds > math.MaxInt64/int64(time.Second) {
+		return nil, fmt.Errorf("oauth.auth-file-retention-seconds must be between 0 and 9223372036")
+	}
 	if errKVStore := cfg.KVStore.Validate(); errKVStore != nil {
 		return nil, errKVStore
 	}
