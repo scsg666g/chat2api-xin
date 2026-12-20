@@ -24,18 +24,18 @@ type imageLookup interface {
 }
 
 type imageReply struct {
-	rules     imagePolicyRules
-	prompt    string
-	stream    chatgpt.ImageReplyText
-	reference bool
-	text      string
-	policy    bool
+	rules           imagePolicyRules
+	prompt          string
+	stream          chatgpt.ImageReplyText
+	reference       bool
+	text            string
+	streamRejection error
 }
 
 func (r imageReply) rejection() error {
 	switch {
-	case r.policy:
-		return chatgpt.ErrImagePolicy
+	case r.streamRejection != nil:
+		return r.streamRejection
 	case imageQuotaDenied(r.text):
 		return errImageQuotaText
 	case imageRefusal(r.text):
@@ -312,6 +312,10 @@ var imageLimitReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:当前|
 // a failure or an offer to make another picture.
 var clarifyImagePrompt = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?(?:我(?:不能|无法|没法)确定你要修改哪个区域[，,。]\s*)?请(?:标明位置|指明(?:需要|要)?修改的区域|补充(?:具体的?)?(?:图片描述|画面描述|提示词|生图描述)|提供(?:更具体的|具体的|详细的)?(?:图片描述|画面描述|生图提示词))|please (?:specify (?:which|the) (?:area|region) to (?:edit|modify)|provide (?:an? )?(?:more detailed )?image (?:description|prompt)))(?:[。！!.,，\s]|$)`)
 
+// A direct question may include Markdown emphasis and examples after the
+// question mark. Don't classify optional suggestions or quoted captions.
+var clarifyImageTheme = regexp.MustCompile(`^(?:请告诉我|请问[，, ]*)(?:这(?:张|幅|组|套|个)(?:素材合集|素材|插画|海报|图片|图像|画面|作品)的)?(?:\*\*)?主题(?:\*\*)?(?:是|应该是)什么(?:\*\*)?[？?]`)
+
 // A generic editing template can also produce a valid image. Require the
 // assistant to ask for the missing edit in its confirmed final reply.
 var clarifyImageEdit = regexp.MustCompile(`^(?:请问[，, ]*)?(?:你|您)?(?:希望|想要?)对(?:这张|该)(?:照片|图片|图像)(?:进行|做|作出)(?:哪些|什么)修改[？?]`)
@@ -412,7 +416,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImageRateLimit
 	case finalImageRefusal(r):
 		err = chatgpt.ErrImagePolicy
-	case !reply.policy && requestsOnlyText(reply.prompt, text):
+	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		err = errTextOnlyPrompt
 	case chatgpt.RequestsImageUpload(text):
 		if reply.reference {
@@ -425,7 +429,7 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImageReference
 	case imageQuestionWidget.MatchString(text):
 		return withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示")
-	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text):
+	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text) || clarifyImageTheme.MatchString(text):
 		err = chatgpt.ErrImagePrompt
 	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.rules.match(r) != "":
 		err = chatgpt.ErrImagePolicy
@@ -450,8 +454,8 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		// An explicit stream refusal may have been deferred while the tool
 		// was active. Give late images priority, but don't retry a refusal
 		// as an ordinary empty poll once the original lookup is exhausted.
-		if reply.policy && len(ids) == 0 && errors.Is(err, chatgpt.ErrImagePollTimeout) && ctx.Err() == nil {
-			err = chatgpt.ErrImagePolicy
+		if reply.streamRejection != nil && len(ids) == 0 && errors.Is(err, chatgpt.ErrImagePollTimeout) && ctx.Err() == nil {
+			err = reply.streamRejection
 		}
 		var final chatgpt.ImageReplyText
 		if err != nil {
@@ -479,6 +483,8 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			state = err.Error()
 		} else if errors.Is(err, chatgpt.ErrImageReference) {
 			state = "模型要求补充或更换参考图"
+		} else if errors.Is(err, chatgpt.ErrImageMessageTooLong) {
+			state = "上游拒绝了过长的生图消息"
 		} else if errors.Is(err, errTextOnlyPrompt) {
 			state = errTextOnlyPrompt.Error()
 		} else if errors.Is(err, chatgpt.ErrImagePrompt) && textOnlyVerdict {
@@ -513,7 +519,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		log.Add("图片查询结束", fields)
 	}()
-	if reply.text != "" || reply.policy {
+	if reply.text != "" || reply.streamRejection != nil {
 		source = "提前查询"
 		ids, err = probe.Check(ctx, false)
 		if ctx.Err() != nil {

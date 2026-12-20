@@ -413,11 +413,11 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("上游连接中断，查询原会话", map[string]any{"position": index})
 			err = nil
 		}
-		// A stream policy signal is terminal unless this same turn already
+		// A stream rejection is terminal unless this same turn already
 		// has an image or an active task. Check once before discarding it.
-		streamPolicy := errors.Is(err, chatgpt.ErrImagePolicy) && conversationID != "" && ctx.Err() == nil
-		if streamPolicy {
-			err = nil
+		var streamRejection error
+		if conversationID != "" && ctx.Err() == nil && (errors.Is(err, chatgpt.ErrImagePolicy) || errors.Is(err, chatgpt.ErrImageMessageTooLong)) {
+			streamRejection, err = err, nil
 		}
 		if err == nil && conversationID == "" {
 			err = chatgpt.ErrImageStream
@@ -434,7 +434,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			timing["conversation_id"] = conversationID
 			callLog.Add("上游对话已结束", timing)
 			var ids []string
-			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, policy: streamPolicy, reference: hasReferenceImages}
+			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, streamRejection: streamRejection, reference: hasReferenceImages}
 			probe := client.ImageProbe(conversationID)
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
@@ -484,6 +484,17 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, false, imageErr
 		}
 		imageErr := newImageError(err)
+		if errors.Is(imageErr.Err, chatgpt.ErrImageMessageTooLong) {
+			total, largest := 0, 0
+			for _, ref := range request.Images {
+				total += len(ref)
+				largest = max(largest, len(ref))
+			}
+			callLog.Add("生图消息过长", map[string]any{
+				"position": index, "prompt_bytes": len(request.Prompt), "image_count": len(request.Images),
+				"image_bytes_total": total, "max_image_bytes": largest, "error_code": imageErr.Code,
+			})
+		}
 		if imageErr.Code == "image_generation_unavailable" || imageErr.Code == "image_reference_unavailable" || imageErr.Code == "invalid_image_reference" {
 			route, model := "web", s.config.DefaultModel
 			if codex {
@@ -620,7 +631,7 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_prompt", Param: "prompt"}
 	case errors.Is(err, errImageQuotaText), errors.Is(err, chatgpt.ErrImageQuota):
 		return &ImageError{Err: err, Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
-	case errors.Is(err, chatgpt.ErrImageInput):
+	case errors.Is(err, chatgpt.ErrImageInput), errors.Is(err, chatgpt.ErrImageMessageTooLong):
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_request"}
 	case errors.Is(err, chatgpt.ErrImagePolicy):
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}

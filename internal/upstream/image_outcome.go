@@ -52,6 +52,9 @@ func imageAssistantError(m map[string]any) error {
 		return nil
 	}
 	text := strings.ToLower(messageText(m))
+	if messageTooLong.MatchString(strings.TrimSpace(text)) {
+		return ErrImageMessageTooLong
+	}
 	if strings.Contains(text, "content_policy_violation") || strings.Contains(text, "content polic") ||
 		strings.Contains(text, "safety policy") || strings.Contains(text, "guardrails") ||
 		(strings.Contains(text, "违反") && (strings.Contains(text, "防护限制") || strings.Contains(text, "内容政策"))) {
@@ -110,7 +113,7 @@ func fourErrorLabel(source string, err error) string {
 		return source + "：内容策略拒绝"
 	case ErrImageCapability:
 		return source + "：图片能力不支持"
-	case ErrImageInput, ErrImageReference, ErrImagePrompt:
+	case ErrImageInput, ErrImageMessageTooLong, ErrImageReference, ErrImagePrompt:
 		return source + "：参数无效"
 	case ErrImageRateLimit, ErrImageQuota:
 		return source + "：请求受限"

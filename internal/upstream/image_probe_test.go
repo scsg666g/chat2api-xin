@@ -23,6 +23,12 @@ func TestPictureStreamSignals(t *testing.T) {
 		{`{"error_code":"invalid_image"}`, ErrImageReference},
 		{`{"type":"error","code":"rate_limit_exceeded"}`, ErrImageRateLimit},
 		{`{"type":"error","error":{"message":"not for logs"}}`, ErrImageStream},
+		{`{"error":"你提交的消息过长，请编辑后重新发送。"}`, ErrImageMessageTooLong},
+		{`{"error":{"message":"你提交的消息过长，请编辑后重新发送。"}}`, ErrImageMessageTooLong},
+		{`{"type":"error","message":"The message you submitted is too long. Please edit it and resubmit."}`, ErrImageMessageTooLong},
+		{`{"error":{"message":"消息过长"},"error_code":"rate_limit_exceeded"}`, ErrImageRateLimit},
+		{`{"message":` + strings.Replace(imageTurnText, "A description of the picture", "你提交的消息过长，请编辑后重新发送。", 1) + `}`, nil},
+		{`{"type":"error","message":"海报上的提示词过长，请更换字体。"}`, ErrImageStream},
 		{`{"type":"progress","error":null}`, nil},
 	} {
 		stream := "data: {\"conversation_id\":\"task\"}\n\ndata: " + tc.event + "\n\ndata: [DONE]\n"

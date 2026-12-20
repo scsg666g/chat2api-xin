@@ -14,15 +14,16 @@ import (
 // Only explicit error signals are terminal. Never use generic assistant text,
 // an unfinished tool message or an unknown status as proof of rejection.
 var (
-	ErrImagePolicy       = errors.New("图片请求被上游内容策略拒绝，请调整提示词或参考图片")
-	ErrImageNotGenerated = errors.New("上游仅返回文字，未生成图片，请明确描述需要生成的图片")
-	ErrImageReference    = errors.New("参考图片无效，请检查格式或重新上传")
-	ErrImagePrompt       = errors.New("图片提示词无效，请检查描述")
-	ErrImageCapability   = errors.New("当前模型不支持请求的图片能力")
-	ErrImageQuota        = errors.New("上游图片额度不足")
-	ErrImageInput        = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
-	ErrImageRateLimit    = errors.New("上游图片请求受限，请稍后重试")
-	ErrImageStream       = errors.New("上游图片任务返回错误，未确认生成结果")
+	ErrImagePolicy         = errors.New("图片请求被上游内容策略拒绝，请调整提示词或参考图片")
+	ErrImageNotGenerated   = errors.New("上游仅返回文字，未生成图片，请明确描述需要生成的图片")
+	ErrImageReference      = errors.New("参考图片无效，请检查格式或重新上传")
+	ErrImagePrompt         = errors.New("图片提示词无效，请检查描述")
+	ErrImageCapability     = errors.New("当前模型不支持请求的图片能力")
+	ErrImageQuota          = errors.New("上游图片额度不足")
+	ErrImageInput          = errors.New("上游拒绝了图片请求参数，请检查输入图片和参数")
+	ErrImageMessageTooLong = errors.New("上游拒绝了过长的生图消息")
+	ErrImageRateLimit      = errors.New("上游图片请求受限，请稍后重试")
+	ErrImageStream         = errors.New("上游图片任务返回错误，未确认生成结果")
 )
 
 func imageSignal(value any) error {
@@ -59,6 +60,21 @@ func imageSignal(value any) error {
 	return nil
 }
 
+// Only read explicit error envelopes, never prompts or ordinary assistant text.
+// A specific policy, quota or rate limit code takes precedence over the wording.
+var messageTooLong = regexp.MustCompile(`(?i)^(?:` +
+	`(?:[你您](?:提交|发送)的)?(?:消息|请求内容|提示词)(?:过长|太长)(?:[，,。 ]*请(?:编辑|精简|缩短)后?(?:重新发送|重新提交|重试))?|` +
+	`(?:(?:the|your) )?(?:message(?: you submitted)?|prompt|input) is too long(?:[., ]+please (?:edit|shorten)(?: it)? and (?:resubmit|try again))?` +
+	`)[。.!！]?$`)
+
+func imageErrorSignal(value any) error {
+	signal := imageSignal(value)
+	if (signal == nil || signal == ErrImageInput) && messageTooLong.MatchString(strings.TrimSpace(ImageErrorText(value))) {
+		return ErrImageMessageTooLong
+	}
+	return signal
+}
+
 // Some upload errors put the code only in a human-readable message.
 var imageParseMessage = regexp.MustCompile(`(?i)^we couldn['’]t process this image\.\s+error code:\s*(?:image_parse_error|invalid_image_format)\.?$`)
 
@@ -81,7 +97,7 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 	if json.Unmarshal([]byte(e.Body), &payload) != nil {
 		payload = e.Body
 	}
-	err := imageSignal(payload)
+	err := imageErrorSignal(payload)
 	if (err == nil || err == ErrImageInput) && imageParseMessage.MatchString(strings.TrimSpace(ImageErrorText(payload))) {
 		return ErrImageReference
 	}
@@ -106,9 +122,10 @@ func ImageRequestError(e *UpstreamHTTPError) error {
 // quoted text, or requests to upload a generated result to another site.
 var requestImageUpload = regexp.MustCompile(`(?i)^(?:` +
 	`(?:(?:很|非常)?抱歉[，,。\s]*)?请(?:先)?(?:重新|再次|再)?上传(?:一下)?` +
-	`(?:(?:需要作为|用于)(?:人物)?身份参考的|用作参考的|作为参考的|需要(?:编辑|重新细化)的|待编辑的|父亲和儿子的)?` +
-	`(?:[一两]张)?(?:清晰的)?(?:你|您)?的?(?:本人|个人|角色|身份参考|参考|原始)?` +
-	`(?:正面(?:或半身)?|半身)?(?:肖像)?(?:照片|原图|参考图|图片|图像)(?:（最好各一张）)?` +
+	`(?:(?:需要作为|用于)(?:人物)?身份参考的|用作参考的|作为参考的|需要(?:参考|编辑|重新细化)的|待编辑的|父亲和儿子的)?` +
+	`(?:[一两二]张)?(?:清晰的)?(?:你|您)?的?(?:本人|个人|人物(?:参考)?|角色|身份参考|参考|原始)?` +
+	`(?:正面(?:或半身)?|半身)?(?:肖像)?(?:照片|原图|参考图|图片|图像)` +
+	`(?:（(?:[\p{Han}、]{0,20}各一张|分别作为[\p{Han}]{1,16}参考)）)?` +
 	`\s*(?:[，,。！!；;]|$)|please (?:first )?(?:re-?)?upload (?:the |a |your )?(?:original |reference )?(?:photo|image)` +
 	`(?: of (?:yourself|your face))?(?: here)?\s*(?:[.,!]|$)|` +
 	`(?:حتماً\s*(?:❤️?)?\s*)?لطفاً یک عکس واضح از چهره‌ی خودت (?:هم )?بفرست(?: تا |[.،!]|$))`)

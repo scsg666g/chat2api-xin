@@ -69,6 +69,7 @@ func TestSmartImageHints(t *testing.T) {
 		{upstream.ErrImageReference, "请上传参考图片。", "缺少参考图"},
 		{upstream.ErrImageReference, "无法读取图片。", "参考图无效"},
 		{upstream.ErrImagePrompt, "请标明位置。", "修改区域"},
+		{upstream.ErrImagePrompt, "请告诉我这张素材合集的**主题是什么？**（例如：花朵。）", "图片主题"},
 		{upstream.ErrImagePrompt, "请补充图片描述。", "提示词"},
 		{upstream.ErrImagePolicy, "请求违反了内容政策。", "安全审核"},
 	} {

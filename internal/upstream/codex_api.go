@@ -97,7 +97,7 @@ func (e *CodexImageError) Error() string { return e.Signal.Error() }
 func (e *CodexImageError) Unwrap() error { return e.Signal }
 
 func codexImageFailure(value map[string]any) error {
-	signal := imageSignal(value)
+	signal := imageErrorSignal(value)
 	if signal == nil {
 		signal = ErrImageStream
 	}

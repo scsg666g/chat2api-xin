@@ -323,7 +323,10 @@ func TestAsync4QuickConfirmation(t *testing.T) {
 				p.settings.Async4QuickConfirm = tc.name != "disabled"
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 5, 5
 				p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 15, 5
-				reply := imageReply{text: "description", reference: true, policy: tc.name == "deferred policy"}
+				reply := imageReply{text: "description", reference: true}
+				if tc.name == "deferred policy" {
+					reply.streamRejection = upstream.ErrImagePolicy
+				}
 				budget := 100 * time.Second
 				switch tc.name {
 				case "no early lookup":
@@ -409,7 +412,10 @@ func TestFourTerminalSignalReplay(t *testing.T) {
 				defer cancel()
 				probe := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings).ImageProbe("edit")
 				log := &CallLog{started: m.started, detail: map[string]any{}}
-				reply := imageReply{text: "test", policy: tc.name == "stream refusal" || tc.name == "late result wins"}
+				reply := imageReply{text: "test"}
+				if tc.name == "stream refusal" || tc.name == "late result wins" {
+					reply.streamRejection = upstream.ErrImagePolicy
+				}
 				ids, err := p.resolveImage(ctx, probe, reply, 0, imageRetry{limit: 3}, log)
 				d := log.events[len(log.events)-1]["detail"].(map[string]any)
 				if tc.name == "stream refusal" && d["error_code"] != "content_policy_violation" {
@@ -441,6 +447,14 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"missing", ask, true, false, 400, "invalid_image_reference"},
 		{"reference", other, true, false, 400, "invalid_image_reference"},
 		{"sent", ask, true, true, 502, "image_reference_unavailable"},
+		{"portrait pair", "请上传两张人物参考照片（左侧人物和右侧人物各一张），我就可以继续创作。", true, false, 400, "invalid_image_reference"},
+		{"portrait pair note", "请上传两张人物照片（分别作为左右两人的身份参考），我会继续创作。", true, false, 400, "invalid_image_reference"},
+		{"missing reference after tool", "请上传需要参考的图片，我就可以继续创作。", true, false, 400, "invalid_image_reference"},
+		{"reference was sent", "请上传需要参考的图片，我就可以继续创作。", true, true, 502, "image_reference_unavailable"},
+		{"reference destination with note", "请上传两张人物照片（左右各一张）到相册。", false, false, 502, "image_not_generated"},
+		{"theme with examples", "请告诉我这张素材合集的**主题是什么？**（例如：花朵、树木。）", false, false, 400, "invalid_image_prompt"},
+		{"theme quote", "图片标题是：请告诉我这张素材合集的主题是什么？", false, false, 502, "image_not_generated"},
+		{"message length caption", "海报文字为：你提交的消息过长，请编辑后重新发送。", false, false, 502, "image_not_generated"},
 		{"two portraits", "请上传父亲和儿子的两张身份参考照片，我会按照指定的风格生成。", true, false, 400, "invalid_image_reference"},
 		{"portrait in parentheses", "请上传父亲和儿子的参考照片（最好各一张）。", true, true, 502, "image_reference_unavailable"},
 		{"portrait", "请上传用于身份参考的本人肖像照片，我就可以按照描述生成。", true, false, 400, "invalid_image_reference"},

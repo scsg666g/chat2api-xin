@@ -228,22 +228,41 @@ func TestRepeatedOpaqueInputFailure(t *testing.T) {
 	})
 }
 
-func TestStreamPolicyStillChecksForAnImage(t *testing.T) {
+func TestStreamRejectionStillChecksForAnImage(t *testing.T) {
 	plan := testImagePlan(t)
 	for _, tc := range []struct {
 		stub  lookupStub
-		want  error
 		polls int
 	}{
-		{lookupStub{}, upstream.ErrImagePolicy, 0},
-		{lookupStub{early: []string{"ready"}}, nil, 0},
-		{lookupStub{active: true, polled: []string{"late"}}, nil, 1},
+		{lookupStub{}, 0},
+		{lookupStub{early: []string{"ready"}}, 0},
+		{lookupStub{active: true, polled: []string{"late"}}, 1},
 	} {
-		m := tc.stub
-		ids, err := plan.resolveImage(plan.generate, &m, imageReply{policy: true}, 0, imageRetry{}, nil)
-		if !errors.Is(err, tc.want) || m.checks != 1 || m.polls != tc.polls || m.rechecks != 0 || (err == nil && len(ids) != 1) {
-			t.Fatal(ids, err, m)
+		for _, signal := range []error{upstream.ErrImagePolicy, upstream.ErrImageMessageTooLong} {
+			m := tc.stub
+			ids, err := plan.resolveImage(plan.generate, &m, imageReply{streamRejection: signal}, 0, imageRetry{}, nil)
+			want := signal
+			if len(m.early)+len(m.polled) > 0 {
+				want = nil
+			}
+			if !errors.Is(err, want) || m.checks != 1 || m.polls != tc.polls || m.rechecks != 0 || (err == nil && len(ids) != 1) {
+				t.Fatal(ids, err, m)
+			}
 		}
+	}
+}
+
+func TestOversizeMessageStopsFirstAttempt(t *testing.T) {
+	plan := testImagePlan(t)
+	calls := 0
+	_, failure := plan.run(1, nil, func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError) {
+		calls++
+		return ImageResult{}, true, newImageError(upstream.ErrImageMessageTooLong)
+	})
+	if calls != 1 || failure == nil || failure.Status != 400 || failure.Code != "invalid_image_request" ||
+		plan.outcome.invalid != 1 || plan.outcome.failed != 0 || imageRetryable(failure) ||
+		failure.PublicMessage() != "提交的消息过长，请精简提示词或减少参考图片后重试" {
+		t.Fatal(calls, failure, plan.outcome)
 	}
 }
 

@@ -193,16 +193,16 @@ func readConversationStream(reader io.Reader, delta func(string) error, requireT
 					return conversationID, messageID, signal
 				}
 			}
-			for _, key := range []string{"error", "error_code"} {
-				if err := imageSignal(event[key]); err != nil {
-					return conversationID, messageID, err
-				}
-			}
 			if eventType == "error" {
-				if err := imageSignal(event); err != nil {
+				if err := imageErrorSignal(event); err != nil {
 					return conversationID, messageID, err
 				}
 				return conversationID, messageID, ErrImageStream
+			}
+			if event["error"] != nil || event["error_code"] != nil {
+				if err := imageErrorSignal(map[string]any{"error": event["error"], "error_code": event["error_code"]}); err != nil {
+					return conversationID, messageID, err
+				}
 			}
 		}
 		text := current

@@ -134,6 +134,8 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 			return "请明确描述需要修改的图片区域。", "智能分类 · 修改区域"
 		case clarifyImageEdit.MatchString(text):
 			return "请说明希望对图片进行哪些修改。", "智能分类 · 修改要求"
+		case clarifyImageTheme.MatchString(text):
+			return "请补充需要生成的图片主题后重新提交。", "智能分类 · 图片主题"
 		default:
 			return "请补充具体的画面描述或修改要求后重新提交。", "智能分类 · 提示词"
 		}
@@ -161,6 +163,9 @@ func (e *ImageError) defaultMessage() string {
 	case "image_capability_mismatch":
 		return "当前模型不支持请求的图片能力"
 	case "invalid_image_request":
+		if errors.Is(e.Err, upstream.ErrImageMessageTooLong) {
+			return "提交的消息过长，请精简提示词或减少参考图片后重试"
+		}
 		return "图片请求参数无效，请检查参考图片及请求参数"
 	case "image_generation_unavailable":
 		return "当前会话暂时无法生成或编辑图片"
