@@ -211,6 +211,50 @@ func TestImageInputErrorsStop(t *testing.T) {
 	}
 }
 
+func TestImageFileLimitStopsAtFirstResponse(t *testing.T) {
+	const body = `{"detail":[{"msg":"Value error, Too many files, a maximum of 20 is allowed","input":"private"}]}`
+	for _, refs := range []int{21, 20, 0} {
+		plan := testImagePlan(t)
+		calls := 0
+		fields := map[string]any{}
+		_, failure := plan.run(1, nil, func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError) {
+			calls++
+			raw := &upstream.UpstreamHTTPError{StatusCode: 422, Body: body}
+			return ImageResult{}, true, newImageError(classifyImageFileLimit(raw, refs, fields))
+		})
+		if calls != 1 || failure == nil || imageRetryable(failure) || fields["file_limit"] != 20 || fields["reference_count"] != refs {
+			t.Fatal(refs, calls, failure, fields)
+		}
+		if refs == 21 {
+			if failure.Status != 400 || failure.Code != "invalid_image_request" || failure.Param != "image" ||
+				plan.outcome.invalid != 1 || plan.outcome.failed != 0 ||
+				failure.PublicMessage() != "输入文件数量超过限制，最多允许20个文件，请减少文件数量后重试。" {
+				t.Fatal(failure, plan.outcome)
+			}
+		} else if failure.Status != 502 || plan.outcome.invalid != 0 || plan.outcome.failed != 1 {
+			t.Fatal(failure, plan.outcome)
+		}
+	}
+}
+
+func TestImageFileLimitRequiresExplicitHTTPError(t *testing.T) {
+	const msg = "Too many files, a maximum of 8 is allowed."
+	for _, err := range []error{
+		errors.New(msg),
+		&upstream.UpstreamHTTPError{StatusCode: 503, Body: msg},
+		&upstream.UpstreamHTTPError{StatusCode: 422, Body: `{"input":"` + msg + `","detail":"unexpected"}`},
+		&upstream.UpstreamHTTPError{StatusCode: 422, Body: "caption: " + msg},
+	} {
+		if got := classifyImageFileLimit(err, 30, nil); got != err {
+			t.Fatal(got)
+		}
+	}
+	raw := &upstream.UpstreamHTTPError{StatusCode: 422, Body: msg}
+	if e := newImageError(classifyImageFileLimit(raw, 9, map[string]any{})); e.Status != 400 {
+		t.Fatal(e)
+	}
+}
+
 func TestRepeatedOpaqueInputFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, tc := range []struct{ status, calls int }{{400, 2}, {422, 2}, {503, 4}} {
@@ -218,7 +262,8 @@ func TestRepeatedOpaqueInputFailure(t *testing.T) {
 			calls := 0
 			_, err := p.run(1, nil, func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError) {
 				calls++
-				e := newImageError(&upstream.UpstreamHTTPError{Context: "/backend-api/f/conversation", StatusCode: tc.status, Body: "unexpected"})
+				raw := &upstream.UpstreamHTTPError{Context: "/backend-api/f/conversation", StatusCode: tc.status, Body: "unexpected"}
+				e := newImageError(classifyImageFileLimit(raw, 21, map[string]any{}))
 				return ImageResult{}, imageRetryable(e), e
 			})
 			if err == nil || calls != tc.calls {

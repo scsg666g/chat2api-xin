@@ -365,11 +365,13 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 					err = withBusinessReply(failure.Signal, failure.Message)
 				}
 			}
-			fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": newImageError(err).Code}
+			fields := map[string]any{"position": index, "generation_round": retry.number + 1}
 			if stream.Assistant && errors.Is(err, chatgpt.ErrImagePolicy) {
 				reply.logPolicySource(fields, stream)
 			}
 			p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
+			err = classifyImageFileLimit(err, len(request.Images), fields)
+			fields["error_code"] = newImageError(err).Code
 			callLog.Add("Codex 图片生成失败", fields)
 		}
 	} else {
@@ -424,9 +426,10 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		if err != nil {
 			err = withStreamReply(err, stream)
-			timing["error_code"] = newImageError(err).Code
 			timing["generation_round"] = retry.number + 1
 			p.recordImageReplies(timing, err, chatgpt.ImageReplyText{}, stream)
+			err = classifyImageFileLimit(err, len(request.Images), timing)
+			timing["error_code"] = newImageError(err).Code
 			callLog.Add("上游对话失败", timing)
 		}
 		if err == nil {
@@ -665,7 +668,7 @@ func imageRetryable(err *ImageError) bool {
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
-		"image_generation_unavailable", "image_reference_unavailable",
+		"image_generation_unavailable", "image_reference_unavailable", "image_file_limit_mismatch",
 		"invalid_image_request", "image_not_generated", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
 		return false
 	default:

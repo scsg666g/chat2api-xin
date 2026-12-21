@@ -2,8 +2,11 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -11,6 +14,32 @@ import (
 )
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
+
+var fileLimitMessage = regexp.MustCompile(`(?i)^(?:value error,\s*)?too many files,\s*a maximum of ([1-9][0-9]{0,5}) is allowed[.!]?$`)
+
+// Only a submission error can establish a file limit. Do not infer one
+// from a prompt, an assistant reply, the output count or an opaque 422.
+func classifyImageFileLimit(err error, references int, fields map[string]any) error {
+	var h *upstream.UpstreamHTTPError
+	if !errors.As(err, &h) || h.StatusCode != http.StatusUnprocessableEntity {
+		return err
+	}
+	match := fileLimitMessage.FindStringSubmatch(strings.TrimSpace(imageReplyBody(h.Body)))
+	if match == nil {
+		return err
+	}
+	limit, _ := strconv.Atoi(match[1]) // at most six decimal digits
+	fields["reference_count"], fields["file_limit"] = references, limit
+	if references <= limit {
+		// The upstream may have counted additional files. Repeating the
+		// submission won't help, but the caller's input is not at fault.
+		return &ImageError{Status: 502, Type: "server_error", Code: "image_file_limit_mismatch",
+			Err: errors.New("上游报告文件数量超限，参考图数量未超限")}
+	}
+	hint := fmt.Sprintf("输入文件数量超过限制，最多允许%d个文件，请减少文件数量后重试。", limit)
+	return &ImageError{Status: 400, Type: "invalid_request_error", Code: "invalid_image_request",
+		Param: "image", Err: errors.New(hint), inputHint: hint}
+}
 
 // Preserve the upstream cause for retry decisions and diagnostic summaries.
 type imageReplyError struct {
