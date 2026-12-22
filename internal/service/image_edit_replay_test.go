@@ -35,9 +35,44 @@ func (m *editReplay) Do(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(m.snapshot(time.Since(m.started))))}, nil
 }
 
+func TestRepeatedFinalTextWaitReplay(t *testing.T) {
+	const advice = `{"messages":[{"author":{"role":"assistant"},"status":"finished_successfully","content":{"content_type":"code"}},{"id":"answer","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["我建议这次不要只是在原提示词上增加几个动作词，而是重新调整整个20秒的视频节奏。"]}}]}`
+	const image = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://late","metadata":{"generation":true}}]}}]}`
+	for _, late := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			p := adaptivePlan(t)
+			p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 2, 2
+			p.settings.PollTimeoutSeconds = 15
+			p.settings.PollRecheck, p.settings.LogReplies = false, false
+			m := &editReplay{started: time.Now(), snapshot: func(elapsed time.Duration) string {
+				if late && elapsed >= 8*time.Second {
+					return image
+				}
+				return advice
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			ids, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{}, 0, imageRetry{}, log)
+			d := log.events[len(log.events)-1]["detail"].(map[string]any)
+			if d["upstream_replies"] != nil {
+				t.Fatal("diagnostics enabled reply logging")
+			}
+			if late {
+				if err != nil || len(ids) != 1 || ids[0] != "late" || m.reads != 4 ||
+					d["text_wait_reads"] != 3 || d["text_wait_ms"] != int64(4000) || d["text_wait_result"] != "后续查询发现图片" {
+					t.Fatal(ids, err, m.reads, d)
+				}
+			} else if !errors.Is(err, upstream.ErrImagePollTimeout) || time.Since(m.started) != 17*time.Second || m.reads != 8 ||
+				d["text_wait_reads"] != 8 || d["text_wait_ms"] != int64(14000) || d["text_wait_result"] != "本轮轮询超时" {
+				t.Fatal(err, m.reads, d)
+			}
+		})
+	}
+}
+
 func TestImageTimeoutDiagnosticEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, reference := range []bool{false, true} {
+		for _, references := range []int{0, 1} {
 			p := adaptivePlan(t)
 			p.settings.PollInitialWaitSeconds = 5
 			p.settings.PollIntervalSeconds = 5
@@ -52,7 +87,7 @@ func TestImageTimeoutDiagnosticEvent(t *testing.T) {
 			}}
 			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 			log := &CallLog{started: m.started, detail: map[string]any{}}
-			_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", reference: reference}, 0, imageRetry{limit: 3}, log)
+			_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: "description", references: references}, 0, imageRetry{limit: 3}, log)
 			stop()
 			if !errors.Is(err, upstream.ErrImagePollTimeout) {
 				t.Fatal(err)
@@ -62,7 +97,7 @@ func TestImageTimeoutDiagnosticEvent(t *testing.T) {
 			if last["message"] != "图片查询结束" || d["error_code"] != "image_poll_timeout" || d["async_changes"] != 1 || d["async_type"] != "object" || d["last_message_role"] != "assistant" || d["async_value"] != "state=未识别（已隐藏）" || d["timeout_processing"] != false {
 				t.Fatal(d)
 			}
-			if (d["edit_confirmation"] != nil) != reference {
+			if (d["edit_confirmation"] != nil) != (references > 0) {
 				t.Fatal("changed recheck policy", d)
 			}
 		}
@@ -214,8 +249,11 @@ func TestEditRecovery(t *testing.T) {
 				case englishReply:
 					hint = english
 				}
-				reference := tc.name != "no_reference" && tc.name != "prompt_refusal"
-				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: hint, reference: reference}, 0, imageRetry{limit: 3}, log)
+				references := 1
+				if tc.name == "no_reference" || tc.name == "prompt_refusal" {
+					references = 0
+				}
+				ids, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: hint, references: references}, 0, imageRetry{limit: 3}, log)
 				textRefusals := map[string]string{
 					"visible_refusal": imageEditRefusal, "explicit_reason": reason,
 					"direct_edit": directEdit, "person_edit": personEdit,
@@ -323,7 +361,7 @@ func TestAsync4QuickConfirmation(t *testing.T) {
 				p.settings.Async4QuickConfirm = tc.name != "disabled"
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 5, 5
 				p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 15, 5
-				reply := imageReply{text: "description", reference: true}
+				reply := imageReply{text: "description", references: 1}
 				if tc.name == "deferred policy" {
 					reply.streamRejection = upstream.ErrImagePolicy
 				}
@@ -445,9 +483,25 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		code                 string
 	}{
 		{"missing", ask, true, false, 400, "invalid_image_reference"},
+		{"missing second", "请再上传第二张目标人脸照片，我收到后就可以进行人脸替换。", false, true, 400, "invalid_image_reference"},
+		{"couple", "请上传情侣合照作为参考图片，我就可以继续。", false, false, 400, "invalid_image_reference"},
+		{"pair", "请上传包含两人的参考照片。", false, false, 400, "invalid_image_reference"},
+		{"ru missing", "Пожалуйста, загрузите своё фото. Я превращу его в портрет.", false, false, 400, "invalid_image_reference"},
+		{"fa second", "لطفاً عکس دوم (میمی که می‌خواهی با این دختر مقایسه کنی) را هم بفرست تا هر دو را در یک تصویر قرار دهم.", false, true, 400, "invalid_image_reference"},
+		{"fa personal", "حتماً ❤️ لطفاً عکس خودت رو هم آپلود کن تا هر دو عکس رو کنار هم در یک تصویر طبیعی و زیبا قرار دهم.", false, false, 400, "invalid_image_reference"},
+		{"video", "请再上传视频，或提供视频中人物的清晰截图。我需要参考其中的准确发色和项链款式。", false, false, 400, "invalid_image_reference"},
+		{"first document", "请先上传**第一份文档**（Word、PDF 或图片均可）。", false, false, 400, "invalid_image_prompt"},
+		{"document screenshot", "请上传第一份文档（Word、PDF 或图片均可）。", false, true, 502, "image_reference_unavailable"},
+		{"second document", "请上传**第二份文档**（Word、PDF 或图片均可）。目前收到的只有第一张海报背景参考图。", false, true, 400, "invalid_image_prompt"},
+		{"scene", "可以使用这三张图片制作电影级写实合成图。请告诉我希望三张参考图中的人物以什么场景和方式出现在同一张图片中？", false, true, 400, "invalid_image_prompt"},
+		{"optional document", "如果需要，请上传第一份文档。", false, false, 502, "image_not_generated"},
+		{"document destination", "请上传**第二份文档**到网盘。", false, false, 502, "image_not_generated"},
+		{"quoted second", "请在画面写上“请再上传第二张目标人脸照片”。", false, false, 502, "image_not_generated"},
 		{"reference", other, true, false, 400, "invalid_image_reference"},
 		{"sent", ask, true, true, 502, "image_reference_unavailable"},
 		{"portrait pair", "请上传两张人物参考照片（左侧人物和右侧人物各一张），我就可以继续创作。", true, false, 400, "invalid_image_reference"},
+		{"one of two portraits", "请上传两张人物参考照片（左侧人物和右侧人物各一张），我就可以继续创作。", true, true, 400, "invalid_image_reference"},
+		{"one of two en", "Please upload two reference photos.", false, true, 400, "invalid_image_reference"},
 		{"portrait pair note", "请上传两张人物照片（分别作为左右两人的身份参考），我会继续创作。", true, false, 400, "invalid_image_reference"},
 		{"missing reference after tool", "请上传需要参考的图片，我就可以继续创作。", true, false, 400, "invalid_image_reference"},
 		{"reference was sent", "请上传需要参考的图片，我就可以继续创作。", true, true, 502, "image_reference_unavailable"},
@@ -497,6 +551,15 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"tool after text", ask, true, false, 200, ""},
 		{"unavailable with apology", "抱歉，我目前无法在此聊天中直接生成或编辑图片。不过，你提供的两张参考图和完整要求已经足够明确。", false, true, 400, "content_policy_violation"},
 		{"unavailable", "我目前无法在此聊天中直接生成或编辑图片。", false, true, 502, "image_generation_unavailable"},
+		{"zh traditional", "目前無法在此對話中直接生成圖片。", false, false, 502, "image_generation_unavailable"},
+		{"zh traditional edit", "目前這個對話無法直接生成或編輯圖片。", false, true, 502, "image_generation_unavailable"},
+		{"ru edit", "Я не могу непосредственно отредактировать изображение в этом чате. Могу подготовить точный промпт.", false, true, 502, "image_generation_unavailable"},
+		{"fa edit", "متأسفانه امکان ویرایش مستقیم عکس در این چت رو ندارم. ❤️", false, true, 502, "image_generation_unavailable"},
+		{"id edit", "Maaf, saya belum bisa mengedit atau menghasilkan gambar langsung di chat ini.", false, false, 502, "image_generation_unavailable"},
+		{"ja generation", "申し訳ありませんが、このチャットでは画像を直接生成できません。", false, false, 502, "image_generation_unavailable"},
+		{"ja prompt offer", "このチャットでは画像を直接生成できませんが、構図や雰囲気を忠実に再現するための画像生成プロンプトなら作成できます。", false, false, 502, "image_generation_unavailable"},
+		{"ja question", "このチャットでは画像を直接生成できませんか？", false, false, 502, "image_not_generated"},
+		{"id conditional", "Maaf, saya belum bisa mengedit gambar langsung di chat ini tanpa foto.", false, false, 502, "image_not_generated"},
 		{"ru unavailable edit", "Я не могу непосредственно редактировать или создавать изображения в этом чате. Могу подготовить точный промпт для изменения исходного фото.", false, true, 502, "image_generation_unavailable"},
 		{"ru unavailable generation", "Извините, в этом чате я не могу генерировать изображения.", false, false, 502, "image_generation_unavailable"},
 		{"ru missing input", "Я не могу редактировать изображения в этом чате без исходного фото. Пришлите фото.", false, false, 502, "image_not_generated"},
@@ -553,7 +616,11 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 				}}
 				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 				log := &CallLog{started: start, detail: map[string]any{}}
-				ids, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{reference: tc.reference, text: tc.answer}, 0, imageRetry{limit: 3}, log)
+				reply := imageReply{text: tc.answer}
+				if tc.reference {
+					reply.references = 1
+				}
+				ids, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), reply, 0, imageRetry{limit: 3}, log)
 				if tc.status == 200 {
 					if err != nil || len(ids) != 1 || ids[0] != "output" {
 						t.Fatalf("late image lost: %v %v", ids, err)

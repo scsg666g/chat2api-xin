@@ -24,6 +24,7 @@ type imageObservation struct {
 	fourPending bool
 	finalError  bool
 	textKey     [sha256.Size]byte
+	waitKey     [sha256.Size]byte // diagnostics only; never confirms a verdict
 }
 
 func imageRole(m map[string]any) string {
@@ -318,13 +319,21 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		text := finalImageText(last)
 		out.deferred = !out.imageTask && out.info.role == "assistant" &&
 			(!out.task || out.info.tool == "finished_successfully") && ImageGenerationDeferred(text)
-		if out.task && (uncertainTool || out.info.role != "assistant" || !(RequestsImageUpload(text) || out.deferred) ||
-			detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true) {
+		uncertain := uncertainTool || out.info.role != "assistant" ||
+			detail["error"] != nil || detail["error_code"] != nil || detail["is_error"] == true
+		if out.task && uncertain {
 			return out
 		}
 		if text != "" {
 			id, _ := last["id"].(string)
-			out.textKey = sha256.Sum256([]byte(id + "\x00" + text))
+			key := sha256.Sum256([]byte(id + "\x00" + text))
+			if !uncertain && !out.imageTask {
+				out.waitKey = key
+			}
+			if out.task && !RequestsImageUpload(text) && !out.deferred {
+				return out
+			}
+			out.textKey = key
 			out.state = "纯文字回复待确认"
 		}
 	}

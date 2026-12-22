@@ -354,7 +354,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		} else {
 			var stream chatgpt.ImageReplyText
 			var failure *chatgpt.CodexImageError
-			reply := imageReply{prompt: request.Prompt, reference: hasReferenceImages, rules: p.policyRules()}
+			reply := imageReply{prompt: request.Prompt, references: len(request.Images), rules: p.policyRules()}
 			if errors.As(err, &failure) {
 				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
 				if failure.Assistant {
@@ -437,7 +437,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			timing["conversation_id"] = conversationID
 			callLog.Add("上游对话已结束", timing)
 			var ids []string
-			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, streamRejection: streamRejection, reference: hasReferenceImages}
+			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, streamRejection: streamRejection, references: len(request.Images)}
 			probe := client.ImageProbe(conversationID)
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {

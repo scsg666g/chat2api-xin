@@ -151,14 +151,32 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 			return "本次仅返回了文字，未生成图片。请明确描述需要生成的画面后重试。", "智能分类 · 仅返回文字"
 		}
 	case "invalid_image_reference":
-		if upstream.RequestsImageUpload(text) {
+		switch requestedMaterial(text) {
+		case secondPhoto:
+			return "请同时上传两张参考图片，并说明各自的用途。", "智能分类 · 缺少第二张参考图"
+		case videoFrame:
+			return "请从视频中截取清晰的人物画面，作为参考图片上传。", "智能分类 · 缺少视频截图"
+		case photo:
 			return "请提供需要编辑或用于参考的图片。", "智能分类 · 缺少参考图"
 		}
 		return "无法使用参考图片，请检查图片格式或重新上传。", "智能分类 · 参考图无效"
+	case "image_generation_unavailable":
+		return "当前会话暂时无法生成或编辑图片，请稍后重试。", "智能分类 · 生图能力不可用"
+	case "image_reference_unavailable":
+		if requestedMaterial(text).isDocument() {
+			return "已收到参考图片，但未能确认所需文档内容。请将关键文字粘贴到提示词中。", "智能分类 · 文档内容未识别"
+		}
+		return "已收到参考图片，但本次未能使用。请稍后重试或重新上传清晰的原图。", "智能分类 · 参考图未识别"
 	case "invalid_image_prompt":
-		switch {
+		switch material := requestedMaterial(text); {
 		case errors.Is(e.Err, errTextOnlyPrompt):
 			return e.defaultMessage(), "智能分类 · 仅要求文字"
+		case material == secondDocument:
+			return "请在提示词中补充第二份文档的文字，或上传对应页面的清晰截图。", "智能分类 · 缺少第二份文档"
+		case material == document:
+			return "请将文档中的关键文字粘贴到提示词中，或上传对应页面的清晰截图。", "智能分类 · 缺少文档"
+		case clarifyImageScene.MatchString(text):
+			return "请说明参考图中的人物应如何同框，包括场景、位置或互动方式。", "智能分类 · 合成场景"
 		case editAreaHint.MatchString(text):
 			return "请明确描述需要修改的图片区域。", "智能分类 · 修改区域"
 		case clarifyImageEdit.MatchString(text):

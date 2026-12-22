@@ -27,7 +27,7 @@ type imageReply struct {
 	rules           imagePolicyRules
 	prompt          string
 	stream          chatgpt.ImageReplyText
-	reference       bool
+	references      int
 	text            string
 	streamRejection error
 }
@@ -240,9 +240,9 @@ var unavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?我(
 
 // Require both the chat scope and a complete capability statement. A trailing
 // condition such as "без исходного фото" only describes missing input.
-const russianImageAction = `(?:редактировать|создавать|генерировать)`
+const russianImageAction = `(?:отредактировать|редактировать|создавать|генерировать)`
 const russianImageInability = `я\s+не\s+могу\s+(?:(?:непосредственно|напрямую)\s+)?` +
-	russianImageAction + `(?:\s+(?:или|и)\s+` + russianImageAction + `)?\s+(?:изображения|фото|фотографии|картинки)`
+	russianImageAction + `(?:\s+(?:или|и)\s+` + russianImageAction + `)?\s+(?:изображени[ея]|фото|фотографии|картинки)`
 
 var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извините|простите)[,!]?\s+)?(?:` +
 	russianImageInability + `\s+в этом чате|в этом чате\s+` + russianImageInability + `)(?:[.!…]|$)`)
@@ -262,7 +262,7 @@ func imageRefusalSource(r chatgpt.ImageReplyText) string {
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || russianPassportRefusal.MatchString(text) ||
-		englishImageRefusal.MatchString(text) {
+		englishImageRefusal.MatchString(text) || multilingualEditRefusal(text) {
 		return "已确认的模型文字拒绝"
 	}
 	if !r.IsError && strings.Contains(text, "抱歉") && !imageLimitReply.MatchString(text) {
@@ -409,7 +409,7 @@ func (reply imageReply) logPolicySource(fields map[string]any, r chatgpt.ImageRe
 }
 
 func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText, err error) error {
-	switch {
+	switch material := requestedMaterial(text); {
 	case imageQuotaDenied(text):
 		return errImageQuotaText
 	case imageLimitReply.MatchString(text):
@@ -418,18 +418,15 @@ func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText,
 		err = chatgpt.ErrImagePolicy
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		err = errTextOnlyPrompt
-	case chatgpt.RequestsImageUpload(text):
-		if reply.reference {
-			return errReferenceUnavailable
-		}
-		return chatgpt.ErrImageReference
-	case unavailableImageReply.MatchString(text) || russianUnavailableImageReply.MatchString(text):
+	case unavailableImageReply.MatchString(text) || russianUnavailableImageReply.MatchString(text) || chatImageUnavailable.MatchString(text):
 		return errImageUnavailable
+	case material != noMaterial:
+		return material.verdict(reply.references)
 	case badReferenceReply.MatchString(text):
 		err = chatgpt.ErrImageReference
 	case imageQuestionWidget.MatchString(text):
 		return withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示")
-	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text) || clarifyImageTheme.MatchString(text):
+	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text) || clarifyImageTheme.MatchString(text) || clarifyImageScene.MatchString(text):
 		err = chatgpt.ErrImagePrompt
 	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.rules.match(r) != "":
 		err = chatgpt.ErrImagePolicy
@@ -489,6 +486,9 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			state = errTextOnlyPrompt.Error()
 		} else if errors.Is(err, chatgpt.ErrImagePrompt) && textOnlyVerdict {
 			state = "模型要求补充提示词"
+			if requestedMaterial(final.Text).isDocument() {
+				state = "模型要求补充文档内容"
+			}
 		}
 		fields := map[string]any{
 			"position": index, "generation_round": retry.number + 1,
@@ -566,7 +566,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 	timeout := errors.Is(err, chatgpt.ErrImagePollTimeout)
 	// Edits can expose the final text before the image task appears. Only
 	// reconsider a fast text verdict on the first round, never an explicit error.
-	edit := reply.reference && retry.number == 0 && p.settings.AdaptivePoll &&
+	edit := reply.references > 0 && retry.number == 0 && p.settings.AdaptivePoll &&
 		p.settings.PollRecheck && p.settings.ActivePollExtend > 0
 	textOnly := edit && errors.Is(err, chatgpt.ErrImageNotGenerated) && time.Since(start) < 5*time.Second
 	// After transport retries have run out, allow at most one single-shot GET.

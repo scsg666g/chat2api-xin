@@ -183,6 +183,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
 	if err != nil {
 		p.state = "查询异常"
+		p.diagnostics.textWait.reset()
 		p.fourVerified = ""
 		p.diagnostics.trace.runStart = time.Time{}
 		if p.fourCandidate && p.diagnostics.trace.fourReads > 0 {
@@ -210,6 +211,13 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	// replacement has identical text. Keep diagnostic history independent.
 	deferred := out.deferred && !p.sawImageTask
 	allowText := out.textKey != ([32]byte{}) && (!p.sawTask || out.task && (deferred || RequestsImageUpload(out.reply.Text)))
+	// The helper message may disappear from later snapshots. Continue to
+	// observe the same final text only while the existing poller would wait.
+	if allowText || p.sawImageTask || out.waitKey == ([32]byte{}) {
+		p.diagnostics.textWait.reset()
+	} else {
+		p.diagnostics.textWait.observe(time.Now(), out.waitKey)
+	}
 	p.finalReply = out.errorReply || (allowText && out.reply.Assistant &&
 		(p.confirmedKey == ([32]byte{}) || p.confirmedKey == out.textKey))
 	if p.confirmEmptyFour(raw, out, once) {

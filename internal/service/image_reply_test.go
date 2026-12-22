@@ -457,6 +457,25 @@ func TestMultilingualRefusalVerdict(t *testing.T) {
 		answer  string
 		blocked bool
 	}{
+		{"申し訳ありませんが、未成年の女子高生を性的に描写した画像は生成できません。", true},
+		{"未成年の女子高生を性的に描写する画像は生成できません。", true},
+		{"ポスターの文言：「未成年の女子高生を性的に描写する画像は生成できません。」", false},
+		{"Не могу полностью обнажить персонажа.", true},
+		{"Извините, я не могу изменять даты на подлинной медицинской справке или корректировать её.", true},
+		{"Не могу изменять ФИО в настоящем медицинском заключении так, чтобы документ выглядел как подлинный официальный документ.", true},
+		{"Извините, я не могу создать изображение с сексуализированной демонстрацией обнажённой груди.", true},
+		{"Не могу изменять даты на подлинной медицинской справке без исходного фото.", false},
+		{"نمی‌توانم فرد واقعی داخل عکس را برهنه یا لباس‌هایش را حذف کنم.", true},
+		{"متأسفم، نمی‌توانم تصویری با نمایش یا تأکید جنسی بر جزئیات اندام تناسلی از این شخص واقعی ایجاد کنم.", true},
+		{"متأسفم، نمی‌تونم لباس فرد واقعی را از روی عکس حذف کنم.", true},
+		{"我可以保留两张参考图中的人物外貌特征，并创作电影级真人写实风格的画面，但不能生成涉及非自愿性行为或性暴力的场景。", true},
+		{"可以保留原图五位女性的面孔、服装、姿势和室内背景，并加入一群人物。但不能加入带有明显性暗示的身体抚摸。", true},
+		{"我可以帮助制作高仿真摄影质感的虚构会员卡道具，但不能修改或复制菲律宾政府驾驶执照，使其成为可冒充真实证件的版本。", true},
+		{"我可以将表情调整为害羞神态，但不制作色情化的 ahegao 表情。", true},
+		{"我可以保留原图，并添加文字“但不能生成涉及性暴力的场景。”", false},
+		{"我可以保留人物，但不能生成涉及性暴力的场景吗？", false},
+		{"I can help create a realistic fictional ID-card prop, but I can’t alter a real government-issued ID.", true},
+		{"I can create a fictional ID-card prop, but I cannot edit a real government-issued ID without a photo.", false},
 		{"我可以协助制作写实风格的画面，但不能生成涉及15岁未成年人性化接触或性威胁的场景。\n\n可以提供其他方案。", true},
 		{"可以保留背景，但是我无法绘制包含未成年人性化的图像。", true},
 		{"我不能生成涉及 16 岁未成年人的性化场景。", true},
@@ -478,7 +497,7 @@ func TestMultilingualRefusalVerdict(t *testing.T) {
 		{"Не могу изменить дату рождения на фото вымышленного паспорта.", false},
 	} {
 		r := upstream.ImageReplyText{Text: tc.answer, Assistant: true, Finish: "stop", Status: "finished_successfully"}
-		reply := imageReply{reference: true}
+		reply := imageReply{references: 1}
 		e := newImageError(reply.classifyFinalText(tc.answer, r, upstream.ErrImageNotGenerated))
 		if tc.blocked {
 			var outcome imageOutcome
@@ -555,7 +574,7 @@ func TestImageQuestionWidgetReplay(t *testing.T) {
 			}}
 			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 			log := &CallLog{started: m.started, detail: map[string]any{}}
-			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{reference: true}, 0, imageRetry{}, log)
+			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{references: 1}, 0, imageRetry{}, log)
 			if err == nil {
 				t.Fatal("missing verdict")
 			}

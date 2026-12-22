@@ -10,6 +10,32 @@ import (
 	"time"
 )
 
+func TestTextWaitRequiresConsecutiveObservations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const helper = `{"author":{"role":"tool","name":"search"},"status":"finished_successfully"}`
+		m := &probeTransport{statuses: []int{200, 200, 503, 200, 200, 200, 200}}
+		p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("test")
+		first := strings.Replace(imageTurnText, "description", "private", 1)
+		second := strings.Replace(first, "answer", "replacement", 1)
+		changed := strings.Replace(second, "private", "private-other", 1)
+		for i, msg := range []string{first, second, second, second, changed, changed, imageTurnRunning} {
+			time.Sleep(time.Second)
+			m.body = imageSnapshot(helper, msg)
+			if ids, err := p.Check(t.Context(), true); (err != nil) != (i == 2) || len(ids) != 0 || p.FinalReply().Text != "" {
+				t.Fatal(i, ids, err)
+			}
+			d := map[string]any{}
+			p.AddDiagnostics(d)
+			b, _ := json.Marshal(d)
+			if strings.Contains(string(b), "private") || strings.Contains(string(b), "replacement") ||
+				(i < 5 && d["text_wait_reads"] != nil) ||
+				(i >= 5 && (d["text_wait_reads"] != 2 || d["text_wait_ms"] != int64(1000))) {
+				t.Fatalf("unexpected diagnostic at read %d: %s", i, b)
+			}
+		}
+	})
+}
+
 func TestImageDiagnosticsPrivacyAndRecovery(t *testing.T) {
 	m := &probeTransport{statuses: []int{200, 200, 200, 503, 200}}
 	p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("test")

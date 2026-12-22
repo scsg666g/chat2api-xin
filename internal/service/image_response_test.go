@@ -56,6 +56,20 @@ func TestImageResponseSettings(t *testing.T) {
 	}
 }
 
+func TestSecondMaterialAlreadySubmitted(t *testing.T) {
+	for _, text := range []string{
+		"请再上传第二张目标人脸照片。", "请上传**第二份文档**（Word、PDF 或图片均可）。",
+		"请上传两张人物参考照片（左侧人物和右侧人物各一张）。", "Please upload two reference photos.",
+	} {
+		r := upstream.ImageReplyText{Assistant: true, Status: "finished_successfully", Finish: "stop", Text: text}
+		reply := imageReply{references: 2}
+		e := newImageError(reply.classifyFinalText(text, r, upstream.ErrImageNotGenerated))
+		if e.Status != 502 || e.Code != "image_reference_unavailable" || imageRetryable(e) {
+			t.Fatal(e.Status, e.Code)
+		}
+	}
+}
+
 func TestSmartImageHints(t *testing.T) {
 	for _, tc := range []struct {
 		cause          error
@@ -67,6 +81,14 @@ func TestSmartImageHints(t *testing.T) {
 		{upstream.ErrImageNotGenerated, "以下是说明，正文里提到了中文翻译", "仅返回文字"},
 		{upstream.ErrImageNotGenerated, "OK", "仅返回文字"},
 		{upstream.ErrImageReference, "请上传参考图片。", "缺少参考图"},
+		{upstream.ErrImageReference, "请再上传第二张目标人脸照片。", "缺少第二张参考图"},
+		{upstream.ErrImageReference, "请再上传视频，或提供视频中人物的清晰截图。", "缺少视频截图"},
+		{upstream.ErrImagePrompt, "请上传第一份文档。", "缺少文档"},
+		{upstream.ErrImagePrompt, "请上传**第二份文档**（Word、PDF 或图片均可）。", "缺少第二份文档"},
+		{upstream.ErrImagePrompt, "请告诉我希望三张参考图中的人物以什么场景和方式出现在同一张图片中？", "合成场景"},
+		{errImageUnavailable, "目前無法在此對話中直接生成圖片。", "生图能力不可用"},
+		{errReferenceUnavailable, "请上传第二份文档。", "文档内容未识别"},
+		{errReferenceUnavailable, "请上传第二张照片。", "参考图未识别"},
 		{upstream.ErrImageReference, "无法读取图片。", "参考图无效"},
 		{upstream.ErrImagePrompt, "请标明位置。", "修改区域"},
 		{upstream.ErrImagePrompt, "请告诉我这张素材合集的**主题是什么？**（例如：花朵。）", "图片主题"},

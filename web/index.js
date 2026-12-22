@@ -1752,6 +1752,7 @@ const LOG_FIELDS = {
   retry_reason: "重试判断依据",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
+  text_wait_reads: "最长纯文字等待段读取次数", text_wait_ms: "连续相同纯文字最长跨度（毫秒）", text_wait_result: "纯文字等待后结果",
   async_path: "异步状态轨迹", async_4_reads: "数字 4 观测次数", async_4_first_ms: "首次查询至出现 4（毫秒）",
   async_4_span_ms: "连续观测到 4 的最长跨度（毫秒）", async_4_result: "出现 4 后的图片结果", async_4_to_image_ms: "首次出现 4 至发现图片（毫秒）",
   async_type: "异步状态类型", async_value: "最后有效异步状态", async_first_unknown: "首次未知状态", async_changes: "异步状态变化次数",

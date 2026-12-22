@@ -18,11 +18,51 @@ type imageTurnInfo struct {
 
 type imageDiagnostics struct {
 	trace        asyncTrace
+	textWait     textWaitTrace
 	resultAt     time.Time
 	latest       imageTurnInfo
 	firstUnknown string
 	changes      int
 	previous     [sha256.Size]byte
+}
+
+// Measure the longest consecutive run, not time since the first reply.
+// A changed message or failed read must not bridge two unrelated waits.
+type textWaitTrace struct {
+	key                 [sha256.Size]byte
+	start               time.Time
+	reads, longestReads int
+	longest             time.Duration
+}
+
+func (t *textWaitTrace) reset() {
+	t.reads = 0
+}
+
+func (t *textWaitTrace) observe(now time.Time, key [sha256.Size]byte) {
+	if t.reads == 0 || t.key != key {
+		t.key, t.start, t.reads = key, now, 0
+	}
+	t.reads++
+	if span := now.Sub(t.start); t.reads >= 2 && span >= t.longest {
+		t.longest, t.longestReads = span, t.reads
+	}
+}
+
+func (t textWaitTrace) addFields(fields map[string]any, hasImage bool) {
+	if t.longestReads == 0 {
+		return
+	}
+	fields["text_wait_reads"] = t.longestReads
+	fields["text_wait_ms"] = t.longest.Milliseconds()
+	switch {
+	case hasImage:
+		fields["text_wait_result"] = "后续查询发现图片"
+	case fields["error_code"] == "image_poll_timeout":
+		fields["text_wait_result"] = "本轮轮询超时"
+	default:
+		fields["text_wait_result"] = "本轮未发现生成图片"
+	}
 }
 
 func safeImageStatus(s string) string {
@@ -117,6 +157,7 @@ func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 		return
 	}
 	d.trace.addFields(fields, d.resultAt)
+	d.textWait.addFields(fields, !d.resultAt.IsZero())
 	if p.fourDecision != "" {
 		fields["async_4_decision"] = p.fourDecision
 	}
