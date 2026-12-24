@@ -289,10 +289,17 @@ func (retry *imageRetry) advance(ctx context.Context, err *ImageError, retryable
 func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry, p imagePlan, left *int) (ImageResult, bool, *ImageError) {
 	hasReferenceImages := len(request.Images) > 0
 	selection := startSelection(callLog, index, retry.number+1)
+	selection.noWait = recoveryReason(retry.previous) != ""
 	token, err := s.accounts.imageToken(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, attempted, selection)
 	if err != nil {
 		selection.finish(ctx, err)
-		return ImageResult{}, false, newImageError(err)
+		failure := newImageError(err)
+		if selection.noWait && (failure.Code == "insufficient_quota" || failure.Code == "image_upload_rate_limited") {
+			// An unsuccessful search for a replacement is not a new generation.
+			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_reason": "没有其他立即可用的账号"})
+			return ImageResult{}, false, retry.previous
+		}
+		return ImageResult{}, false, failure
 	}
 	success := false
 	// A completed non-image answer or a policy denial is not an account
@@ -316,6 +323,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		neutralID = account.ID
 		selection.finish(ctx, failure)
 		callLog.Add("选中账号后停止提交", map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": failure.Code})
+		if selection.noWait && failure.Code == "insufficient_retry_budget" {
+			return ImageResult{}, false, retry.previous
+		}
 		return ImageResult{}, false, failure
 	}
 	selection.finish(ctx, nil)
@@ -323,6 +333,17 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	email := ""
 	if account.Email != nil {
 		email = *account.Email
+	}
+	if !codex && hasReferenceImages && account.ImageUploadBlockedUntil > time.Now().Unix() {
+		neutralID = account.ID
+		if selection.noWait {
+			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_reason": "备用账号已进入上传冷却"})
+			return ImageResult{}, false, retry.previous
+		}
+		imageErr := newImageUploadRateLimitError(time.Unix(account.ImageUploadBlockedUntil, 0))
+		imageErr.AccountEmail = email
+		imageErr.Err = &imageRecoveryError{imageErr.Err, "提交前发现该账号已进入上传冷却"}
+		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
 	if previous := retry.previous; previous != nil {
 		detail := map[string]any{
@@ -332,6 +353,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		if !previous.RetryAt.IsZero() {
 			detail["retry_at"] = previous.RetryAt.Format(time.RFC3339)
+		}
+		if reason := recoveryReason(previous); reason != "" {
+			detail["retry_reason"] = reason + "，仅重试一次"
 		}
 		callLog.Add(fmt.Sprintf("更换账号重试 %d/%d", retry.number, retry.limit), detail)
 	}
@@ -372,11 +396,6 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("Codex 图片生成失败", fields)
 		}
 	} else {
-		if hasReferenceImages && account.ImageUploadBlockedUntil > time.Now().Unix() {
-			imageErr := newImageUploadRateLimitError(time.Unix(account.ImageUploadBlockedUntil, 0))
-			imageErr.AccountEmail = email
-			return ImageResult{}, false, imageErr
-		}
 		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
 		content := []any{map[string]any{"type": "text", "text": imagePrompt(prompt, request.Size, request.Quality)}}
@@ -473,15 +492,18 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 	}
 	if err != nil {
-		if retryAt := imageUploadRetryTime(err, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second); !retryAt.IsZero() {
+		if retryAt, accountOnly := imageUploadCooldown(err, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second); !retryAt.IsZero() {
+			imageErr := newImageUploadRateLimitError(retryAt)
+			imageErr.AccountEmail = email
 			if blockErr := s.accounts.repo.BlockImageUpload(context.WithoutCancel(ctx), account.ID, retryAt); blockErr != nil {
 				callLog.Add("参考图上传冷却保存失败", map[string]any{"error": blockErr.Error()})
 			} else {
 				callLog.Add("上游参考图上传限流，已暂停该账号上传", map[string]any{"account_email": email, "retry_at": retryAt.Format(time.RFC3339)})
+				if accountOnly && hasReferenceImages && conversationID == "" {
+					imageErr.Err = &imageRecoveryError{imageErr.Err, "单账号参考图上传冷却已生效"}
+				}
 			}
-			imageErr := newImageUploadRateLimitError(retryAt)
-			imageErr.AccountEmail = email
-			return ImageResult{}, false, imageErr
+			return ImageResult{}, imageRetryable(imageErr), imageErr
 		}
 		imageErr := newImageError(err)
 		if errors.Is(imageErr.Err, chatgpt.ErrImageMessageTooLong) {
@@ -663,10 +685,12 @@ func imageRetryable(err *ImageError) bool {
 		// A known account cooldown can be worked around by another eligible
 		// account. Pool-wide unavailability has no assigned account.
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
+	case "image_upload_rate_limited", "image_generation_unavailable", "image_not_generated":
+		return recoveryReason(err) != ""
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
-		"image_generation_unavailable", "image_reference_unavailable", "image_file_limit_mismatch",
-		"invalid_image_request", "image_not_generated", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected", "image_upload_rate_limited":
+		"image_reference_unavailable", "image_file_limit_mismatch",
+		"invalid_image_request", "image_rate_limited", "image_stream_error", "upstream_image_poll_rate_limited", "content_policy_violation", "upstream_prepare_rejected":
 		return false
 	default:
 		return true

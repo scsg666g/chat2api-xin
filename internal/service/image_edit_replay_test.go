@@ -641,7 +641,10 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 					t.Fatal("missing verdict")
 				}
 				got := redactedImageError(err)
-				if got.Status != tc.status || got.Code != tc.code || got.PublicMessage() != tc.answer || imageRetryable(got) {
+				// A capability statement with a further offer is still classified,
+				// but does not justify a second generation.
+				wantRetry := tc.code == "image_generation_unavailable" && tc.name != "ru edit" && tc.name != "ru unavailable edit" && tc.name != "ja prompt offer"
+				if got.Status != tc.status || got.Code != tc.code || got.PublicMessage() != tc.answer || imageRetryable(got) != wantRetry {
 					t.Fatalf("got %d %s %q after %v", got.Status, got.Code, got.PublicMessage(), time.Since(start))
 				}
 				if tc.afterTool && (m.reads < 2 || time.Since(start) < 3*time.Second || time.Since(start) >= 15*time.Second) {

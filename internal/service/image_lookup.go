@@ -434,6 +434,9 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		return decision(errTextOnlyPrompt, "仅要求文字")
 	case unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
+		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedSessionFailure(body) {
+			return decision(&imageRecoveryError{errImageUnavailable, "当前会话生图能力不可用"}, "生图能力不可用")
+		}
 		return decision(errImageUnavailable, "生图能力不可用")
 	case material != noMaterial:
 		return decision(material.verdict(reply.references), "要求补充参考材料")
@@ -444,6 +447,9 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	case clarifyImagePrompt.MatchString(body) || clarifyImageEdit.MatchString(body) || clarifyImageTheme.MatchString(body) || clarifyImageScene.MatchString(body):
 		return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
 	case technicalImageFailure.MatchString(body):
+		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedTechnicalFailure.MatchString(body) {
+			return decision(&imageRecoveryError{err, "明确的临时生图故障"}, "生图服务异常")
+		}
 		return decision(err, "生图服务异常")
 	case sceneFollowup.MatchString(body):
 		return decision(err, "模型追问场景")

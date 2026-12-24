@@ -173,6 +173,9 @@ func (s *AccountService) imageToken(ctx context.Context, routes []string, plans 
 			return "", err
 		}
 		if !acquired {
+			if trace != nil && trace.noWait {
+				break
+			}
 			available, err := s.repo.ImageAccountAvailable(ctx, routes, plans, attempted, hasReferenceImages)
 			if err != nil {
 				return "", err

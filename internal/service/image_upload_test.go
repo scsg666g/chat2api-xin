@@ -39,7 +39,7 @@ func TestImageUploadRetryTime(t *testing.T) {
 			if test.wait > 0 {
 				want = now.Add(test.wait)
 			}
-			if got := imageUploadRetryTime(err, now, fallback); !got.Equal(want) {
+			if got, accountOnly := imageUploadCooldown(err, now, fallback); !got.Equal(want) || accountOnly {
 				t.Fatalf("retry time = %v, want %v", got, want)
 			}
 		})

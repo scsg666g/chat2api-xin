@@ -16,19 +16,21 @@ import (
 
 var imageUploadWait = regexp.MustCompile(`(?i)(?:请\s*(?:等待\s*)?|等待\s*|\b(?:retry|try again|wait)\s+(?:(?:in|after|for)\s+)?)([0-9]+)\s*(秒|分钟|小时|天|seconds?\b|minutes?\b|hours?\b|days?\b)`)
 
-func imageUploadRetryTime(err error, now time.Time, fallback time.Duration) time.Time {
+// A recovery time alone does not establish the scope of a protection limit.
+func imageUploadCooldown(err error, now time.Time, fallback time.Duration) (time.Time, bool) {
 	var upstreamErr *chatgpt.UpstreamHTTPError
 	if !errors.As(err, &upstreamErr) || upstreamErr.Context != "/backend-api/files" || upstreamErr.StatusCode != http.StatusTooManyRequests {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	var response struct {
 		Detail struct {
 			Reason  string
 			Message string
+			Scope   json.RawMessage // An unknown scope format must not discard the cooldown.
 		}
 	}
 	if json.Unmarshal([]byte(upstreamErr.Body), &response) != nil || response.Detail.Reason != "upload_protection_limit_exceeded" {
-		return time.Time{}
+		return time.Time{}, false
 	}
 
 	var until time.Time
@@ -60,7 +62,7 @@ func imageUploadRetryTime(err error, now time.Time, fallback time.Duration) time
 		until = now.Add(fallback)
 	}
 	// Round up to the second used for persisted account cooldowns.
-	return until.Add(time.Second - time.Nanosecond).Truncate(time.Second).UTC()
+	return until.Add(time.Second - time.Nanosecond).Truncate(time.Second).UTC(), string(response.Detail.Scope) == `"account"`
 }
 
 func newImageUploadRateLimitError(retryAt time.Time) *ImageError {

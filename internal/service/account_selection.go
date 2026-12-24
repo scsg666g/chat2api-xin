@@ -43,6 +43,7 @@ type selectionMetrics struct {
 
 type selectionTrace struct {
 	selectionMetrics
+	noWait                 bool // Optional recovery should not queue behind busy accounts.
 	log                    *CallLog
 	start, since           time.Time
 	phase                  string

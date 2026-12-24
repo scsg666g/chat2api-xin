@@ -152,6 +152,29 @@ func (b *imageRetryPool) release() {
 	b.mu.Unlock()
 }
 
+// Only mark a verified final answer or an explicitly account-scoped
+// cooldown. Keep the public error, response mode and accounting unchanged.
+type imageRecoveryError struct {
+	error
+	reason string
+}
+
+func (e *imageRecoveryError) Unwrap() error { return e.error }
+
+func recoveryReason(e *ImageError) string {
+	if e == nil {
+		return ""
+	}
+	if e.Code == "image_upload_rate_limited" && (e.AccountEmail == "" || e.RetryAt.IsZero()) {
+		return ""
+	}
+	var hint *imageRecoveryError
+	if errors.As(e.Err, &hint) {
+		return hint.reason
+	}
+	return ""
+}
+
 func repeatedInputFailure(previous, current *ImageError) bool {
 	if previous == nil || current.Code != "upstream_error" || previous.Code != current.Code {
 		return false
@@ -209,7 +232,29 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			log.Add("图片轮询超时", map[string]any{"position": index, "error_code": err.Code})
 			retry.polls++
 		}
+		// A recovery is a single last attempt, even if it fails differently.
+		// When selection returns the exact prior cause, nothing was submitted.
+		if recoveryReason(retry.previous) != "" {
+			if !again && err == retry.previous {
+				if p.shared != nil {
+					p.shared.mu.Lock()
+					p.shared.left++
+					p.shared.mu.Unlock()
+				}
+			} else {
+				log.Add("单次分类重试已用完", map[string]any{
+					"position": index, "error_code": err.Code, "retry_count": retry.number,
+					"retry_reason": "已进行一次补救，不再重新生成",
+				})
+			}
+			return ImageResult{}, err
+		}
 		if !again || !imageRetryable(err) {
+			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": imageRetrySkipReason(err)}
+			if !err.RetryAt.IsZero() {
+				fields["retry_at"] = err.RetryAt.Format(time.RFC3339)
+			}
+			log.Add("图片重试已跳过", fields)
 			return ImageResult{}, err
 		}
 		// One chance for opaque 400/422 responses. Repeating the same client
@@ -243,6 +288,9 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		if time.Until(end) < minimum {
 			log.Add("剩余重试时间不足", map[string]any{"position": index, "error_code": err.Code})
+			if recoveryReason(err) != "" {
+				return ImageResult{}, err
+			}
 			return ImageResult{}, insufficientRetryBudget()
 		}
 		if cause := context.Cause(p.generate); cause != nil {
@@ -258,6 +306,31 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		retry = next
 		left--
+	}
+}
+
+func imageRetrySkipReason(err *ImageError) string {
+	switch err.Code {
+	case "content_policy_violation":
+		return "明确安全拒绝，不重试"
+	case "invalid_image_prompt", "invalid_image_reference", "invalid_image_request", "image_capability_mismatch", "upstream_prepare_rejected":
+		return "请求输入或能力不匹配，需调用者修正"
+	case "image_not_generated":
+		return "仅返回文字，未确认可恢复的临时故障"
+	case "image_generation_unavailable":
+		return "未确认故障仅限当前会话"
+	case "image_reference_unavailable":
+		return "已收到参考图但未能使用，不重复提交"
+	case "image_upload_rate_limited":
+		return "未确认可切换的单账号上传冷却"
+	case "insufficient_quota":
+		return "没有可用图片额度"
+	case "insufficient_retry_budget":
+		return "剩余总时间不足"
+	case "image_rate_limited", "upstream_image_poll_rate_limited":
+		return "上游限流，遵守限流时间"
+	default:
+		return "错误类别不允许自动重试"
 	}
 }
 

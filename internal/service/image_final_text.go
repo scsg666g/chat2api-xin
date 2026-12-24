@@ -49,10 +49,25 @@ func withoutApology(text string) string {
 	return strings.TrimPrefix(text, apologyPrefix.FindString(text))
 }
 
-// A service problem is not a user refusal. Keep the existing no-image
-// error and retry decision; only refine the explanation.
+// A service problem is not a user refusal. Keep the public no-image error.
 var technicalImageFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过程中出现了?(?:技术|系统)错误|(?:图片|图像)暂时无法处理|` +
 	`(?:我?(?:无法|不能)(?:生成|制作)[\p{Han}]{0,16}(?:图片|图像)[，,]\s*)?(?:当前)?(?:图片生成|生图)?服务(?:暂时)?不可用)(?:[，,。！!]|$)`)
+
+// Classification accepts a leading explanation; resubmission requires a
+// complete, unambiguous statement. Do not replay conditional refusals,
+// requests for input or replies that also describe a pending generation.
+func isolatedSessionFailure(body string) bool {
+	statement := strings.TrimSpace(strings.TrimSuffix(body, "❤️"))
+	statement = strings.TrimSuffix(statement, "不过，你提供的两张参考图和完整要求已经足够明确。")
+	if statement == "" || strings.HasSuffix(statement, "，") || strings.HasSuffix(statement, ",") || strings.HasSuffix(statement, "が、") {
+		return false
+	}
+	return unavailableImageReply.FindString(statement) == statement ||
+		russianUnavailableImageReply.FindString(statement) == statement || chatImageUnavailable.FindString(statement) == statement
+}
+
+var isolatedTechnicalFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过程中出现了?(?:技术|系统)错误(?:[，,](?:暂时)?未能(?:成功)?生成(?:图片|图像))?|` +
+	`(?:图片|图像)暂时无法处理|(?:当前)?(?:图片生成|生图)?服务暂时不可用)(?:[，,。]\s*(?:很抱歉[，,])?请稍后(?:再试|重试))?[。！!]?$`)
 
 var sceneFollowup = regexp.MustCompile(`^我可以(?:根据|按)两张参考图(?:制作|融合成)\s*(?:\d+:\d+\s*)?电影级写实画面。\s*请问希望(?:两位角色出现在什么|呈现怎样的)场景(?:中)?[？?]`)
 

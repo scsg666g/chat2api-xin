@@ -1,0 +1,177 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/basketikun/chatgpt2api/internal/upstream"
+)
+
+func recoveryText(reply imageReply, text string) *ImageError {
+	r := upstream.ImageReplyText{Text: text, Assistant: true, Finish: "stop", Status: "finished_successfully"}
+	cause := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{})
+	return newImageError(withImageReply(cause, text, "AI 最终回复"))
+}
+
+func TestRecoveryRequiresConfirmedReason(t *testing.T) {
+	const session = "抱歉，我目前无法在此聊天中直接生成或编辑图片。"
+	const transient = "抱歉，图片生成过程中出现了技术错误，暂时未能成功生成图片。"
+	for _, tc := range []struct {
+		text  string
+		retry bool
+	}{
+		{session, true},
+		{transient, true},
+		{"图片暂时无法处理，很抱歉，请稍后再试。", true},
+		{"当前图片生成服务暂时不可用。请稍后重试。", true},
+		{"Sorry, I cannot generate images in this chat.", true},
+		{"抱歉，我暂时无法完成请求。", false},
+		{"这个模型不支持生成图片。", false},
+		{"我无法在此聊天中直接生成图片，因为这违反了内容政策。", false},
+		{session + "请先上传图片。", false},
+		{session + "本模型不支持此功能。", false},
+		{transient + "原任务仍在处理中。", false},
+		{"图片暂时无法处理，请更换参考图片。", false},
+		{"图片暂时无法处理，请等待 2 小时。", false},
+		{"请上传第二张参考图。", false},
+		{"抱歉，这个请求违反了内容政策。", false},
+		{"当前请求过于频繁，请稍后重试。", false},
+	} {
+		e := recoveryText(imageReply{}, tc.text)
+		for _, mode := range []string{"standard", "smart", "redacted"} {
+			got := e.withResponseSettings(config.ImageSettings{ErrorMode: mode})
+			if imageRetryable(got) != tc.retry || got.Code != e.Code {
+				t.Errorf("%s %q: code=%s retry=%v", mode, tc.text, got.Code, imageRetryable(got))
+			}
+		}
+	}
+	for _, reply := range []imageReply{
+		{streamRejection: upstream.ErrImagePolicy},
+		{text: "抱歉，这个请求违反了内容政策。"},
+		{rules: imagePolicyRules{words: "技术错误"}},
+	} {
+		if imageRetryable(recoveryText(reply, transient)) {
+			t.Fatal("conflicting evidence must not retry")
+		}
+	}
+	if imageRetryable(newImageError(errImageUnavailable)) || imageRetryable(newImageError(upstream.ErrImageNotGenerated)) {
+		t.Fatal("code alone must not enable recovery")
+	}
+}
+
+func TestRecoveryOneLastAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		session := recoveryText(imageReply{}, "我无法在此聊天中直接生成图片。")
+		transient := recoveryText(imageReply{}, "图片暂时无法处理，请稍后重试。")
+		upload := newImageUploadRateLimitError(time.Now().Add(time.Hour))
+		upload.AccountEmail = "test@example.com"
+		upload.Err = &imageRecoveryError{upload.Err, "单账号上传冷却"}
+		for _, first := range []*ImageError{session, transient, upload} {
+			for _, last := range []*ImageError{nil, session, transient, upload, newImageError(errors.New("unrelated failure")), newImageError(upstream.ErrImagePolicy)} {
+				p := testImagePlan(t)
+				calls := 0
+				got, failure := p.one(0, nil, func(_ context.Context, _ int, attempted map[string]bool, retry imageRetry, left *int) (ImageResult, bool, *ImageError) {
+					calls++
+					if calls == 1 {
+						attempted["test@example.com"] = true
+						return ImageResult{}, imageRetryable(first), first
+					}
+					if calls != 2 || !attempted["test@example.com"] || retry.previous != first || *left != p.settings.AccountRetries-1 {
+						t.Fatal("attempt isolation or retry limit lost", calls, retry)
+					}
+					if last == nil {
+						return ImageResult{URL: "saved"}, false, nil
+					}
+					return ImageResult{}, imageRetryable(last), last
+				})
+				if calls != 2 || failure != last || (last == nil && got.URL != "saved") {
+					t.Fatal(calls, got, failure)
+				}
+			}
+		}
+	})
+}
+
+func TestRecoveryRespectsBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := recoveryText(imageReply{}, "当前服务暂时不可用。")
+		for _, gate := range []string{"disabled", "budget", "shared", "cancel"} {
+			p := testImagePlan(t)
+			ctx, stop := context.WithCancel(p.generate)
+			p.generate = ctx
+			switch gate {
+			case "disabled":
+				p.settings.AccountRetries = 0
+			case "budget":
+				p.settings.RetryMinimum = 60
+			case "shared":
+				p.shared = &imageRetryPool{pending: 1}
+			}
+			calls := 0
+			_, failure := p.one(0, nil, func(context.Context, int, map[string]bool, imageRetry, *int) (ImageResult, bool, *ImageError) {
+				calls++
+				if gate == "cancel" {
+					stop()
+				}
+				return ImageResult{}, true, first
+			})
+			stop()
+			if calls != 1 || (gate != "cancel" && failure != first) || (gate == "cancel" && failure.Code != "request_context_cancelled") {
+				t.Fatal(gate, calls, failure)
+			}
+		}
+	})
+}
+
+func TestRecoveryNoAlternatePreservesCause(t *testing.T) {
+	repo, err := repository.Open("sqlite:///" + filepath.Join(t.TempDir(), "recovery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	ctx := t.Context()
+	email := "busy@example.com"
+	if _, _, err := repo.SaveAccounts(ctx, []repository.Account{{Email: &email, AccessToken: "unused", Status: "正常", Quota: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	routes := []string{"web"}
+	busy, ok, err := repo.AcquireImageAccount(ctx, routes, nil, 1, nil, false)
+	if err != nil || !ok {
+		t.Fatal("failed to reserve busy account", err)
+	}
+	defer repo.ReleaseImageAccountByID(ctx, busy.ID)
+	s := AIService{accounts: NewAccountService(repo, NewProxyService(&config.Config{}))}
+	log := &CallLog{started: time.Now(), identity: Identity{Routes: routes}, detail: map[string]any{}}
+	first := recoveryText(imageReply{}, "图片暂时无法处理，请稍后重试。")
+	p := testImagePlan(t)
+	p.shared = &imageRetryPool{pending: 1, left: 1}
+	_, failure := p.one(0, log, func(ctx context.Context, i int, attempted map[string]bool, retry imageRetry, left *int) (ImageResult, bool, *ImageError) {
+		if retry.number == 0 {
+			return ImageResult{}, true, first
+		}
+		return s.generateImage(ctx, ImageRequest{}, log, i, attempted, retry, p, left)
+	})
+	if failure != first || p.shared.left != 1 || p.shared.pending != 0 || len(log.events) != 1 || log.events[0]["message"] != "图片重试已跳过" {
+		t.Fatal(failure, p.shared, log.events)
+	}
+}
+
+func TestUploadRecoveryRequiresAccountScope(t *testing.T) {
+	for _, scope := range []string{`"account"`, `"global"`, `"workspace"`, `""`, `{"unknown":true}`} {
+		raw := &upstream.UpstreamHTTPError{
+			Context: "/backend-api/files", StatusCode: 429, RetryAfter: "60",
+			Body: fmt.Sprintf(`{"detail":{"reason":"upload_protection_limit_exceeded","scope":%s}}`, scope),
+		}
+		until, local := imageUploadCooldown(raw, time.Now(), time.Hour)
+		if until.IsZero() || local != (scope == `"account"`) || imageRetryable(newImageError(raw)) {
+			t.Fatal(scope, local, until)
+		}
+	}
+}
