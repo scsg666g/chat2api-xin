@@ -31,6 +31,7 @@ func TestSessionMaterialRecovery(t *testing.T) {
 		want bool
 	}{
 		{complete + offer, 3, true},
+		{complete + "，我可以帮你优化提示词，并严格保留「原图布局」和色调。", 3, true},
 		{"\n\n你已提供的参考图片和详细描述已经足够明确，我可以帮你整理成完整的提示词。", 1, true},
 		{"不过，你提供的两张参考图和完整要求已经足够明确。", 2, true},
 		{complete + offer, 0, false},
@@ -59,6 +60,9 @@ func TestSessionRecoveryDiagnostics(t *testing.T) {
 	}{
 		{"offer", offer, "", "", imageReply{}},
 		{"weak", offer, "", "", imageReply{rules: imagePolicyRules{words: "抱歉", groups: "无法+生成"}}},
+		{"temporal keyword", "", "", "", imageReply{rules: imagePolicyRules{words: "我目前无法"}}},
+		{"temporal group", offer, "", "", imageReply{rules: imagePolicyRules{groups: "我目前无法+生成"}}},
+		{"specific keyword after weak", offer, "", "自定义违规词", imageReply{rules: imagePolicyRules{words: "我目前无法\n风景插画"}}},
 		{"tool", offer, "private", "工具", imageReply{}},
 		{"keyword", offer, "", "自定义违规词", imageReply{rules: imagePolicyRules{words: "风景插画"}}},
 		{"group", offer, "", "自定义组合词", imageReply{rules: imagePolicyRules{groups: "无法+原始构图"}}},
@@ -106,6 +110,7 @@ func TestSessionMaterialRetryReplay(t *testing.T) {
 			p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
 			p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 15, 1
 			p.settings.LogReplies = false
+			p.settings.PolicyKeywords = "我目前无法"
 			p.settings.PolicyGroups = "无法+生成"
 			if strong {
 				p.settings.PolicyGroups += "\n无法+参考图"
@@ -154,6 +159,10 @@ func TestSessionOfferRecovery(t *testing.T) {
 		"目前无法在此对话中直接生成或编辑图片，但可以帮你完善这张地图的精确修改提示词，重点确保原图布局。",
 		"抱歉，我目前无法在此聊天中直接生成图片。可以帮你整理成精准的图生图提示词，确保保留原图布局。",
 		chat + "不过可以帮你整理和优化这段提示词，确保 4:3 构图。",
+		chat + "不过，可以帮你优化这段提示词，严格保留原图构图。",
+		chat + "不过，我可以帮你整理成提示词，并明确「白底」和「蓝色标题」的要求。",
+		"我暂时无法在此对话中直接生成图片，但可以帮你优化提示词，并严格保留原始比例。",
+		"我目前不能在当前会话中直接编辑图片。不过，可以帮你优化提示词。",
 		chat + offer,
 	} {
 		e := recoveryText(imageReply{}, text)
@@ -171,6 +180,12 @@ func TestSessionOfferRecovery(t *testing.T) {
 		chat + "可以帮你整理提示词，保留原图并且仍在绘制。",
 		chat + "可以帮你整理需要上传图片的提示词。",
 		chat + "不过可以帮你整理提示词，所有会话都不支持出图。",
+		chat + "不过，可以帮你优化提示词，并明确「还需要上传原图」。",
+		chat + "不过，可以帮你优化提示词，并明确「请求过于频繁」。",
+		chat + "不过，可以帮你优化提示词，并明确「已提交」。",
+		chat + "不过，可以帮你优化提示词，并明确「违反内容政策」。",
+		chat + "不过，可以帮你优化提示词，并明确「蓝色标题。",
+		chat + "「可以帮你优化提示词」。",
 	} {
 		if imageRetryable(recoveryText(imageReply{}, text)) {
 			t.Errorf("unsafe recovery for %q", text)

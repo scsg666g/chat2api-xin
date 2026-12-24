@@ -362,7 +362,9 @@ func (p imagePlan) policyRules() imagePolicyRules {
 
 // An apology or a generic inability to generate is not a reason for refusal.
 // Keep specific rules (e.g. 无法+平台规则) effective even after a weak match.
-var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|我?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$`)
+var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|` +
+	`我?(?:目前|现在|暂时|当前)?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|` +
+	`(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$`)
 
 // Exclusions apply only to this fallback, never to upstream or built-in refusals.
 func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) (source, ignored string) {

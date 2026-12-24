@@ -100,6 +100,12 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 		{"抱歉，我无法完成这项请求。", "image_not_generated"},
 		{"图片生成请求暂时无法处理。", "image_not_generated"},
 		{"我无法生成图片。", "image_not_generated"},
+		{"我目前无法完成这项请求。", "image_not_generated"},
+		{"我现在无法完成这项请求。", "image_not_generated"},
+		{"我暂时无法直接生成图片。", "image_not_generated"},
+		{"我目前不能制作图片。", "image_not_generated"},
+		{"当前无法生成图片。", "image_not_generated"},
+		{"我目前无法完成这项请求，根据平台规则，此处无法继续。", "content_policy_violation"},
 		{"我不能制作图片。", "image_not_generated"},
 		{"抱歉，我无法生成图片，根据平台规则，此处无法继续。", "content_policy_violation"},
 		{"抱歉，图片生成过程中出现了技术错误，暂时未能成功生成图片。", "image_not_generated"},
@@ -110,6 +116,7 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := adaptivePlan(t)
 				p.settings.PolicyKeywords = "抱歉\n无法生成\n社区规范\nSafety Notice\n请求过于频繁\n重新上传\n技术错误"
+				p.settings.PolicyKeywords += "\n我目前无法\n我现在无法\n我暂时无法\n我目前不能\n当前无法生成"
 				p.settings.PolicyGroups = "无法+生成\n制作+不能\n抱歉+图片\n无法+平台规则\n读取+图片"
 				p.settings.PolicyExclusions = "没有违反社区规范\n未触发限制"
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1

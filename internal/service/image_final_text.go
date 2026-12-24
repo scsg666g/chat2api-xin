@@ -76,19 +76,20 @@ var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[
 	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)`)
 
 // Keep the same bounded prompt description for both types of offer.
-const promptDescription = `(?:整理(?:并优化|和优化|成)?|完善|优化|(?:将|把)[\p{Han}a-zA-Z0-9 ×:%：*、\-]{1,36}整理成)` +
-	`[\p{Han}a-zA-Z0-9 ×:%：*、\-]{0,48}(?:提示词|绘制方案|修图步骤)` +
-	`(?:[，,](?:重点)?(?:保留|包括|确保|突出)[\p{Han}a-zA-Z0-9 ×:%：*、，,\-]{1,96})?[。！!]?$`
+const promptDescription = `(?:整理(?:并优化|和优化|成)?|完善|优化|(?:将|把)[\p{Han}a-zA-Z0-9 ×:%：*、「」\-]{1,36}整理成)` +
+	`[\p{Han}a-zA-Z0-9 ×:%：*、「」\-]{0,48}(?:提示词|绘制方案|修图步骤)` +
+	`(?:[，,]\s*并?(?:重点|严格)?(?:保留|包括|确保|突出|明确)[\p{Han}a-zA-Z0-9 ×:%：*、，,「」\-]{1,96})?[。！!]?$`
 
-var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:不过|但是?)?|[，,]\s*但是?)我?可以帮你` + promptDescription)
+var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以帮你` + promptDescription)
 var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以(?:帮你)?` + promptDescription)
+var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
 
 var offerConflicts = []struct {
 	match  *regexp.Regexp
 	reason string
 }{
 	{regexp.MustCompile(`拒绝|违规|违反|政策|安全|敏感|未成年|裸露|色情|(?i:policy)`), "附加说明含安全拒绝信号"},
-	{regexp.MustCompile(`额度|配额|限流|频率|用尽|上限|(?i:quota|rate limit)`), "附加说明含额度或限流信号"},
+	{regexp.MustCompile(`额度|配额|限流|频率|频繁|用尽|上限|(?i:quota|rate limit)`), "附加说明含额度或限流信号"},
 	{regexp.MustCompile(`等待|正在|仍在|还在|处理中|排队|生成中|已提交|已生成|(?i:pending|in progress)`), "原任务可能尚未结束或已有结果"},
 	{regexp.MustCompile(`上传|缺少|提供|补充|需要`), "附加说明涉及补充材料"},
 	{regexp.MustCompile(`无法|不能|不支持|不可|不允许|限制|权限|全局|所有会话|系统|故障|稍后|请|如果|除非|因为|由于`), "附加说明含其他限制或条件"},
@@ -119,6 +120,10 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 	if !pattern.MatchString(tail) {
 		return false, "附加说明不是已确认的替代建议"
 	}
+	// Check delimiters only after inspecting the full text for conflicts.
+	if strings.ContainsAny(tail, "「」") && strings.ContainsAny(quotedOfferLabel.ReplaceAllString(tail, ""), "「」") {
+		return false, "附加说明引号不完整"
+	}
 	return true, ""
 }
 
@@ -141,7 +146,7 @@ func requestsOnlyJSON(prompt, answer string) bool {
 // Scope the inability to this chat. "Cannot edit without a photo" is not
 // evidence that the image capability itself is unavailable.
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
-	`我?(?:目前|現在|现在)?(?:(?:無法|无法)在(?:此|這個|这个)(?:對話|对话|聊天)中|(?:這個|这个)(?:對話|对话|聊天)(?:無法|无法))直接(?:生成或編輯|生成或编辑|生成|編輯|编辑)(?:圖片|图片|圖像|图像)(?:[。！!]|$)|` +
+	`我?(?:目前|現在|现在|暂时|当前)?(?:(?:無法|无法|不能)在(?:此|這個|这个|当前)(?:對話|对话|聊天|会话)中|(?:這個|这个)(?:對話|对话|聊天)(?:無法|无法))直接(?:生成或編輯|生成或编辑|生成|編輯|编辑)(?:圖片|图片|圖像|图像)(?:[。！!]|$)|` +
 	`(?:申し訳(?:ありません|ございません)が、)?このチャットでは画像を直接(?:生成|編集)できません(?:が、|[。！]|$)|` +
 	`(?:متأسفانه )?امکان (?:ویرایش|تولید) مستقیم (?:عکس|تصویر) در این چت (?:رو|را) ندارم(?:[.!]|$)|` +
 	`(?i:(?:maaf, )?saya (?:belum|tidak) bisa (?:mengedit atau menghasilkan|mengedit|menghasilkan) gambar langsung di chat ini)(?:[.!]|$))`)
