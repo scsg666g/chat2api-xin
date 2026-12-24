@@ -22,6 +22,7 @@ func TestImageScheduleUpdate(t *testing.T) {
 	}
 	for _, bad := range []map[string]any{
 		{"image_async_4_quick_confirm": "false"},
+		{"image_account_daily_limit": -1}, {"image_account_daily_limit": 1.5},
 		{"image_adaptive_poll_enabled": 1}, {"image_active_poll_extend_secs": 61},
 		{"image_retry_poll_extend_secs": -1}, {"image_active_poll_extend_secs": 1.5},
 		{"image_poll_recheck": 1}, {"image_shared_retries": "true"},
@@ -35,7 +36,7 @@ func TestImageScheduleUpdate(t *testing.T) {
 		}
 	}
 	_, err = cfg.Update(map[string]any{
-		"image_async_4_quick_confirm": false,
+		"image_async_4_quick_confirm": false, "image_account_daily_limit": 17,
 		"image_adaptive_poll_enabled": false, "image_active_poll_extend_secs": 0, "image_retry_poll_extend_secs": 8,
 		"image_poll_recheck": false, "image_recheck_wait_secs": 0,
 		"image_shared_retries": false, "image_multi_retries": 4,
@@ -51,6 +52,9 @@ func TestImageScheduleUpdate(t *testing.T) {
 	}
 	got := loaded.ImageSnapshot()
 	pub := loaded.Public()
+	if before.AccountDailyLimit != 0 || got.AccountDailyLimit != 17 || pub["image_account_daily_limit"] != 17 {
+		t.Fatal("daily limit did not round-trip")
+	}
 	if got.Async4QuickConfirm || pub["image_async_4_quick_confirm"] != false {
 		t.Fatal("quick confirmation setting did not round-trip")
 	}

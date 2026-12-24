@@ -82,7 +82,7 @@ image:
   error_max_chars: 150 # 64 至 2048 个字符
   # 在后台记录脱敏后的上游回复。关闭不影响调用者提示及其日志。
   log_replies: true
-  # 图片文件本地保留天数
+  # 图片保留天数，超期后自动清理本机、WebDAV 生成图片及上传的参考图
   retention_days: 30
   # 图片任务轮询超时（秒）
   poll_timeout_secs: 100
@@ -118,6 +118,8 @@ image:
   account_retries: 3
   # 上游未给出可识别的额度恢复时间时，暂停该账号生图的秒数
   quota_cooldown_secs: 1800
+  # 单账号每日生图软上限（按北京时间自然日统计，0 表示不限制，由上游反馈动态冷却）
+  account_daily_limit: 0
   # Codex 线路生图使用的模型
   codex_model: gpt-6-luna
   # Codex 线路画图工具使用的模型

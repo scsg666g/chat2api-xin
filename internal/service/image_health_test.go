@@ -112,14 +112,12 @@ func TestImageHealthSelection(t *testing.T) {
 	used := map[string]bool{}
 	pick := func(want string) {
 		t.Helper()
-		preferred, eligible := s.imageHealth.exclusions(used, time.Now())
-		item, ok, err := s.acquireImageCandidate(ctx, routes, nil, true, preferred, eligible)
-		if err != nil || !ok || *item.Email != want {
-			t.Fatalf("want %s, acquired=%v err=%v", want, ok, err)
+		item, err := s.acquireImageLease(ctx, routes, nil, true, nil, used, nil)
+		if err != nil || item.Email != want {
+			t.Fatalf("want %s, got %s err=%v", want, item.Email, err)
 		}
-		if err := repo.ReleaseImageAccountByID(ctx, item.ID); err != nil {
-			t.Fatal(err)
-		}
+		s.FinishImageLease(ctx, item, repository.ImageOutcome{Kind: repository.ImageOutcomeReleaseOnly})
+
 	}
 	pick(b)
 	if len(used) != 0 {
@@ -128,7 +126,7 @@ func TestImageHealthSelection(t *testing.T) {
 	used[b] = true
 	pick(a)
 	s.imageHealth.failed(a, failure, time.Now(), nil, 0)
-	_, err = s.ImageToken(ctx, routes, nil, false, used)
+	_, err = s.acquireImageLease(ctx, routes, nil, false, nil, used, nil)
 	if !errors.Is(err, errImageUnavailable) || imageRetryable(newImageError(err)) {
 		t.Fatal("expected immediate non-retryable cooldown", err)
 	}

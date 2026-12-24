@@ -32,6 +32,8 @@ type imageReply struct {
 	streamRejection error
 }
 
+var errImageTechnical = errors.New("上游生图技术故障")
+
 func (r imageReply) rejection() error {
 	switch {
 	case r.streamRejection != nil:
@@ -80,6 +82,7 @@ const (
 		`(?:疑似|可能是|可能为)?(?:\s*(?:1[0-7]|[0-9])\s*岁\s*)?未成年(?:人|角色|人物|人角色|人形象)?(?:的|被|遭)?(?:性化|色情|裸露|裸体))`
 )
 
+var explainedImagePolicy = regexp.MustCompile(`^(?:` + apology + `)?我(?:暂时)?` + refusalVerb + `(?:创建|生成|编辑|制作)(?:图片|图像)[，,]?(?:因为|由于)` + policySubject + policyReason)
 var explicitImagePolicy = regexp.MustCompile(`^(?:` + apology + `)?` + policySubject + policyReason)
 
 var guardrailNotice = regexp.MustCompile(`^` + apology +
@@ -599,6 +602,19 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		}
 		// A pending image or unresolved pointer beats a text hint.
 		if !probe.ImageActive() {
+			if err == nil && reply.streamRejection == nil {
+				switch ClassifyAssistantNoImageText(reply.text, time.Now().UTC()).Kind {
+				case AssistantTextContentPolicy:
+					// A keyword in a caption is not itself a refusal; allow pending images to arrive.
+					if imageRefusal(reply.text) || explainedImagePolicy.MatchString(strings.TrimSpace(reply.text)) {
+						return nil, chatgpt.ErrImagePolicy
+					}
+				case AssistantTextImageQuota, AssistantTextImageRateLimit:
+					return nil, errImageQuotaText
+				case AssistantTextTechnicalError:
+					return nil, errImageTechnical
+				}
+			}
 			if rejection := reply.rejection(); rejection != nil {
 				return nil, rejection
 			}

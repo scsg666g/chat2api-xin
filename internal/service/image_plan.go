@@ -258,6 +258,20 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			}
 			return ImageResult{}, err
 		}
+		if err.accountID != 0 {
+			retry.excludedIDs = append(retry.excludedIDs, err.accountID)
+		}
+		// Explicit account cooldowns are separate from transient retries. They
+		// don't consume the shared multi-image budget, but still obey its deadline.
+		if again && err.accountSwitched {
+			retry.switches++
+			if retry.switches >= max(10, retry.limit+1) {
+				return ImageResult{}, err
+			}
+			log.Add("账号限流或失效，切换其他账号", map[string]any{"position": index, "switch": retry.switches, "error_code": err.Code})
+			retry.previous = err
+			continue
+		}
 		if !again || !imageRetryable(err) {
 			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": imageRetrySkipReason(err)}
 			if !err.RetryAt.IsZero() {

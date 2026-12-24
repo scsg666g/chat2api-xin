@@ -112,7 +112,7 @@ func TestRejectedImageRecordedOnce(t *testing.T) {
 	defer repo.Close()
 	router := gin.New()
 	group := router.Group("/v1", func(c *gin.Context) { c.Set("identity", service.Identity{}) }, LimitInferenceRequests(service.NewRequestLimiter(cfg)))
-	NewAIHandler(nil, service.NewLogService(repo)).RegisterRoutes(group)
+	NewAIHandler(nil, service.NewLogService(repo), nil, nil, &config.Config{}).RegisterRoutes(group)
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"prompt":"private","n":11}`))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -149,7 +149,7 @@ func TestImageValidationErrorEnvelope(t *testing.T) {
 	defer repo.Close()
 	router := gin.New()
 	group := router.Group("/v1", func(c *gin.Context) { c.Set("identity", service.Identity{}) })
-	NewAIHandler(nil, service.NewLogService(repo)).RegisterRoutes(group)
+	NewAIHandler(nil, service.NewLogService(repo), nil, nil, &config.Config{}).RegisterRoutes(group)
 	for _, tc := range []struct{ path, body, code, param string }{
 		{"generations", `{"prompt":"  "}`, "invalid_image_prompt", "prompt"},
 		{"edits", `{"prompt":"private"}`, "invalid_image_reference", "image"},

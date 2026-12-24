@@ -232,7 +232,14 @@ func (e *ImageError) defaultMessage() string {
 		return "图片生成请求暂时受限，请稍后重试"
 	case "image_upload_rate_limited":
 		return "参考图片上传暂时受限，请稍后重试"
+	case "no_authorized_image_account":
+		return "no available image account for authorized plans/routes"
+	case "rate_limit_exceeded":
+		return "The upstream image service is rate limited. Please retry later."
 	case "insufficient_quota":
+		if e.RetryAfter > 0 {
+			return "no available image quota"
+		}
 		return "当前图片生成额度暂时不足，请稍后重试"
 	case "upstream_image_poll_rate_limited":
 		return "图片结果查询暂时受限，请稍后重试"

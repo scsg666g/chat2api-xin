@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -36,8 +37,14 @@ func TestPictureStreamSignals(t *testing.T) {
 		if id != "task" || !errors.Is(err, tc.want) {
 			t.Fatal(tc, id, err)
 		}
-		if _, _, err := readConversationSSEWithMessage(strings.NewReader(stream), nil, false, false); err != nil {
-			t.Fatal("non-image flow changed", err)
+		var event map[string]any
+		if err := json.Unmarshal([]byte(tc.event), &event); err != nil {
+			t.Fatal(err)
+		}
+		_, _, textErr := readConversationSSEWithMessage(strings.NewReader(stream), nil, false, false)
+		inline := event["error"] != nil || event["error_code"] != nil
+		if (textErr != nil) != inline || (inline && !strings.Contains(textErr.Error(), "ChatGPT SSE upstream error")) {
+			t.Fatal(tc.event, textErr)
 		}
 	}
 	if !InterruptedImageStream(io.ErrUnexpectedEOF) || InterruptedImageStream(ErrImagePolicy) || InterruptedImageStream(&UpstreamHTTPError{StatusCode: 503}) {
@@ -75,11 +82,10 @@ func TestProbeOneFinalGET(t *testing.T) {
 		t.Fatal(m.paths, err)
 	}
 }
-func TestProbeStopsOnRateLimit(t *testing.T) {
-	m := &probeTransport{statuses: []int{429}}
+func TestProbeRetriesRetrievalRateLimit(t *testing.T) {
+	m := &probeTransport{statuses: []int{429, 200}, body: `{"messages":[]}`}
 	p := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("task")
-	var failure *UpstreamHTTPError
-	if _, err := p.Check(t.Context(), false); !errors.As(err, &failure) || failure.StatusCode != 429 || len(m.paths) != 1 {
+	if _, err := p.Check(t.Context(), false); err != nil || len(m.paths) != 2 || m.paths[0] != m.paths[1] {
 		t.Fatal(err, m.paths)
 	}
 }

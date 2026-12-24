@@ -131,9 +131,7 @@ func (t *selectionTrace) reason(ctx context.Context, err error) string {
 			return "account_check_timeout"
 		case t.Errors > 0:
 			return "account_check_failed"
-		case t.Checks >= imageCandidateLimit:
-			return "candidate_limit"
-		case t.Empty == 0 && failure.RetryAt.IsZero():
+		case t.Empty == 0 && failure.RetryAt.IsZero() && failure.RetryAfter == 0:
 			return "no_eligible_account"
 		}
 	}

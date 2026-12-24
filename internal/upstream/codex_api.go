@@ -124,21 +124,28 @@ func (c *CodexAPI) ReadImage(reader io.Reader) ([]byte, error) {
 			continue
 		}
 		if message, ok := event["error"].(map[string]any); ok {
-			return nil, codexImageFailure(message)
+			return nil, parseCodexStreamError(message)
 		}
 		eventType, _ := event["type"].(string)
 		if strings.Contains(eventType, "error") {
-			return nil, codexImageFailure(event)
+			return nil, parseCodexStreamError(event)
 		}
 		switch eventType {
+		case "response.failed", "response.incomplete":
+			if response, ok := event["response"].(map[string]any); ok {
+				if errObj, ok := response["error"].(map[string]any); ok {
+					return nil, parseCodexStreamError(errObj)
+				}
+				if details, ok := response["incomplete_details"].(map[string]any); ok {
+					return nil, parseCodexStreamError(details)
+				}
+			}
+			return nil, parseCodexStreamError(event)
 		case "response.output_item.done":
 			item, _ := event["item"].(map[string]any)
 			if data, ok := decodeCodexImageItem(item); ok {
 				return data, nil
 			}
-		case "response.failed":
-			response, _ := event["response"].(map[string]any)
-			return nil, codexImageFailure(response)
 		case "response.completed":
 			response, _ := event["response"].(map[string]any)
 			if response["error"] != nil {
@@ -197,4 +204,61 @@ func decodeCodexImageItem(item map[string]any) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
+}
+
+func parseCodexStreamError(value map[string]any) error {
+	if signal := imageErrorSignal(value); signal != nil && signal != ErrImageRateLimit && signal != ErrImageQuota {
+		return codexImageFailure(value)
+	}
+	if value == nil {
+		return &CodexStreamError{Message: "unknown error"}
+	}
+	if nested, ok := value["error"].(map[string]any); ok && nested != nil {
+		value = nested
+	}
+	code, _ := value["code"].(string)
+	if code == "" {
+		code, _ = value["reason"].(string)
+	}
+	if code == "" {
+		code, _ = value["type"].(string)
+	}
+	msg := messageString(value)
+	resetsAt := int64(numberField(value["resets_at"]))
+	resetsIn := int(numberField(value["resets_in_seconds"]))
+	if resetsIn == 0 {
+		resetsIn = int(numberField(value["clears_in"]))
+	}
+	return &CodexStreamError{
+		Code:            code,
+		Message:         msg,
+		ResetsAt:        resetsAt,
+		ResetsInSeconds: resetsIn,
+	}
+}
+
+func numberField(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	default:
+		return 0
+	}
+}
+
+func messageString(value map[string]any) string {
+	for _, key := range []string{"message", "detail", "reason", "code"} {
+		if text, ok := value[key].(string); ok && text != "" {
+			return text
+		}
+	}
+	data, _ := json.Marshal(value)
+	return string(data)
 }

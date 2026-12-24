@@ -29,7 +29,7 @@ func TestRequestConcurrencyChangesWhileRequestsRun(t *testing.T) {
 	api := router.Group("/api", func(c *gin.Context) {
 		c.Set("identity", service.Identity{})
 	})
-	NewTaskHandler(tasks).RegisterRoutes(api)
+	NewTaskHandler(tasks, nil, nil, cfg).RegisterRoutes(api)
 	inference := router.Group("/v1", LimitInferenceRequests(limiter))
 	started := make(chan struct{}, 4)
 	release := [2]chan struct{}{make(chan struct{}), make(chan struct{})}

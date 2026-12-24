@@ -93,16 +93,16 @@ func TestSelectionBusyDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	routes := []string{"web"}
-	account, ok, err := repo.AcquireImageAccount(ctx, routes, nil, 1, nil, false)
+	account, ok, err := repo.AcquireImageAccount(ctx, repository.ImageSelectFilter{Routes: routes}, 1)
 	if err != nil || !ok {
 		t.Fatal("fixture claim", err)
 	}
-	defer repo.ReleaseImageAccountByID(ctx, account.ID)
+	defer repo.FinishImageLease(ctx, account, repository.ImageOutcome{Kind: repository.ImageOutcomeReleaseOnly})
 	service := NewAccountService(repo, NewProxyService(&config.Config{}))
 	wait, cancel := context.WithTimeoutCause(ctx, 150*time.Millisecond, ErrImageBudget)
 	defer cancel()
 	trace := startSelection(nil, 0, 1)
-	_, err = service.imageToken(wait, routes, nil, false, map[string]bool{}, trace)
+	_, err = service.acquireImageLease(wait, routes, nil, false, nil, map[string]bool{}, trace)
 	trace.finish(wait, err)
 	if !errors.Is(err, context.DeadlineExceeded) || trace.Reason != "account_wait_timeout" ||
 		trace.Checks != 0 || trace.Busy != 1 || trace.WaitMS <= 0 || trace.TotalMS < trace.WaitMS {

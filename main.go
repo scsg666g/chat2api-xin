@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/handler"
@@ -32,6 +33,7 @@ func main() {
 	proxyService := service.NewProxyService(cfg)
 	accountService := service.NewAccountService(repo, proxyService)
 	imageService := service.NewImageService(repo, cfg)
+	uploadService := service.NewUploadService(cfg)
 	logService := service.NewLogService(repo)
 	conversationService := service.NewConversationService(repo)
 	catalogService := service.NewCatalogService(accountService, proxyService, cfg)
@@ -53,10 +55,11 @@ func main() {
 	systemHandler.RegisterVersion(engine)
 	imageHandler := handler.NewImageHandler(imageService)
 	imageHandler.RegisterPublic(engine)
-	taskHandler := handler.NewTaskHandler(taskService)
+	taskHandler := handler.NewTaskHandler(taskService, uploadService, imageService, cfg)
 	identity := handler.Identity(authService)
 	api := engine.Group("/api", identity)
 	handler.NewConversationHandler(conversationService).RegisterRoutes(api)
+	handler.NewUploadHandler(uploadService).RegisterRoutes(api)
 	taskHandler.RegisterRoutes(api)
 	admin := engine.Group("/api", identity, handler.Admin)
 	handler.NewAccountHandler(accountService).RegisterRoutes(admin)
@@ -71,7 +74,7 @@ func main() {
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)
 	inference := v1.Group("", handler.LimitInferenceRequests(requestLimiter))
-	handler.NewAIHandler(aiService, logService).RegisterRoutes(inference)
+	handler.NewAIHandler(aiService, logService, uploadService, imageService, cfg).RegisterRoutes(inference)
 	handler.NewAudioHandler(audioService, logService).RegisterRoutes(inference)
 	engine.NoRoute(handler.Static("web"))
 	if err := repo.InterruptRunningLogs(ctx, time.Now()); err != nil {
@@ -79,8 +82,11 @@ func main() {
 	}
 	repo.FailRunningTasks(context.Background(), time.Now().UTC())
 	repo.ResetAccountImageInflight(context.Background())
+	if err := repo.RecoverLegacyLimitedAccounts(context.Background()); err != nil {
+		log.Printf("恢复历史限流账号失败: %v", err)
+	}
 
-	scheduler := service.NewScheduler(accountService, imageService, taskService, logService, cfg)
+	scheduler := service.NewScheduler(accountService, imageService, uploadService, taskService, logService, cfg)
 	scheduler.Run(ctx)
 	server := &http.Server{Addr: net.JoinHostPort(cfg.Bind, cfg.Port), Handler: engine, ReadHeaderTimeout: 10 * time.Second}
 	shutdownDone := make(chan struct{})

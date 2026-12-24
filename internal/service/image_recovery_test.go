@@ -349,11 +349,11 @@ func TestRecoveryNoAlternatePreservesCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	routes := []string{"web"}
-	busy, ok, err := repo.AcquireImageAccount(ctx, routes, nil, 1, nil, false)
+	busy, ok, err := repo.AcquireImageAccount(ctx, repository.ImageSelectFilter{Routes: routes}, 1)
 	if err != nil || !ok {
 		t.Fatal("failed to reserve busy account", err)
 	}
-	defer repo.ReleaseImageAccountByID(ctx, busy.ID)
+	defer repo.FinishImageLease(ctx, busy, repository.ImageOutcome{Kind: repository.ImageOutcomeReleaseOnly})
 	s := AIService{accounts: NewAccountService(repo, NewProxyService(&config.Config{}))}
 	log := &CallLog{started: time.Now(), identity: Identity{Routes: routes}, detail: map[string]any{}}
 	first := recoveryText(imageReply{}, "图片暂时无法处理，请稍后重试。")

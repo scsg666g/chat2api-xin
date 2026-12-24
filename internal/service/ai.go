@@ -23,6 +23,7 @@ import (
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/protocol"
+	"github.com/basketikun/chatgpt2api/internal/repository"
 	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
 	"github.com/disintegration/imaging"
 )
@@ -67,18 +68,21 @@ type ImageResult struct {
 	RevisedPrompt string
 }
 type ImageError struct {
-	confirmedFour  string
-	responseMode   string
-	responseLimit  int
-	inputHint      string // Only set by local validation, never from a remote response.
-	Err            error
-	Status         int
-	Type           string
-	Code           string
-	Param          any
-	RetryAt        time.Time // Internal account/pool cooldown, not a client Retry-After.
-	ConversationID string
-	AccountEmail   string
+	accountID       int64
+	accountSwitched bool
+	confirmedFour   string
+	responseMode    string
+	responseLimit   int
+	inputHint       string // Only set by local validation, never from a remote response.
+	Err             error
+	Status          int
+	Type            string
+	Code            string
+	Param           any
+	RetryAt         time.Time // Internal account/pool cooldown, not a client Retry-After.
+	ConversationID  string
+	AccountEmail    string
+	RetryAfter      int
 }
 
 func (e *ImageError) Error() string { return e.Err.Error() }
@@ -270,10 +274,12 @@ func (s *AIService) StoreProtocol(key string, stream bool, value any) {
 }
 
 type imageRetry struct {
-	polls    int
-	number   int
-	limit    int
-	previous *ImageError
+	switches    int
+	excludedIDs []int64
+	polls       int
+	number      int
+	limit       int
+	previous    *ImageError
 }
 
 func (retry *imageRetry) advance(ctx context.Context, err *ImageError, retryable bool) bool {
@@ -286,41 +292,36 @@ func (retry *imageRetry) advance(ctx context.Context, err *ImageError, retryable
 }
 
 // generateImage selects one account and generates a single image.
-func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry, p imagePlan, left *int) (ImageResult, bool, *ImageError) {
+func (s *AIService) generateImage(ctx context.Context, request ImageRequest, callLog *CallLog, index int, attempted map[string]bool, retry imageRetry, p imagePlan, left *int) (result ImageResult, again bool, failure *ImageError) {
 	hasReferenceImages := len(request.Images) > 0
 	selection := startSelection(callLog, index, retry.number+1)
 	selection.noWait = recoveryReason(retry.previous) != ""
-	token, err := s.accounts.imageToken(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, attempted, selection)
+	lease, err := s.accounts.acquireImageLease(ctx, callLog.identity.Routes, callLog.identity.Plans, hasReferenceImages, retry.excludedIDs, attempted, selection)
 	if err != nil {
 		selection.finish(ctx, err)
 		failure := newImageError(err)
-		if selection.noWait && (failure.Code == "insufficient_quota" || failure.Code == "image_upload_rate_limited") {
+		if failure.Code == "no_authorized_image_account" {
+			callLog.Add("无符合该密钥授权套餐/线路的可用账号", map[string]any{"position": index, "plans": callLog.identity.Plans, "routes": callLog.identity.Routes})
+		}
+		if selection.noWait && (failure.Status == http.StatusTooManyRequests || errors.Is(err, errImageUnavailable)) {
 			// An unsuccessful search for a replacement is not a new generation.
 			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_reason": "没有其他立即可用的账号"})
 			return ImageResult{}, false, retry.previous
 		}
 		return ImageResult{}, false, failure
 	}
-	success := false
-	// A completed non-image answer or a policy denial is not an account
-	// failure. Release its slot without marking success or charging quota.
-	var neutralID int64
+	outcome := repository.ImageOutcome{Kind: repository.ImageOutcomeReleaseOnly}
 	defer func() {
-		if neutralID != 0 {
-			s.accounts.repo.ReleaseImageAccountByID(context.Background(), neutralID)
-			return
+		outcome.Now = time.Now().UTC()
+		s.accounts.FinishImageLease(context.Background(), lease, outcome)
+		if failure != nil && failure != retry.previous {
+			failure.accountID = lease.AccountID
 		}
-		s.accounts.ReleaseImageToken(context.Background(), token, success)
 	}()
-	account, err := s.accounts.Account(ctx, token)
-	if err != nil {
-		selection.finish(ctx, err)
-		return ImageResult{}, false, newImageError(err)
-	}
 	// Selection can consume the entire retry window. Do not count a skipped
 	// submission as an upstream attempt, an account failure or a quota charge.
 	if failure := p.submissionError(ctx, retry); failure != nil {
-		neutralID = account.ID
+		outcome.Kind = repository.ImageOutcomeReleaseOnly
 		selection.finish(ctx, failure)
 		callLog.Add("选中账号后停止提交", map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": failure.Code})
 		if selection.noWait && failure.Code == "insufficient_retry_budget" {
@@ -329,31 +330,20 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		return ImageResult{}, false, failure
 	}
 	selection.finish(ctx, nil)
-	codex := account.IsCodex && slices.Contains(callLog.identity.Routes, "codex")
-	email := ""
-	if account.Email != nil {
-		email = *account.Email
-	}
+	codex := lease.IsCodex && slices.Contains(callLog.identity.Routes, "codex")
+	email, activeToken := lease.Email, lease.AccessToken
 	if s.accounts.imageHealth.cooling(email) {
-		neutralID = account.ID
 		callLog.Add("提交前账号已进入生图能力冷却", map[string]any{"position": index})
 		if selection.noWait {
 			return ImageResult{}, false, retry.previous
 		}
 		return ImageResult{}, false, newImageError(errImageUnavailable)
 	}
-	if !codex && hasReferenceImages && account.ImageUploadBlockedUntil > time.Now().Unix() {
-		neutralID = account.ID
-		if selection.noWait {
-			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_reason": "备用账号已进入上传冷却"})
-			return ImageResult{}, false, retry.previous
-		}
-		imageErr := newImageUploadRateLimitError(time.Unix(account.ImageUploadBlockedUntil, 0))
-		imageErr.AccountEmail = email
-		imageErr.Err = &imageRecoveryError{imageErr.Err, "提交前发现该账号已进入上传冷却"}
-		return ImageResult{}, imageRetryable(imageErr), imageErr
+	if attempted != nil {
+		attempted[email] = true
 	}
-	if previous := retry.previous; previous != nil {
+	outcome.Kind = repository.ImageOutcomeFail
+	if previous := retry.previous; previous != nil && !previous.accountSwitched {
 		detail := map[string]any{
 			"position": index, "attempt": retry.number, "max_retries": retry.limit,
 			"previous_account_email": previous.AccountEmail, "account_email": email,
@@ -369,10 +359,34 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	}
 	callLog.Update(map[string]any{"account_email": email})
 	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
+
 	var data []byte
 	var downloadMS int64
 	var confirmedFour string
 	conversationID := ""
+	// Retry authentication once, only before a conversation exists. A transient
+	// refresh failure must not invalidate a healthy account.
+	submitWithRefresh := func(submit func() error) error {
+		submitErr := submit()
+		if submitErr == nil || conversationID != "" || !invalidTokenError(submitErr) {
+			return submitErr
+		}
+		next, invalid, refreshErr := s.accounts.RefreshTokenAfter401(ctx, lease)
+		if refreshErr == nil && next != "" && next != activeToken {
+			activeToken = next
+			submitErr = submit()
+			if submitErr == nil || !invalidTokenError(submitErr) {
+				return submitErr
+			}
+			invalid = true
+		}
+		if invalid {
+			s.accounts.MarkInvalidIfTokenMatches(ctx, lease.AccountID, activeToken, submitErr.Error())
+		}
+		e := newImageError(submitErr)
+		e.accountSwitched = invalid
+		return e
+	}
 	prompt := p.upstreamPrompt(request)
 	if codex {
 		encoded := make([]string, 0, len(request.Images))
@@ -380,7 +394,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			encoded = append(encoded, base64.StdEncoding.EncodeToString(image))
 		}
 		callLog.Add("请求 Codex 图片生成", map[string]any{"position": index})
-		data, err = chatgpt.NewCodexAPI(token, chatgpt.CodexBaseURL, account.Proxy, s.proxy).WithAccountID(account.AccountID).StartImageGen(ctx, prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+		submit := func() error {
+			var e error
+			data, e = chatgpt.NewCodexAPI(activeToken, chatgpt.CodexBaseURL, lease.Proxy, s.proxy).WithAccountID(lease.AccountIDHeader).StartImageGen(ctx, prompt, p.settings.CodexModel, p.settings.CodexImageModel, encoded, defaultString(request.Size, "2048x2048"), defaultString(request.Quality, "auto"))
+			return e
+		}
+		err = submitWithRefresh(submit)
 		if err == nil {
 			callLog.Add("Codex 图片生成完成", map[string]any{"position": index})
 		} else {
@@ -404,24 +423,30 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			callLog.Add("Codex 图片生成失败", fields)
 		}
 	} else {
-		client := chatgpt.NewOpenAIBackendWithSettings(token, account.Proxy, s.proxy, s.config, p.settings).WithAccountID(account.AccountID)
 		callLog.Add("请求上游对话", map[string]any{"position": index, "model": s.config.DefaultModel})
-		content := []any{map[string]any{"type": "text", "text": imagePrompt(prompt, request.Size, request.Quality)}}
-		for imageIndex, image := range request.Images {
-			content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
-		}
-		message := map[string]any{"role": "user", "content": content}
-		if settings := imageGenerationSettings(request.Size); settings != nil {
-			message["image_generation_settings"] = settings
-		}
-		policyText := strings.Builder{}
-		trace := client.TrackConversation()
-		callLog.setConversation(index, trace)
-		conversationID, err = client.StartConversation(ctx, []map[string]any{message}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
-			policyText.WriteString(value)
-			return nil
+		var policyText strings.Builder
+		var client *chatgpt.OpenAIBackendAPI
+		var trace *chatgpt.ConversationTrace
+		err = submitWithRefresh(func() error {
+			client = chatgpt.NewOpenAIBackendWithSettings(activeToken, lease.Proxy, s.proxy, s.config, p.settings).WithAccountID(lease.AccountIDHeader)
+			policyText.Reset()
+			content := []any{map[string]any{"type": "text", "text": imagePrompt(prompt, request.Size, request.Quality)}}
+			for imageIndex, image := range request.Images {
+				content = append(content, map[string]any{"type": "image", "data": image, "name": imageValue(request.ImageNames, imageIndex, "image.png"), "mime": imageValue(request.ImageMIMEs, imageIndex, "image/png")})
+			}
+			message := map[string]any{"role": "user", "content": content}
+			if settings := imageGenerationSettings(request.Size); settings != nil {
+				message["image_generation_settings"] = settings
+			}
+			trace = client.TrackConversation()
+			callLog.setConversation(index, trace)
+			conversationID, err = client.StartConversation(ctx, []map[string]any{message}, s.config.DefaultModel, "", []string{"picture_v2"}, false, func(value string) error {
+				policyText.WriteString(value)
+				return nil
+			})
+			callLog.setConversation(index, nil)
+			return err
 		})
-		callLog.setConversation(index, nil)
 		activity := trace.Snapshot()
 		stream := trace.ImageReply()
 		end := time.Now().UnixMilli()
@@ -468,18 +493,33 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
 				confirmedFour = probe.ConfirmedEmptyFour()
 			}
-			if errors.Is(err, errImageQuotaText) {
-				quotaNotice := policyText.String()
-				if final := lookupImageReply(probe); imageQuotaDenied(final.Text) {
-					quotaNotice = final.Text
+			if err != nil && !probe.ImageActive() && ctx.Err() == nil {
+				notice := policyText.String()
+				if final := lookupImageReply(probe); final.Assistant && !final.Partial && final.Text != "" {
+					notice = final.Text
 				}
-				until := imageQuotaReset(quotaNotice, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
-				if blockErr := s.accounts.repo.BlockImageQuota(context.WithoutCancel(ctx), account.ID, until); blockErr != nil {
-					callLog.Add("生图额度冷却保存失败", map[string]any{"error": blockErr.Error()})
-				} else {
-					callLog.Add("上游生图额度不足，已暂停使用该账号生图", map[string]any{"retry_at": until.Format(time.RFC3339)})
+				if errors.Is(err, errImageQuotaText) || errors.Is(err, errImageTechnical) || errors.Is(err, chatgpt.ErrImageNotGenerated) {
+					decision := ClassifyAssistantNoImageText(notice, time.Now().UTC())
+					switch decision.Kind {
+					case AssistantTextContentPolicy:
+						err = withBusinessReply(chatgpt.ErrImagePolicy, notice)
+					case AssistantTextImageQuota, AssistantTextImageRateLimit:
+						outcome = repository.ImageOutcome{Kind: repository.ImageOutcomeImageCooldown, CooldownUntil: decision.CooldownUntil, DefaultBackoffs: decision.DefaultBackoffs, Reason: decision.Reason}
+						kind, code := "insufficient_quota", "insufficient_quota"
+						if decision.Kind == AssistantTextImageRateLimit {
+							kind, code = "rate_limit_error", "rate_limit_exceeded"
+						}
+						err = &ImageError{Err: errors.New(decision.Reason), Status: 429, Type: kind, Code: code, RetryAfter: decision.RetryAfterSecs, accountSwitched: true}
+					case AssistantTextTechnicalError:
+						err = errImageTechnical
+					default:
+						if errors.Is(err, errImageQuotaText) {
+							until := imageQuotaReset(notice, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)
+							outcome = repository.ImageOutcome{Kind: repository.ImageOutcomeImageCooldown, CooldownUntil: until.Unix(), Reason: "生图额度不足"}
+							err = &ImageError{Err: err, Status: 429, Type: "insufficient_quota", Code: "insufficient_quota", RetryAt: until, accountSwitched: true}
+						}
+					}
 				}
-				err = &ImageError{Err: err, Status: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", RetryAt: until}
 			}
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
@@ -500,19 +540,12 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			}
 		}
 	}
+
 	if err != nil {
-		if retryAt, accountOnly := imageUploadCooldown(err, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second); !retryAt.IsZero() {
-			imageErr := newImageUploadRateLimitError(retryAt)
-			imageErr.AccountEmail = email
-			if blockErr := s.accounts.repo.BlockImageUpload(context.WithoutCancel(ctx), account.ID, retryAt); blockErr != nil {
-				callLog.Add("参考图上传冷却保存失败", map[string]any{"error": blockErr.Error()})
-			} else {
-				callLog.Add("上游参考图上传限流，已暂停该账号上传", map[string]any{"account_email": email, "retry_at": retryAt.Format(time.RFC3339)})
-				if accountOnly && hasReferenceImages && conversationID == "" {
-					imageErr.Err = &imageRecoveryError{imageErr.Err, "单账号参考图上传冷却已生效"}
-				}
-			}
-			return ImageResult{}, imageRetryable(imageErr), imageErr
+		if decision := ClassifyUpstreamLimitError(err, time.Now().UTC()); decision.Matched {
+			outcome = repository.ImageOutcome{Kind: decision.OutcomeKind, CooldownUntil: decision.CooldownUntil, DefaultBackoffs: decision.DefaultBackoffs, Reason: decision.Reason}
+			failure := &ImageError{Err: err, Status: decision.HTTPStatus, Type: decision.ErrorType, Code: decision.ErrorCode, RetryAfter: decision.RetryAfterSecs, AccountEmail: email, ConversationID: conversationID, accountSwitched: decision.OutcomeKind != 0}
+			return ImageResult{}, decision.Retryable, failure
 		}
 		imageErr := newImageError(err)
 		s.accounts.imageHealth.failed(email, imageErr, time.Now(), callLog, index)
@@ -539,9 +572,23 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		imageErr.confirmedFour = confirmedFour
 		if imageErr.Type == "invalid_request_error" || imageErr.Code == "image_not_generated" {
-			neutralID = account.ID
+			outcome.Kind = repository.ImageOutcomeReleaseOnly
 		}
 		imageErr.ConversationID, imageErr.AccountEmail = conversationID, email
+		if imageErr.accountSwitched {
+			return ImageResult{}, conversationID == "" || imageErr.Status == http.StatusTooManyRequests, imageErr
+		}
+		if conversationID != "" && imageErr.Code == "upstream_error" && !errors.Is(err, errImageTechnical) {
+			// An ambiguous failure after submission must not create a second image.
+			return ImageResult{}, false, imageErr
+		}
+		if codex {
+			// A broken Codex stream may already have submitted an image.
+			var httpErr *chatgpt.UpstreamHTTPError
+			if !errors.As(imageErr.Err, &httpErr) && !invalidTokenError(imageErr.Err) && recoveryReason(imageErr) == "" {
+				return ImageResult{}, false, imageErr
+			}
+		}
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
 	callLog.Add("保存图片", map[string]any{"position": index, "download_ms": downloadMS})
@@ -549,13 +596,13 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	var stored StoredImage
 	err = retryTransfer(p.result, p.settings.SaveRetries, left, "保存图片", callLog, index, func() error {
 		var e error
-		stored, e = s.images.saveAt(p.result, data, request.BaseURL, now, p.settings.Storage)
+		stored, e = s.images.saveAt(p.result, data, request.BaseURL, now, p.settings.Storage, request.Prompt)
 		return e
 	})
 	if err != nil {
 		return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_save_failed", AccountEmail: email, ConversationID: conversationID}
 	}
-	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
+	result = ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
 	s.accounts.imageHealth.succeeded(email, callLog, index)
 	saved := map[string]any{"position": index, "url": stored.URL}
 	if reason := recoveryReason(retry.previous); reason != "" {
@@ -563,7 +610,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		saved["recovered_from"] = retry.previous.Code
 	}
 	callLog.Add("图片已保存", saved)
-	success = true
+	outcome.Kind = repository.ImageOutcomeSuccess
 	return result, false, nil
 }
 

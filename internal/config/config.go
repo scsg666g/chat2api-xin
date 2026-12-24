@@ -169,6 +169,7 @@ type ImageSettings struct {
 	AccountConcurrency     int          `yaml:"account_concurrency" json:"account_concurrency"`
 	AccountRetries         int          `yaml:"account_retries" json:"account_retries"`
 	QuotaCooldownSecs      int          `yaml:"quota_cooldown_secs" json:"quota_cooldown_secs"`
+	AccountDailyLimit      int          `yaml:"account_daily_limit" json:"account_daily_limit"`
 	CodexModel             string       `yaml:"codex_model" json:"codex_model"`
 	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
 	GenerationPrompt       string       `yaml:"generation_prompt" json:"generation_prompt"`
@@ -459,6 +460,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		account = map[string]any{}
 	}
 	imageFields := map[string]string{
+		"image_account_daily_limit":     "account_daily_limit",
 		"image_api_budget_secs":         "api_budget_secs",
 		"image_task_budget_secs":        "task_budget_secs",
 		"image_result_reserve_secs":     "result_reserve_secs",
@@ -527,7 +529,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 					return nil, err
 				}
 				value = words
-			case "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
+			case "account_daily_limit", "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
 				}
@@ -711,6 +713,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_api_partial"] = c.Image.APIPartial
 	result["image_task_partial"] = c.Image.TaskPartial
 
+	result["image_account_daily_limit"] = c.Image.AccountDailyLimit
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB
