@@ -68,12 +68,8 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	// Serialize the per-owner count and insert, never the actual queue wait.
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
-	active, err := s.repo.CountActiveTasks(ctx, identity.ID)
-	if err != nil {
+	if err := s.checkTaskLimit(ctx, identity.ID); err != nil {
 		return repository.Task{}, err
-	}
-	if active >= maxActiveTasks {
-		return repository.Task{}, ErrTooManyTasks
 	}
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
@@ -92,6 +88,15 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 		go s.runImage(identity, item, request, slot)
 	}
 	return item, err
+}
+
+// Caller holds submitMu through insertion or reactivation of the task.
+func (s *TaskService) checkTaskLimit(ctx context.Context, owner string) error {
+	active, err := s.repo.CountActiveTasks(ctx, owner)
+	if err == nil && active >= maxActiveTasks {
+		return ErrTooManyTasks
+	}
+	return err
 }
 
 func (s *TaskService) runImage(identity Identity, task repository.Task, request ImageRequest, slot *Reservation) {
@@ -119,28 +124,45 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		if errors.As(err, &imageErr) {
 			task.ConversationID = imageErr.ConversationID
 			task.AccountEmail = imageErr.AccountEmail
+			if canOfferResume(task, imageErr) {
+				task.ResumeAccountID = imageErr.accountID
+				task.ResumeScope = imageErr.originalAccount
+				task.ResumeUntil = ended.Add(resumeLifetime).Unix()
+				// Preserve edit input usage without retaining the reference files.
+				task.InputTokens, _, _ = imageTaskUsage(request, nil)
+			}
 		}
 		task.Status, task.Error, task.Progress = "error", imageErr.PublicMessage(), ""
 		s.repo.SaveTask(ctx, task)
 		return
 	}
+	if err := s.finishImages(ctx, task, request, results); err != nil {
+		log.Printf("保存图片任务 %d 的结果失败: %v", task.ID, err)
+	}
+}
+
+func (s *TaskService) finishImages(ctx context.Context, task repository.Task, request ImageRequest, results []ImageResult) error {
 	output := make([]repository.TaskResult, 0, len(results))
 	for _, result := range results {
 		index := result.Position
 		output = append(output, repository.TaskResult{TaskID: task.ID, Position: index, Type: "image", Name: "image-" + strconv.Itoa(index+1) + ".png", URL: result.URL, RevisedPrompt: result.RevisedPrompt, ContentType: "image/png"})
 	}
 	if err := s.repo.ReplaceTaskResults(ctx, task.ID, output); err != nil {
-		log.Printf("保存图片任务 %d 的结果失败: %v", task.ID, err)
-		task.Status, task.Error = "error", imageSaveFailureMessage
+		task.Status, task.Error, task.Progress = "error", imageSaveFailureMessage, ""
 		s.repo.SaveTask(ctx, task)
-		return
+		return err
 	}
-	task.InputTokens, task.OutputTokens, task.TotalTokens = imageTaskUsage(request, results)
+	input, outputTokens, total := imageTaskUsage(request, results)
+	if task.Progress == "resume_poll" {
+		input, total = task.InputTokens, task.InputTokens+outputTokens
+	}
+	task.InputTokens, task.OutputTokens, task.TotalTokens = input, outputTokens, total
 	task.Status, task.Progress = "success", ""
 	if len(results) < request.Count {
 		task.Status = "partial"
 	}
-	s.repo.SaveTask(ctx, task)
+	_, err := s.repo.SaveTask(ctx, task)
+	return err
 }
 
 func (s *TaskService) CleanupExpired(ctx context.Context) error {

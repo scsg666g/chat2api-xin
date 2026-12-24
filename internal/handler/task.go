@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/repository"
@@ -24,6 +25,24 @@ func (h *TaskHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/tasks", h.list)
 	router.POST("/tasks/image-generation", h.imageGeneration)
 	router.POST("/tasks/image-edit", h.imageEdit)
+	router.POST("/tasks/:id/resume-poll", h.resumePoll)
+}
+
+func (h *TaskHandler) resumePoll(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(c, http.StatusBadRequest, errors.New("任务编号格式不正确"))
+		return
+	}
+	item, err := h.service.ResumePoll(c.Request.Context(), identity(c), id)
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		writeError(c, http.StatusNotFound, errors.New("任务不存在"))
+	case errors.Is(err, repository.ErrResumeUnavailable):
+		writeError(c, http.StatusConflict, err)
+	default:
+		writeTask(c, item, err)
+	}
 }
 
 func (h *TaskHandler) list(c *gin.Context) {
@@ -94,11 +113,26 @@ func splitQuery(value string) []string {
 	return strings.Split(value, ",")
 }
 func taskResponse(item repository.Task) gin.H {
+	var resumeUntil *time.Time
+	if item.CanResumePoll(time.Now()) {
+		end := time.Unix(item.ResumeUntil, 0).UTC()
+		resumeUntil = &end
+	}
 	results := make([]gin.H, 0, len(item.Results))
 	for _, result := range item.Results {
 		results = append(results, gin.H{"position": result.Position, "type": result.Type, "name": result.Name, "url": result.URL, "revised_prompt": result.RevisedPrompt, "content_type": result.ContentType, "size": result.Size})
 	}
-	return gin.H{"id": item.ID, "title": item.Title, "history_id": item.HistoryID, "turn_id": item.TurnID, "type": item.Type, "status": item.Status, "prompt": item.Prompt, "prompt_deleted": item.PromptDeleted, "results_deleted": item.ResultsDeleted, "model": item.Model, "size": item.Size, "quality": item.Quality, "output_count": item.OutputCount, "error": item.Error, "progress": item.Progress, "duration_ms": item.DurationMS, "input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "total_tokens": item.TotalTokens, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "started_at": item.StartedAt, "ended_at": item.EndedAt, "elapsed_seconds": item.ElapsedSeconds(), "results": results}
+	return gin.H{
+		"id": item.ID, "title": item.Title, "history_id": item.HistoryID, "turn_id": item.TurnID,
+		"type": item.Type, "status": item.Status, "prompt": item.Prompt,
+		"prompt_deleted": item.PromptDeleted, "results_deleted": item.ResultsDeleted,
+		"model": item.Model, "size": item.Size, "quality": item.Quality, "output_count": item.OutputCount,
+		"error": item.Error, "progress": item.Progress, "duration_ms": item.DurationMS,
+		"input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "total_tokens": item.TotalTokens,
+		"created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "started_at": item.StartedAt, "ended_at": item.EndedAt,
+		"elapsed_seconds": item.ElapsedSeconds(), "results": results,
+		"can_resume_poll": resumeUntil != nil, "resume_until": resumeUntil,
+	}
 }
 
 type ImageGenerationRequest struct {

@@ -24,6 +24,8 @@ func NextShanghaiMidnightUnix(t time.Time) int64 {
 }
 
 type ImageSelectFilter struct {
+	// A result lookup may only read from the account that submitted the turn.
+	OnlyAccountID  int64
 	Routes         []string
 	Plans          []string
 	NeedUpload     bool
@@ -104,6 +106,9 @@ type ImageOutcome struct {
 func eligibleImageAccounts(db *gorm.DB, filter ImageSelectFilter) *gorm.DB {
 	filter = filter.normalized()
 	q := db.Where("status = ? AND image_cooldown_until <= ?", "正常", filter.NowUnix)
+	if filter.OnlyAccountID != 0 {
+		q = q.Where("id = ?", filter.OnlyAccountID)
+	}
 	if !filter.webRoute() {
 		q = q.Where("is_codex = ?", true)
 	}
@@ -368,7 +373,11 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 		a.settleBalance(outcome)
 		switch outcome.Kind {
 		case ImageOutcomeReleaseOnly:
-			return nil
+			// A recovered result may fail transfer. Account for consumption
+			// without counting another generation failure or changing cooldown.
+			if !outcome.Generated {
+				return nil
+			}
 
 		case ImageOutcomeSuccess:
 			a.Success++

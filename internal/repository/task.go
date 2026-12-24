@@ -37,9 +37,40 @@ type Task struct {
 	StartedAt      *time.Time
 	EndedAt        *time.Time
 	Results        []TaskResult `gorm:"foreignKey:TaskID;constraint:OnDelete:CASCADE"`
+
+	// Private binding to the original upstream turn; never accept it from the caller.
+	ResumeAccountID int64  `gorm:"not null;default:0" json:"-"`
+	ResumeScope     string `gorm:"size:255;not null;default:''" json:"-"`
+	ResumeUntil     int64  `gorm:"not null;default:0" json:"-"`
 }
 
 func (Task) TableName() string { return "tasks" }
+
+// Only a genuine poll timeout can issue this short-lived, single-use grant.
+func (t Task) CanResumePoll(now time.Time) bool {
+	return t.Status == "error" && t.ResumeUntil > now.Unix() && t.ResumeAccountID > 0 &&
+		t.ConversationID != "" && t.AccountEmail != "" && t.OutputCount == 1 &&
+		(t.Type == "image_generation" || t.Type == "image_edit") &&
+		!t.ResultsDeleted && !t.PromptDeleted && len(t.Results) == 0
+}
+
+// Atomically claim the original row, including across simultaneous clients.
+func (r *Repository) QueueResume(ctx context.Context, task Task, now time.Time) (Task, error) {
+	result := r.db.WithContext(ctx).Model(&Task{}).
+		Where("id = ? AND owner_id = ? AND status = ? AND resume_until = ? AND resume_until > ?", task.ID, task.OwnerID, "error", task.ResumeUntil, now.Unix()).
+		Where("results_deleted = ? AND prompt_deleted = ?", false, false).
+		Updates(map[string]any{"status": "queued", "progress": "resume_poll", "error": "", "updated_at": now, "ended_at": nil})
+	if result.Error != nil {
+		return Task{}, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return Task{}, ErrResumeUnavailable
+	}
+	task.Status, task.Progress, task.Error, task.UpdatedAt, task.EndedAt = "queued", "resume_poll", "", now, nil
+	return task, nil
+}
+
+var ErrResumeUnavailable = errors.New("原任务不可继续查询，请刷新查看任务状态")
 
 func (t Task) ElapsedSeconds() float64 {
 	start := t.CreatedAt
@@ -111,6 +142,7 @@ func (r *Repository) SaveTask(ctx context.Context, item Task) (Task, error) {
 		return r.CreateTask(ctx, item)
 	}
 	values := map[string]any{"title": item.Title, "history_id": item.HistoryID, "turn_id": item.TurnID, "type": item.Type, "status": item.Status, "prompt": item.Prompt, "prompt_deleted": item.PromptDeleted, "results_deleted": item.ResultsDeleted, "model": item.Model, "size": item.Size, "quality": item.Quality, "output_count": item.OutputCount, "conversation_id": item.ConversationID, "base_url": item.BaseURL, "error": item.Error, "progress": item.Progress, "account_email": item.AccountEmail, "duration_ms": item.DurationMS, "input_tokens": item.InputTokens, "output_tokens": item.OutputTokens, "total_tokens": item.TotalTokens, "updated_at": item.UpdatedAt, "started_at": item.StartedAt, "ended_at": item.EndedAt}
+	values["resume_account_id"], values["resume_scope"], values["resume_until"] = item.ResumeAccountID, item.ResumeScope, item.ResumeUntil
 	if err := r.db.WithContext(ctx).Model(&Task{}).Where("id = ?", item.ID).Updates(values).Error; err != nil {
 		return Task{}, err
 	}

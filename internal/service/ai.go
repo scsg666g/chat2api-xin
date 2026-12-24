@@ -69,6 +69,7 @@ type ImageResult struct {
 }
 type ImageError struct {
 	accountID       int64
+	originalAccount string
 	accountSwitched bool
 	confirmedFour   string
 	responseMode    string
@@ -316,6 +317,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		s.accounts.FinishImageLease(context.Background(), lease, outcome)
 		if failure != nil && failure != retry.previous {
 			failure.accountID = lease.AccountID
+			failure.originalAccount = lease.AccountIDHeader
 		}
 	}()
 	// Selection can consume the entire retry window. Do not count a skipped

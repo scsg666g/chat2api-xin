@@ -1139,10 +1139,10 @@ Alpine.data("a6", () => {
 });
 
 /* ---------- 页面：chat ---------- */
-const progressLabels = { getting_account: "确认可用账号", uploading: "上传图片", bootstrapping: "预热首页", getting_token: "获取凭证", preparing_conversation: "准备会话", starting_generation: "启动生成", generating: "生成中", receiving_image: "接收图片" };
+const progressLabels = { getting_account: "确认可用账号", uploading: "上传图片", bootstrapping: "预热首页", getting_token: "获取凭证", preparing_conversation: "准备会话", starting_generation: "启动生成", generating: "生成中", receiving_image: "接收图片", resume_poll: "继续查询原任务" };
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
 const running = (part) => part.status === "queued" || part.status === "running";
-const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, url: task.results[0]?.url, error: task.error });
+const imagePart = (task, index, total, ratio) => ({ type: "image_task", task_id: String(task.id), index, total, ratio, status: task.status, progress: task.progress, elapsed_seconds: task.elapsed_seconds, duration_ms: task.duration_ms, url: task.results[0]?.url, error: task.error, can_resume_poll: task.can_resume_poll, resume_until: task.resume_until });
 const userContent = (text, images) => images.length ? [...(text ? [{ type: "text", text }] : []), ...images.map((image) => ({ type: "image_url", image_url: { url: image.url } }))] : text;
 const sizeOf = (settings) => settings.ratio === "auto" ? "auto" : ratios.find(([value]) => value === settings.ratio).slice(1, 3).join("x");
 
@@ -1157,7 +1157,7 @@ const recordIcons = { chat: "message-circle", image: "image", speech: "audio-lin
 Alpine.data("chat", () => {
   const retrying = new Set();
   const pendingPreviews = new Map();
-  let followed, recorder, selectionSeq = 0, pendingOps = 0;
+  let followed, recorder, resumeTimer, selectionSeq = 0, pendingOps = 0;
 
   return {
     modes: creationModes,
@@ -1206,8 +1206,10 @@ Alpine.data("chat", () => {
     sideOpen: false,
     gone: false,
     polling: new Set(),
+    resumeNow: Date.now(),
 
     init() {
+      resumeTimer = setInterval(() => this.resumeNow = Date.now(), 5000);
       api("/v1/models").then((result) => {
         const ids = [...new Set(result.data.map((item) => item.id))];
         this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
@@ -1219,6 +1221,7 @@ Alpine.data("chat", () => {
 
     destroy() {
       this.gone = true;
+      clearInterval(resumeTimer);
       recorder?.stream.getTracks().forEach((track) => track.stop());
       Object.values(this.previews).forEach((url) => URL.revokeObjectURL(url));
     },
@@ -1683,7 +1686,7 @@ Alpine.data("chat", () => {
       }
     },
 
-    async retryTask(messageIndex, failed, turn) {
+    async retryTask(messageIndex, failed, turn, resume = false) {
       const id = this.activeId;
       if (id == null || !this.loaded[id] || retrying.has(failed.task_id)) return;
       retrying.add(failed.task_id);
@@ -1696,20 +1699,22 @@ Alpine.data("chat", () => {
         return this.save(id, { messages: record.messages.map((message, index) => index === messageIndex ? { ...message, content: message.content.map((item) => item.task_id === taskId ? part : item) } : message) });
       };
       try {
-        const previous = (await api(`/api/tasks?ids=${failed.task_id}`)).items[0];
-        const refs = turn.references || [];
-        let part = imagePart(await this.submitImage(turn.prompt, turn.model, turn.settings, refs, previous?.history_id || previous?.id, previous?.turn_id || previous?.id), failed.index, failed.total, failed.ratio);
-        await replace(failed.task_id, part);
-        while (running(part) && !this.gone && this.loaded[id]) {
-          await sleep(2000);
-          if (this.gone || !this.loaded[id]) break;
-          const task = (await api(`/api/tasks?ids=${part.task_id}`)).items[0];
-          if (!task) break;
-          const next = imagePart(task, failed.index, failed.total, failed.ratio);
-          await replace(part.task_id, next);
-          part = next;
+        let task;
+        if (resume) {
+          try {
+            task = await api(`/api/tasks/${encodeURIComponent(failed.task_id)}/resume-poll`, { method: "POST" });
+          } catch (error) {
+            // Another tab may have claimed or completed the same task.
+            this.error = error.message;
+            task = (await api(`/api/tasks?ids=${failed.task_id}`)).items[0];
+            if (!task) return;
+          }
+        } else {
+          const previous = (await api(`/api/tasks?ids=${failed.task_id}`)).items[0];
+          task = await this.submitImage(turn.prompt, turn.model, turn.settings, turn.references || [], previous?.history_id || previous?.id, previous?.turn_id || previous?.id);
         }
-        this.loadQuota();
+        await replace(failed.task_id, imagePart(task, failed.index, failed.total, failed.ratio));
+        await this.poll(id);
       } catch (error) {
         this.error = error.message;
       } finally {
@@ -4351,6 +4356,12 @@ const docs = [
     output: [["items", "array", "任务列表，每个任务的 results 是关系化产物列表。"], ["missing_ids", "string[]", "查询指定 ids 时，返回未找到的任务 ID。"], ["items[].results[].url", "string", "图片或文件下载地址。"]],
     example: (base, key) => `curl "${base}/api/tasks?type=image_generation&ids=<task_id>" \\
   -H "Authorization: Bearer ${key}"`,
+  },
+  {
+    title: "继续查询超时图片", method: "POST", path: "/api/tasks/{id}/resume-poll",
+    input: [["id", "integer", "仅限当前用户 can_resume_poll 为 true 的单图任务。超时后 10 分钟内、resume_until 前可用一次。"]],
+    output: [["id", "integer", "原任务 ID。继续查询最多 30 秒，不重新生成。通过任务状态查询获取结果。"]],
+    example: (base, key) => `curl -X POST "${base}/api/tasks/<task_id>/resume-poll" -H "Authorization: Bearer ${key}"`,
   },
 ];
 
