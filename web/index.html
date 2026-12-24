@@ -306,6 +306,32 @@
 
         <section class="vstack vstack-md">
           <div class="row">
+            <h2 class="title-section">生图额度监控</h2>
+            <span class="tooltip tooltip-right field-help" data-tip="全池正常账号，独立于调用统计时段。每 30 秒更新，历史样本每 15 分钟更新。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+            <span class="text-xs text-muted" x-text="quota ? '更新于 ' + $time(quota.sampled_at) : ''"></span>
+          </div>
+          <div role="alert" class="alert alert-soft alert-warning" x-show="quotaError" x-cloak>
+            <ui-icon name="triangle-alert"></ui-icon><span>生图额度暂时无法更新：<span x-text="quotaError"></span></span>
+          </div>
+          <div role="alert" class="alert alert-soft alert-warning" x-show="quota?.history_unavailable || quota?.history_limited" x-cloak>
+            <ui-icon name="info"></ui-icon><span x-text="quota?.history_unavailable ? '历史样本读取失败，近 24 小时仅统计今日记录，暂不估算。' : '已按最近 5,000 条保存日志采样，近 24 小时成功账号可能少计。'"></span>
+          </div>
+          <template x-if="!quota && !quotaError">
+            <div class="grid grid-4"><template x-for="i in 8"><div class="skeleton metric-skeleton"></div></template></div>
+          </template>
+          <div class="grid grid-4" x-show="quota">
+            <template x-for="metric in quotaMetrics" :key="metric.label">
+              <div class="metric-tile">
+                <div class="metric-label"><span x-text="metric.label"></span><span class="tooltip tooltip-left" :data-tip="metric.tip"><ui-icon name="info" class="icon-sm"></ui-icon></span></div>
+                <div class="metric-value" x-text="metric.value"></div>
+                <div class="metric-meta" x-text="metric.meta"></div>
+              </div>
+            </template>
+          </div>
+        </section>
+
+        <section class="vstack vstack-md">
+          <div class="row">
             <h2 class="title-section">系统资源</h2>
             <span class="tooltip tooltip-right field-help" data-tip="内存为本服务进程自身的占用，系统整体用量显示在下方说明里；磁盘为运行目录所在磁盘，使用率按已用容量占已用与可用之和计算。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
           </div>

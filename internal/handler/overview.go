@@ -18,7 +18,15 @@ func NewOverviewHandler(service *service.OverviewService) *OverviewHandler {
 
 func (h *OverviewHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/overview/calls", h.calls)
+	router.GET("/overview/quota", h.quota)
 	router.GET("/overview/system", h.system)
+}
+
+func (h *OverviewHandler) quota(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	result, err := h.service.Quota(ctx, c.Query("refresh") == "1")
+	writeResult(c, result, err)
 }
 
 func (h *OverviewHandler) calls(c *gin.Context) {

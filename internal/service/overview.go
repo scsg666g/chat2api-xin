@@ -11,12 +11,16 @@ import (
 )
 
 type OverviewService struct {
-	repo     *repository.Repository
-	config   *config.Config
-	callsMu  sync.Mutex
-	calls    map[string]CallOverview
-	systemMu sync.Mutex
-	system   *SystemOverview
+	repo           *repository.Repository
+	config         *config.Config
+	callsMu        sync.Mutex
+	calls          map[string]CallOverview
+	quotaMu        sync.Mutex
+	quota          *QuotaOverview
+	history        *repository.ImageHistory
+	historyRetryAt time.Time
+	systemMu       sync.Mutex
+	system         *SystemOverview
 }
 
 type CallCounts struct {

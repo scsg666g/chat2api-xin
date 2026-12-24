@@ -732,8 +732,10 @@ Alpine.data("overview", () => {
   return {
     period: "24h",
     calls: null,
+    quota: null,
     system: null,
     callsError: "",
+    quotaError: "",
     systemError: "",
     loading: false,
     modelPage: 1,
@@ -743,6 +745,7 @@ Alpine.data("overview", () => {
       this.$watch("$store.app.appearance", () => refreshChartTheme(chart));
       this.$watch("$store.theme.resolved", () => refreshChartTheme(chart));
       this.poll("calls", 30000);
+      this.poll("quota", 30000);
       this.poll("system", 5000);
       this.$watch("period", () => {
         chart?.destroy();
@@ -774,7 +777,10 @@ Alpine.data("overview", () => {
       pending[kind]?.abort();
       const controller = new AbortController();
       pending[kind] = controller;
-      const path = kind === "calls" ? `/api/overview/calls?period=${period}${refresh ? "&refresh=1" : ""}` : "/api/overview/system";
+      const params = new URLSearchParams();
+      if (kind === "calls") params.set("period", period);
+      if (refresh) params.set("refresh", "1");
+      const path = `/api/overview/${kind}${params.size ? "?" + params : ""}`;
       try {
         const data = await api(path, { signal: controller.signal });
         if (controller.signal.aborted || (kind === "calls" && period !== this.period)) return;
@@ -793,7 +799,7 @@ Alpine.data("overview", () => {
 
     async refresh() {
       this.loading = true;
-      await Promise.all([this.load("calls", true), this.load("system")]);
+      await Promise.all([this.load("calls", true), this.load("quota", true), this.load("system")]);
       this.loading = false;
     },
 
@@ -818,6 +824,35 @@ Alpine.data("overview", () => {
         { label: "调用失败", logStatus: "failed", icon: "circle-x", value: fmtNumber(summary.failed), meta: `另有部分成功 ${fmtNumber(summary.partial || 0)}`, tip: "包含上游异常、项目故障和原因不明的失败。点击查看全部失败日志。" },
         { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
         { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
+      ];
+    },
+
+    get quotaMetrics() {
+      const q = this.quota;
+      if (!q) return [];
+      const n = fmtNumber;
+      const images = (value) => n(value) + " 张";
+      const history = q.history_unavailable ? "历史不可用" : q.history_limited ? "历史采样" : "历史参考";
+      return [
+        { label: "今日剩余估算", value: q.estimate == null ? "—" : "≈ " + images(q.estimate),
+          meta: history + (q.covered ? ` · 覆盖 ${n(q.covered)} 个账号` : " · 样本不足"),
+          tip: "仅估算近 24 小时成功且目前未受限的账号。按同套餐近 7 个完整自然日有生图的账号日均张数，扣除各号今日用量并受软上限约束。每种套餐至少 5 个历史账号，最多取 5,000 条保存日志。受请求量影响，不是实际余额。" },
+        { label: "本地软上限剩余", value: q.local_remaining == null ? "未设置" : images(q.local_remaining),
+          meta: q.daily_limit ? `单号每天 ${images(q.daily_limit)}` : "未设置每日上限",
+          tip: "按北京时间每天零点重置。仅汇总正常、未处于生图或上传冷却的账号，不扣除进行中的请求。" },
+        { label: "上游余额快照", value: n(q.snapshot_remaining), meta: "低可信 · 非实时",
+          tip: "汇总号池可用账号的历史余额。上游可能返回默认值或保留旧值，不参与估算。" },
+        { label: "今日成功生图", value: images(q.today_images), meta: `近 24 小时成功账号 ${n(q.recent_success)}`,
+          tip: "正常账号的北京时间今日生图计数。近 24 小时成功账号按今日计数与昨日保留的图片保存事件去重，日志缺失可能少计。" },
+        { label: "未处于生图冷却", value: n(q.normal - q.cooling), meta: `正常 ${n(q.normal)} · 待验证 ${n(q.unverified)}`,
+          tip: "未冷却不代表有额度。待验证指号池可用但近 24 小时未查到成功生图记录的账号，不主动发起验证。" },
+        { label: "生图冷却中", value: n(q.cooling), meta: `额度不足 ${n(q.exhausted)} · 限流 ${n(q.rate_limited)} · 其他 ${n(q.cooling - q.exhausted - q.rate_limited)}`,
+          tip: "仅按当前记录的生图冷却原因分类。原因不明或被上传冷却覆盖时归为其他，不将所有冷却视为额度耗尽。" },
+        { label: "1 小时内预计解除冷却", value: n(q.recover_1h), meta: `6 小时内累计 ${n(q.recover_6h)}`,
+          tip: "仅按生图冷却截止时间统计，6 小时包含前 1 小时。冷却到期仍需实际请求确认，不代表额度已恢复。" },
+        { label: "近 1 小时额度错误率", value: this.rate(q.hour_requests ? 100 * q.hour_errors / q.hour_requests : null),
+          meta: `额度错误 ${n(q.hour_errors)} / 已结束 ${n(q.hour_requests)}`,
+          tip: "失败或部分成功且统计错误码为 insufficient_quota 的请求占已结束生图请求的比例。可能包含上传受限或无可用账号，不统计中间重试。" },
       ];
     },
 
