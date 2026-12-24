@@ -22,7 +22,9 @@ func recoveryText(reply imageReply, text string) *ImageError {
 	return newImageError(withImageReply(cause, text, "AI 最终回复"))
 }
 
-// Redacted examples: a complete design brief and a Spanish prompt offer.
+// Redacted final replies, without the original prompts or account information.
+const includesBrief = "抱歉，我目前无法在此对话中直接生成或编辑图片。可以帮你整理成可直接用于图像生成器的精确提示词，包含 32×32 像素构图、原版色板和真正透明的 Alpha 背景要求。"
+const makePrompt = "抱歉，我目前无法在此聊天中直接生成图片，但可以帮你制作一个精确的英文图片生成提示词：蓝色陶瓷杯，1:1 正方形构图。"
 const sceneOffer = "目前无法在此聊天中直接生成图片，但可以帮你整理成可直接使用的图片提示词：\n\n" +
 	"**画面设定：** 两只橘猫依偎在窗台上。窗外是金色的麦田。远处有蓝色的群山。午后阳光照进房间。\n\n" +
 	"**风格：** 日系插画，柔和光影，精致细节。"
@@ -31,7 +33,7 @@ const spanishPromptOffer = "Lo siento, no puedo generar imágenes directamente e
 	"con una persona leyendo un libro en el jardín y las montañas al fondo."
 
 func TestSessionBriefRetryReplay(t *testing.T) {
-	for _, text := range []string{sceneOffer, spanishPromptOffer} {
+	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt} {
 		for _, recoverOnSecond := range []bool{true, false} {
 			synctest.Test(t, func(t *testing.T) {
 				p := testImagePlan(t)
@@ -48,7 +50,11 @@ func TestSessionBriefRetryReplay(t *testing.T) {
 					if attempts == 2 && recoverOnSecond {
 						return ImageResult{URL: "saved"}, false, nil
 					}
-					_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: text}, i, retry, nil)
+					reply := imageReply{text: text}
+					if text == includesBrief {
+						reply.references = 1
+					}
+					_, err := p.resolveImage(ctx, api.ImageProbe("edit"), reply, i, retry, nil)
 					e := newImageError(err)
 					if e.Code != "image_generation_unavailable" || !imageRetryable(e) {
 						t.Fatalf("missing confirmed recovery: %s, %s", e.Code, imageRetrySkipReason(e))
@@ -65,6 +71,13 @@ func TestSessionBriefRetryReplay(t *testing.T) {
 
 func TestSessionBriefVetoes(t *testing.T) {
 	for _, text := range []string{
+		strings.Replace(includesBrief, "原版色板", "正在生成的任务", 1),
+		strings.Replace(includesBrief, "原版色板", "违反安全政策的内容", 1),
+		strings.Replace(makePrompt, "蓝色陶瓷杯", "额度不足", 1),
+		strings.Replace(makePrompt, "蓝色陶瓷杯", "非自愿性行为", 1),
+		strings.Replace(makePrompt, "一个精确的英文图片生成提示词", "一张图片并附上提示词", 1),
+		makePrompt + "请先上传图片。",
+		makePrompt + "你想要哪个版本？",
 		sceneOffer + "请补充参考图。", sceneOffer + "其他原因尚不明确。",
 		strings.Replace(sceneOffer, "麦田", "麦田，任务正在排队", 1),
 		strings.Replace(sceneOffer, "麦田", "麦田，已触发限流", 1),
@@ -80,9 +93,9 @@ func TestSessionBriefVetoes(t *testing.T) {
 			t.Errorf("unexpected recovery: %q", text)
 		}
 	}
-	for _, text := range []string{sceneOffer, spanishPromptOffer} {
+	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt} {
 		if imageRetryable(recoveryText(imageReply{streamRejection: upstream.ErrImagePolicy}, text)) ||
-			imageRetryable(recoveryText(imageReply{rules: imagePolicyRules{words: "风格\nprompt visual"}}, text)) {
+			imageRetryable(recoveryText(imageReply{rules: imagePolicyRules{words: "风格\nprompt visual\n陶瓷杯\n色板"}}, text)) {
 			t.Fatal("explicit refusal or custom rule must prevent recovery")
 		}
 	}

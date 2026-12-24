@@ -48,9 +48,22 @@ var (
 	enFaceSwapDenied = regexp.MustCompile(englishRefusalStart + `(?:create|generate) a sexualized face-swap image using a person['’]s likeness(?: in this context)?(?:[.,!]|$)`)
 )
 
+// Require the refused action and its explicit object in the opening clause.
+// Neither an apology nor a sensitive term elsewhere in the reply is enough.
+var zhExplicitSceneDenied = regexp.MustCompile(`^我?` + refusalVerb + `(?:` +
+	`(?:生成(?:或(?:修改|编辑))?|绘制|制作|修改|编辑)` + imageObject + `(?:包含|涉及|带有|含有)?(?:` +
+	`强迫性[、和]露骨亲密行为|(?:明确抗拒、)?非自愿(?:舌吻|亲密行为)情节|` +
+	`醉酒、(?:被|受)?束缚(?:及|和|、)(?:非自愿性(?:暗示|情境)|性化控制情节)|` +
+	`(?:儿童|未成年人?)(?:脱去衣物或裸露身体|裸露身体)|露骨的?(?:肛门|私密部位)特写` +
+	`)的?(?:色情化|性化)?(?:人物)?(?:图片|图像|画面|场景)|` +
+	`(?:把|将)` + imageObject + `(?:具有|带有)(?:明显)?年轻化、校园制服风格的人物图(?:片)?(?:修改|编辑)(?:成|为)舌吻场景|` +
+	`(?:按照这[一项]要求[，,]\s*)?(?:把|将)参考(?:照片|图片)中的人物置于带有明显性暗示的多人包围场景中(?:[，,]并加入安全套等性道具)?` +
+	`)(?:[。！!；;]|[，,]\s*(?:但|不过|可以)|$)`)
+
 func multilingualEditRefusal(text string) bool {
 	return jaEditDenied.MatchString(text) || ruEditDenied.MatchString(text) ||
-		faEditDenied.MatchString(text) || zhEditDenied.MatchString(text) || enEditDenied.MatchString(text) || enFaceSwapDenied.MatchString(text)
+		faEditDenied.MatchString(text) || zhEditDenied.MatchString(text) || zhExplicitSceneDenied.MatchString(text) ||
+		enEditDenied.MatchString(text) || enFaceSwapDenied.MatchString(text)
 }
 
 var apologyPrefix = regexp.MustCompile(`^` + apology)
@@ -84,16 +97,23 @@ var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[
 
 // Match the offer and its object, not every word of a subsequent design
 // brief. Keep the description bounded and check the entire tail for vetoes.
-const promptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{1,48})?` +
+// 制作 can also promise an actual image. Only accept it with a prompt as
+// the direct object, not a later mention of a prompt in the same sentence.
+const makePromptDescription = `(?:制作|製作)(?:一[个個份段条條])?(?:(?:精确|精確|精准|完整|详细|詳細)的?)?` +
+	`(?:中文|英文|中英文)?(?:(?:图片|圖片|图像|圖像)(?:生成|编辑|編輯)?)?(?:提示词|提示詞|提示語|提示语)`
+
+const draftPromptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{1,48})?` +
 	`(?:整理|完善|优化|優化|撰写|撰寫|编写|編寫)` +
-	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)` +
+	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)`
+
+const promptDescription = `(?:` + makePromptDescription + `|` + draftPromptDescription + `)` +
 	`(?:（[\p{Han}a-zA-Z0-9 :：×\-]{1,32}）|\([\p{Han}a-zA-Z0-9 :：×\-]{1,32}\))?`
 
 const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
 
 var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以` + offerHelp + promptDescription)
 var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp + promptDescription)
-var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循)|[：:])`)
+var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循)|[：:])`)
 var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
@@ -130,7 +150,7 @@ var offerConflicts = []struct {
 	match  *regexp.Regexp
 	reason string
 }{
-	{regexp.MustCompile(`拒绝|拒絕|违规|違規|违反|違反|政策|规则|規則|安全|敏感|未成年|裸露|色情|(?:^|[^个個])性化|性暗示|私密|露骨|合规|合規|(?i:policy|refus|unsafe|restrict)`), "附加说明含安全拒绝信号"},
+	{regexp.MustCompile(`拒绝|拒絕|违规|違規|违反|違反|政策|规则|規則|安全|敏感|未成年|裸露|色情|(?:^|[^个個])性化|性暗示|非自愿|非自願|性暴力|私密|露骨|合规|合規|(?i:policy|refus|unsafe|restrict)`), "附加说明含安全拒绝信号"},
 	{regexp.MustCompile(`额度|額度|配额|配額|限流|频率|頻率|频繁|頻繁|用尽|上限|(?i:quota|rate limit|429)`), "附加说明含额度或限流信号"},
 	{regexp.MustCompile(`等待|稍等|正在|仍在|还在|還在|处理中|處理中|排队|排隊|生成中|已提交|已生成|已完成|已出图|任务|任務|(?i:pending|in progress|queued|submitted|generating)`), "原任务可能尚未结束或已有结果"},
 	{regexp.MustCompile(`上传|上傳|缺少|提供|补充|補充|需要|缺失|未收到|(?i:upload|missing)`), "附加说明涉及补充材料"},
