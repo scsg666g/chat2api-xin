@@ -147,3 +147,74 @@ func TestQuotaHistoricalFallbackDoesNotAssumeUnusedCapacity(t *testing.T) {
 		t.Fatalf("zero remaining should differ from unknown potential: %+v", q)
 	}
 }
+
+func TestQuotaSamplesSurviveLogCleanupRetirementAndRestart(t *testing.T) {
+	ctx := t.Context()
+	dsn := "sqlite:///" + filepath.Join(t.TempDir(), "samples.db")
+	repo, err := repository.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if repo != nil {
+			repo.Close()
+		}
+	}()
+	now := time.Date(2026, 12, 25, 0, 10, 0, 0, repository.ShanghaiZone)
+	// Two saves yesterday, exhaustion today. Settle twice to ensure that
+	// repeat callbacks cannot create extra samples.
+	for _, email := range []string{"a@test", "b@test", "c@test", "d@test", "e@test"} {
+		if _, _, err := repo.SaveAccounts(ctx, []repository.Account{{Email: &email}}); err != nil {
+			t.Fatal(err)
+		}
+		for i, kind := range []repository.ImageOutcomeKind{repository.ImageOutcomeSuccess, repository.ImageOutcomeSuccess, repository.ImageOutcomeImageCooldown} {
+			at := now.Add(time.Duration(i*10-25) * time.Minute)
+			lease, ok, err := repo.AcquireImageAccount(ctx, repository.ImageSelectFilter{NowUnix: at.Unix()}, 1)
+			if !ok || err != nil {
+				t.Fatal("failed to acquire test lease", err)
+			}
+			for range 2 {
+				if _, err := repo.FinishImageLease(ctx, lease, repository.ImageOutcome{Kind: kind, Now: at, Reason: "生图额度不足"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if n, err := repo.DeleteAccounts(ctx, []string{email}); err != nil || n != 1 {
+			t.Fatal("failed to retire test account", err)
+		}
+	}
+	email := "fresh@test"
+	if _, _, err := repo.SaveAccounts(ctx, []repository.Account{{Email: &email}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteLogsBefore(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err = repository.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := repo.QuotaAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(at time.Time) QuotaOverview {
+		t.Helper()
+		h, err := repo.PriorImageHistory(ctx, accounts, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summarizeQuota(accounts, h, 0, at)
+	}
+	q := check(now)
+	if q.Normal != 1 || q.Eligible != 1 || q.TodayImages != 0 || q.Combined == nil || *q.Combined != 2 ||
+		len(q.Plans) != 1 || q.Plans[0].Completed != 5 || q.Plans[0].DailyAccounts != 5 || q.Plans[0].DailyAverage != 2 {
+		t.Fatalf("archive inflated pool or lost samples: %+v", q)
+	}
+	if q := check(now.AddDate(0, 0, 8)); q.Combined != nil || q.Plans[0].Decided != 0 {
+		t.Fatal("expired samples were counted")
+	}
+}

@@ -321,21 +321,27 @@ func (s *A6Service) check(ctx context.Context, now int64) error {
 		return errors.New("读取额度失败，本轮不操作")
 	}
 	v.Images, v.Eligible, v.Covered = q.Combined, q.Eligible, q.Covered+q.PotentialCovered
-	// A nonempty pool in which every account is restricted is a direct
-	// account-count signal, even though no remaining-image estimate exists.
-	allRestricted := v.State == "online" && q.Normal > 0 && q.Eligible == 0
-	if q.HistoryUnavailable || (!allRestricted && (q.Combined == nil || v.Covered == 0)) {
-		return errors.New("额度样本不足或历史不可用，本轮不操作")
+	// Live account counts do not require a capacity estimate. A failed read
+	// or an empty pool, unlike a successful but sparse sample, is not evidence.
+	if q.Normal == 0 || q.HistoryUnavailable {
+		return errors.New("正常账号池为空或额度历史不可用，本轮不操作")
+	}
+	lowAccounts := v.State == "online" && q.Eligible <= c.LowAccounts
+	if !lowAccounts && (q.Combined == nil || v.Covered == 0) {
+		if v.State == "online" {
+			return errors.New("账号数未达到下架阈值，剩余张数样本不足")
+		}
+		return errors.New("剩余张数样本不足，暂不恢复")
 	}
 	if now-r.LastWrite < int64(c.Cooldown)*60 {
 		return errors.New("处于操作保护间隔，等待下一轮检查")
 	}
 	target, checks := "offline", c.LowChecks
 	if v.State == "online" {
-		if q.Eligible > c.LowAccounts && *q.Combined > c.LowImages {
+		if !lowAccounts && *q.Combined > c.LowImages {
 			return errors.New("渠道在线，未达到下架阈值")
 		}
-		if q.Eligible > c.LowAccounts && v.Covered*100 < q.Eligible*80 {
+		if !lowAccounts && v.Covered*100 < q.Eligible*80 {
 			return errors.New("额度覆盖不足 80%，不按剩余张数下架")
 		}
 	} else {

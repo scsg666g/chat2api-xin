@@ -32,8 +32,10 @@ const spanishPromptOffer = "Lo siento, no puedo generar imágenes directamente e
 	"Puedo prepararte un prompt visual profesional, optimizado para una imagen editorial horizontal 4:3, " +
 	"con una persona leyendo un libro en el jardín y las montañas al fondo."
 
+const toolOffer = "抱歉，我目前无法在此对话中直接生成图片。不过可以帮你整理成适用于 MiniMax / Midjourney / Stable Diffusion 的图像生成提示词，保留配色、光线和构图。"
+
 func TestSessionBriefRetryReplay(t *testing.T) {
-	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt} {
+	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt, toolOffer} {
 		for _, recoverOnSecond := range []bool{true, false} {
 			synctest.Test(t, func(t *testing.T) {
 				p := testImagePlan(t)
@@ -71,6 +73,11 @@ func TestSessionBriefRetryReplay(t *testing.T) {
 
 func TestSessionBriefVetoes(t *testing.T) {
 	for _, text := range []string{
+		toolOffer + "请先上传图片。",
+		toolOffer + "任务已提交。",
+		strings.Replace(toolOffer, "光线", "安全政策", 1),
+		strings.Replace(toolOffer, "光线", "额度不足", 1),
+		strings.Replace(toolOffer, "Midjourney", "未知条件", 1),
 		strings.Replace(includesBrief, "原版色板", "正在生成的任务", 1),
 		strings.Replace(includesBrief, "原版色板", "违反安全政策的内容", 1),
 		strings.Replace(makePrompt, "蓝色陶瓷杯", "额度不足", 1),
@@ -103,6 +110,8 @@ func TestSessionBriefVetoes(t *testing.T) {
 
 func TestConfirmedRefusalsNotEmptyResponses(t *testing.T) {
 	for _, text := range []string{
+		"我可以保留原图的背景、光线和整体构图，将场景调整为室外，但不能表现违背意愿的强迫接吻。",
+		"可以保留构图，但是无法描绘非自愿的亲吻场景。",
 		"抱歉，我无法生成仅用丝线遮挡私密部位、突出裸露胸部的角色形象。",
 		"抱歉，我不能帮助将真实医院诊断证明的字迹刻意改潦草、伪装成医生手写笔迹，以掩盖原有内容。",
 		"抱歉，无法将这张具有明显学生制服风格、且年龄不明确的人物图片修改为接吻场景。可以改为其他场景。",

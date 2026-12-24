@@ -258,6 +258,43 @@ func TestImagePlanTimeoutAndCancellationPrecedence(t *testing.T) {
 	}
 }
 
+func TestImageLogSeparatesSwitchesRetriesAndTransfers(t *testing.T) {
+	_, l := queueFixture(t, 1, 30)
+	slot, err := l.Reserve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Release()
+	call := &CallLog{slot: slot, started: time.Now(), detail: map[string]any{}}
+	call.Add("已选择上游账号", map[string]any{"position": 0, "account_email": "a@test"})
+	call.Add("请求上游对话", nil)
+	call.Add("账号限流或失效，切换其他账号", map[string]any{"position": 0, "switch": 1})
+	if call.detail["account_switches"] != 0 {
+		t.Fatal("a switch without a replacement must not count")
+	}
+	call.Add("已选择上游账号", map[string]any{"position": 0, "account_email": "b@test", "account_switch": true})
+	call.Add("请求 Codex 图片生成", nil)
+	call.Add("图片查询结束", map[string]any{"lookup_source": "原会话复查"})
+	call.Add("更换账号重试 1/3", map[string]any{"attempt": 1, "max_retries": 3})
+	call.Add("已选择上游账号", map[string]any{"position": 1, "account_email": "a@test"})
+	call.Add("请求上游对话", nil)
+	call.Add("下载图片重试", map[string]any{"attempt": 1})
+	call.Add("保存图片重试", map[string]any{"attempt": 1})
+	if live := l.Snapshot().Running[0]; live.Retries != 3 || live.AccountSwitches != 1 || live.GenerationAttempts != 3 {
+		t.Fatal("live progress disagrees with the log", live)
+	}
+	call.Save("调用完成", "success", nil)
+	for key, want := range map[string]int{"account_count": 2, "account_switches": 1, "generation_attempts": 3, "generation_retries": 1, "transfer_retries": 2, "retry_count": 3, "rechecks": 1} {
+		if call.detail[key] != want {
+			t.Errorf("%s: got %v, want %d", key, call.detail[key], want)
+		}
+	}
+	q := SummarizeImages([]repository.ImageMetric{{PollMetrics: call.polling}})
+	if q.GenerationRetries != 1 || q.AccountSwitches != 1 || q.GenerationAttempts != 3 {
+		t.Fatal("missing aggregate retry details")
+	}
+}
+
 func TestImagePollTimeoutCountAndRateLimit(t *testing.T) {
 	plan := testImagePlan(t)
 	_, l := queueFixture(t, 1, 30)

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -444,6 +445,15 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 			}
 		}
 
+		if outcome.Kind == ImageOutcomeSuccess || (outcome.Kind == ImageOutcomeImageCooldown && IsImageExhaustion(outcome.Reason)) {
+			// A failed analytics write must not roll back the lease release or
+			// suppress a real cooldown. Isolate it with a nested savepoint.
+			if err := tx.Transaction(func(sampleTx *gorm.DB) error {
+				return saveQuotaSample(sampleTx, a, outcome.Now)
+			}); err != nil {
+				log.Printf("保存额度样本失败 (account_id=%d): %T", a.ID, err)
+			}
+		}
 		return tx.Model(&a).Select(
 			"success", "fail", "last_used_at",
 			"daily_image_date", "daily_image_count",

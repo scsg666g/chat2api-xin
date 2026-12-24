@@ -52,7 +52,7 @@ func (f *a6Fixture) open() *A6Service {
 }
 
 func (f *a6Fixture) setQuota(images, eligible, covered int) {
-	f.q = QuotaOverview{Combined: &images, Eligible: eligible, Covered: covered}
+	f.q = QuotaOverview{Normal: eligible, Combined: &images, Eligible: eligible, Covered: covered}
 }
 
 func (f *a6Fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +205,31 @@ func TestA6NoAutomationForMissingOrPartialEvidence(t *testing.T) {
 	runA6(t, s, 11700, 6)
 	if len(f.writes) != 1 {
 		t.Fatal("restore requires both thresholds")
+	}
+}
+
+func TestA6SparseSamplesOnlyAllowConfirmedLowAccountOffline(t *testing.T) {
+	f, s := fixtureA6(t)
+	f.enable(s, true)
+	f.q = QuotaOverview{Normal: 10, Eligible: 5}
+	runA6(t, s, 10000, 2)
+	if s.status.Count != 2 || len(f.writes) != 0 {
+		t.Fatal("account-only evidence must wait for confirmation")
+	}
+	f.q.Eligible = 6
+	runA6(t, s, 10060, 1)
+	if s.status.Count != 0 || len(f.writes) != 0 {
+		t.Fatal("recovery above threshold must reset confirmations")
+	}
+	f.q.Eligible = 1
+	runA6(t, s, 10090, 3)
+	if len(f.writes) != 1 || f.writes[0]["state"] != "offline" {
+		t.Fatal("insufficient image samples masked low account count")
+	}
+	f.q = QuotaOverview{Normal: 80, Eligible: 80}
+	runA6(t, s, 11000, 6)
+	if len(f.writes) != 1 || s.status.Count != 0 {
+		t.Fatal("account count alone restored the channel")
 	}
 }
 

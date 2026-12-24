@@ -98,6 +98,8 @@ func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
 		q.PollRetryImages += m.PollRetryImages
 		q.PollRetrySaved += m.PollRetrySaved
 		q.GenerationAttempts += m.GenerationAttempts
+		q.AccountSwitches += m.AccountSwitches
+		q.GenerationRetries += m.GenerationRetries
 		q.StoredImages += m.StoredImages
 		q.Rechecks += m.Rechecks
 		q.RecheckHits += m.RecheckHits

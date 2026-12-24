@@ -75,6 +75,25 @@ func TestPriorImageHistoryTracksSavesAcrossRetriesAndMidnight(t *testing.T) {
 		!h.LastSave[3].Equal(midnight.Add(-time.Second)) || h.Truncated {
 		t.Fatalf("history: %+v", h)
 	}
+	// First day of rollout: use a snapshot instead of adding the same log
+	// again, but retain earlier saves by accounts with no snapshot yet.
+	accounts[1].Type = "free"
+	accounts[1].DailyImageDate, accounts[1].DailyImageCount = "2026-12-23", 3
+	accounts[1].LastImageAt = midnight.Add(-time.Second).Unix()
+	if err := saveQuotaSample(repo.db, accounts[1], midnight.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	h, err = repo.PriorImageHistory(t.Context(), accounts, now)
+	if err != nil || h.Days[2]["2026-12-23"] != 3 || h.Days[3]["2026-12-23"] != 1 || len(h.Archived) != 0 {
+		t.Fatalf("unexpected migration overlap: %v %+v", err, h)
+	}
+	if err := repo.DeleteLogsBefore(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	h, err = repo.PriorImageHistory(t.Context(), accounts, now)
+	if err != nil || h.Days[2]["2026-12-23"] != 3 || len(h.Days) != 1 {
+		t.Fatalf("lost persistent samples on log cleanup: %v %+v", err, h)
+	}
 }
 
 func TestHourlyQuotaStatsCountsFinalRequestsAndImages(t *testing.T) {
@@ -169,5 +188,28 @@ func TestQuotaFirstCycleRejectsAmbiguousEvidence(t *testing.T) {
 	old.observeImageQuota(ImageLease{}, ImageOutcome{Kind: ImageOutcomeSuccess, Now: now})
 	if old.FirstImageCount != 0 || old.LastImageAt != now.Unix() {
 		t.Fatal("legacy output is not a fresh first cycle")
+	}
+}
+
+func TestQuotaSampleFailureDoesNotStrandLease(t *testing.T) {
+	repo := openTestRepo(t)
+	ctx := t.Context()
+	email := "isolation@example.test"
+	if _, _, err := repo.SaveAccounts(ctx, []Account{{Email: &email}}); err != nil {
+		t.Fatal(err)
+	}
+	lease, ok, err := repo.AcquireImageAccount(ctx, ImageSelectFilter{}, 1)
+	if err != nil || !ok {
+		t.Fatal("missing test lease", err)
+	}
+	if err := repo.db.Migrator().DropTable(&quotaSample{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.FinishImageLease(ctx, lease, ImageOutcome{Kind: ImageOutcomeSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := repo.AccountByID(ctx, lease.AccountID)
+	if err != nil || a.ImageInflight != 0 || a.DailyImageCount != 1 {
+		t.Fatal("sample failure affected lease settlement", err)
 	}
 }

@@ -358,7 +358,13 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		callLog.Add(fmt.Sprintf("更换账号重试 %d/%d", retry.number, retry.limit), detail)
 	}
 	callLog.Update(map[string]any{"account_email": email})
-	callLog.Add("已选择上游账号", map[string]any{"account_email": email, "position": index})
+	selected := map[string]any{"account_email": email, "position": index}
+	// Count a cooldown/invalid-account switch only once a replacement was
+	// actually selected. A failed search or a normal retry is not a switch.
+	if previous := retry.previous; previous != nil && previous.accountSwitched && previous.accountID != lease.AccountID {
+		selected["account_switch"] = true
+	}
+	callLog.Add("已选择上游账号", selected)
 
 	var data []byte
 	var downloadMS int64

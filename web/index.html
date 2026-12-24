@@ -336,7 +336,7 @@
         <h1 class="title-page">额度监控</h1>
         <div class="row">
           <span class="text-xs text-muted" x-text="report ? '更新于 ' + $time(report.sampled_at) : ''"></span>
-          <button type="button" class="btn btn-sm tooltip tooltip-left" data-tip="每 30 秒自动更新，历史日志每 15 分钟采样" :disabled="loading" @click="load(true)">
+          <button type="button" class="btn btn-sm tooltip tooltip-left" data-tip="每 30 秒自动更新，历史样本每 15 分钟刷新" :disabled="loading" @click="load(true)">
             <ui-icon name="refresh-cw" class="icon-sm" :class="{ spin: loading }"></ui-icon>刷新
           </button>
         </div>
@@ -346,7 +346,7 @@
           <ui-icon name="triangle-alert"></ui-icon><span>额度更新失败：<span x-text="error"></span></span>
         </div>
         <div role="alert" class="alert alert-soft alert-warning" x-show="report?.history_unavailable || report?.history_limited" x-cloak>
-          <ui-icon name="info"></ui-icon><span x-text="report?.history_unavailable ? '历史日志读取失败，暂不使用历史日均，首轮统计不受影响。' : '历史日均按最近 5,000 条保存日志中的完整日期采样，旧账号的成功记录可能不全。'"></span>
+          <ui-icon name="info"></ui-icon><span x-text="report?.history_unavailable ? '历史样本读取失败，暂时只统计当前账号的首轮数据。' : '升级前的历史日志最多采样 5,000 条，仅使用完整日期。升级后的额度样本独立保存。'"></span>
         </div>
         <template x-if="!report && !error">
           <div class="grid grid-4"><template x-for="i in 12"><div class="skeleton metric-skeleton"></div></template></div>
@@ -370,7 +370,7 @@
             <div class="panel-head">
               <div class="row">
                 <h2 class="title-section">套餐样本</h2>
-                <span class="tooltip tooltip-right field-help" data-tip="近 7 天，限当前正常账号。有效率 = 首轮成功账号 ÷ 有明确结果的账号，未成功即额度耗尽计为无效，普通限流和上传失败不计。首轮均值仅统计首次成功至明确耗尽不超过 24 小时的账号。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+                <span class="tooltip tooltip-right field-help" data-tip="近 7 天同套餐样本独立保存，已移除的账号仅参与学习，不计入可用额度。有效率 = 首轮成功账号 ÷ 有明确结果的账号。首轮均值仅统计首次成功至明确耗尽不超过 24 小时的账号。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
               </div>
               <span class="text-xs text-muted tooltip tooltip-left" data-tip="同套餐满 5 个首轮耗尽样本才估算未使用潜力。样本不足时，已验证账号可参考过去 7 个完整自然日中至少 5 个账号的成功日均值。">每个套餐至少 5 个样本</span>
             </div>
@@ -1646,7 +1646,7 @@
               <span x-show="section === 'queue'" class="text-muted text-xs" x-text="`北京时间 · 取消 ${$num(live.today.cancelled)} · 并发受限 ${$num(live.today.limited)}`"></span>
               <div class="row row-wrap" x-show="section !== 'queue'">
                 <span class="text-xs text-muted" x-show="quality" x-text="`已结束 ${$num(quality?.total || 0)}`"></span>
-                <span class="tooltip tooltip-left field-help monitor-tip" :data-tip="section === 'polling' ? '按已结束请求统计。获取按轮次计，换号后保存按图片去重。预计避免重试指延长命中且仍有重试预算，不保证有可用账号。新增指标从升级后开始累计。' : section === 'retry' ? '重试包含重新生成、下载及保存。重试技术成功率只比较重试后完全成功和确认发生项目故障的请求。' : '技术成功率只比较完全成功和项目故障。部分成功中有项目故障时计一次失败。按图统计只比较已生成和因项目故障失败的图片。来源不明的历史失败排除。实际出图率按至少返回一张的请求占全部已结束请求计算。'"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+                <span class="tooltip tooltip-left field-help monitor-tip" :data-tip="section === 'polling' ? '按已结束请求统计。获取按轮次计，换号后保存按图片去重。预计避免重试指延长命中且仍有重试预算，不保证有可用账号。新增指标从升级后开始累计。' : section === 'retry' ? '普通重试包含重新生成、下载及保存，不含限流或失效换号。换号与重新生成次数从升级后累计。重试技术成功率只比较重试后完全成功和确认发生项目故障的请求。' : '技术成功率只比较完全成功和项目故障。部分成功中有项目故障时计一次失败。按图统计只比较已生成和因项目故障失败的图片。来源不明的历史失败排除。实际出图率按至少返回一张的请求占全部已结束请求计算。'"><ui-icon name="info" class="icon-sm"></ui-icon></span>
                 <ui-select x-model="qualityPeriod"><option value="1h">近 1 小时</option><option value="24h">近 24 小时</option><option value="7d">近 7 天</option></ui-select>
               </div>
             </div>
@@ -1705,7 +1705,7 @@
                       <span x-text="conversationLabel(item) || selectionStage(item, now) || item.stage || '—'"></span>
                       <div class="text-muted text-xs" x-show="oldestConversation(item) && item.live_selections?.length" x-text="selectionStage(item, now)"></div>
                       <template x-if="oldestConversation(item)"><div class="text-muted text-xs" x-text="activityLabel(oldestConversation(item))"></div></template>
-                      <div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 重试 ${item.retries}`"></div>
+                      <div class="text-muted text-xs" x-show="item.total" x-text="`已保存 ${item.saved || 0}/${item.total} · 尝试 ${item.generation_attempts ?? '—'} · 换号 ${item.account_switches ?? '—'} · 重试 ${item.retries}`"></div>
                     </td>
                     <td x-show="tab === 'running'">
                       <div class="monitor-budget" x-show="item.until"><span class="num" x-text="item.until ? seconds(item.until - now) : ''"></span>
@@ -1763,7 +1763,13 @@
                 <div class="logs-item"><dt>请求类型</dt><dd x-text="kind(selected) + ' · ' + selected.source"></dd></div>
                 <div class="logs-item"><dt>排队耗时</dt><dd x-text="selected.result || selected.deadline ? elapsed(selected) : seconds(entry?.detail.queue_ms ?? Math.max(0,selected.started - selected.arrived))"></dd></div>
                 <div class="logs-item"><dt>总预算</dt><dd x-text="selected.until ? seconds(selected.until - selected.arrived) : '—'"></dd></div>
-                <div class="logs-item"><dt>重试次数</dt><dd x-text="entry?.detail.retry_count ?? selected.retries ?? '—'"></dd></div>
+                <div class="logs-item"><dt>普通重试合计</dt><dd x-text="entry?.detail.retry_count ?? selected.retries ?? '—'"></dd></div>
+                <div class="logs-item"><dt>使用账号数</dt><dd x-text="entry?.detail.account_count ?? '—'"></dd></div>
+                <div class="logs-item"><dt>限流或失效换号</dt><dd x-text="entry?.detail.account_switches ?? selected.account_switches ?? '—'"></dd></div>
+                <div class="logs-item"><dt>上游生成尝试</dt><dd x-text="entry?.detail.generation_attempts ?? selected.generation_attempts ?? '—'"></dd></div>
+                <div class="logs-item"><dt>重新生成次数</dt><dd x-text="entry?.detail.generation_retries ?? '—'"></dd></div>
+                <div class="logs-item"><dt>下载及保存重试</dt><dd x-text="entry?.detail.transfer_retries ?? '—'"></dd></div>
+                <div class="logs-item"><dt>原会话复查</dt><dd x-text="entry?.detail.rechecks ?? '—'"></dd></div>
                 <template x-for="s in (selected.ended ? [] : selected.live_selections || [])" :key="s.position">
                   <div class="logs-item">
                     <dt x-text="'图 ' + (s.position + 1) + ' · 第 ' + s.generation_round + ' 轮'"></dt>

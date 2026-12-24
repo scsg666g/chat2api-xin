@@ -1009,7 +1009,7 @@ Alpine.data("a6", () => {
     numbers: [
       ["low_images", "下架剩余张数", "综合估算不高于此值，且覆盖至少 80% 未受限账号。", "张", 0, 99999999],
       ["high_images", "恢复剩余张数", "综合估算至少达到此值。", "张", 1, 100000000],
-      ["low_accounts", "下架账号数", "未受限账号数不高于此值。全部受限时按 0 计，空号池不操作。", "个", 0, 9999999],
+      ["low_accounts", "下架账号数", "未受限账号数不高于此值时独立判断，不要求张数样本。空号池或读取失败时不操作。", "个", 0, 9999999],
       ["high_accounts", "恢复账号数", "仅计算额度估算已覆盖的未受限账号。", "个", 1, 10000000],
       ["low_checks", "下架连续确认", "不满足条件或读取失败时重新计数。", "次", 1, 100],
       ["high_checks", "恢复连续确认", "不满足条件或读取失败时重新计数。", "次", 1, 100],
@@ -3221,7 +3221,9 @@ const LOG_FIELDS = {
   generation_round: "生成轮次", lookup_count: "会话查询次数", lookup_state: "最后查询状态", lookup_source: "查询阶段", lookup_ms: "查询总耗时（毫秒）",
   upstream_ms: "上游对话耗时（毫秒）", download_ms: "下载耗时（毫秒）", save_ms: "保存耗时（毫秒）", recheck_wait_secs: "复查等待（秒）",
   request_id: "请求 ID", queue_ms: "排队（毫秒）", total_ms: "总耗时（毫秒）", budget_until: "截止时间（毫秒时间戳）",
-  retry_count: "重试次数", requested_count: "请求张数", saved_count: "保存张数", poll_timeouts: "轮询超时次数", failed_http_status: "失败项状态码",
+  retry_count: "普通重试合计", requested_count: "请求张数", saved_count: "保存张数", poll_timeouts: "轮询超时次数", failed_http_status: "失败项状态码",
+  account_count: "使用账号数", account_switch: "限流或失效换号", account_switches: "限流或失效换号次数",
+  generation_attempts: "上游生成尝试", generation_retries: "重新生成次数", transfer_retries: "下载及保存重试", rechecks: "原会话复查次数",
   account_email: "上游账号",
   duration_ms: "耗时（毫秒）",
   endpoint: "调用地址",
@@ -3440,6 +3442,7 @@ Alpine.data("monitor", () => {
         ["超时换号后保存", `${q.poll_retry_saved} / ${q.poll_retry_images}`],
       ];
       if (this.section === "retry") return [
+        ["上游生成尝试", q.generation_attempts ?? "—"], ["限流或失效换号", q.account_switches ?? "—"], ["重新生成次数", q.generation_retries ?? "—"],
         ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
         ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
         ["重试技术成功率", rate(q.recovered, q.recovered + q.retry_technical_failed)], ["重试后排除", q.retry_excluded || 0],
@@ -3482,10 +3485,10 @@ Alpine.data("monitor", () => {
       const c = this.oldestConversation(item);
       if (c && this.now - c.started >= slowConversationMS) return "上游响应较慢";
       if (this.percent(item) >= 80 || (!item.until && this.now - item.started >= 180000)) return "执行较久";
-      return item.retries ? "已重试" : "正常执行";
+      return item.retries ? "已重试" : item.account_switches ? "已换号" : "正常执行";
     },
     get groups() {
-      return ["正常执行", "已重试", "上游响应较慢", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]);
+      return ["正常执行", "已换号", "已重试", "上游响应较慢", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]);
     },
     showRequest(item) {
       this.entry = null; this.entryError = ""; this.selected = item; this.detailTab = "info"; this.loadEntry();
@@ -3572,7 +3575,7 @@ Alpine.data("monitor", () => {
       if (item.cancelling) return ["取消中", "badge-warning"];
       if (!item.deadline) {
         const label = this.category(item);
-        return [label, { "即将超时": "badge-error", "上游响应较慢": "badge-warning", "执行较久": "badge-warning", "已重试": "badge-info" }[label] || "badge-success"];
+        return [label, { "即将超时": "badge-error", "上游响应较慢": "badge-warning", "执行较久": "badge-warning", "已重试": "badge-info", "已换号": "badge-info" }[label] || "badge-success"];
       }
       return this.urgent(item) ? ["即将超时", "badge-error"] : ["排队中", "badge-info"];
     },

@@ -14,6 +14,7 @@ type CallLog struct {
 	slot         *Reservation
 	polling      repository.PollMetrics
 	pollRetried  map[int]bool
+	usedAccounts map[string]bool
 	retries      int
 	pollTimeouts int
 	directHits   int
@@ -126,14 +127,15 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 	}
 	stage := message
 	if l.slot != nil {
-		retry, saved := 0, 0
 		position, ok := detail["position"].(int)
 		if !ok {
 			position = -1
 		}
 		if _, ok := detail["attempt"]; ok {
-			retry = 1
 			l.retries++
+			if _, generation := detail["max_retries"]; generation {
+				l.polling.GenerationRetries++
+			}
 			if detail["error_code"] == "image_poll_timeout" && position >= 0 && !l.pollRetried[position] {
 				if l.pollRetried == nil {
 					l.pollRetried = make(map[int]bool)
@@ -143,6 +145,16 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 			}
 		}
 		switch message {
+		case "已选择上游账号":
+			if email, _ := detail["account_email"].(string); email != "" {
+				if l.usedAccounts == nil {
+					l.usedAccounts = make(map[string]bool)
+				}
+				l.usedAccounts[email] = true
+			}
+			if detail["account_switch"] == true {
+				l.polling.AccountSwitches++
+			}
 		case "请求上游对话", "请求 Codex 图片生成":
 			l.polling.GenerationAttempts++
 		case "正常轮询超时，工具仍在处理":
@@ -187,13 +199,16 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 			}
 		}
 		if message == "图片已保存" {
-			saved = 1
 			l.polling.StoredImages++
 			if l.pollRetried[position] {
 				l.polling.PollRetrySaved++
 			}
 		}
-		stage = l.slot.report(message, position, saved, retry)
+		stage = l.slot.report(message, position, imageProgress{
+			Saved: l.polling.StoredImages, Retries: l.retries,
+			AccountSwitches: l.polling.AccountSwitches, GenerationAttempts: l.polling.GenerationAttempts,
+		})
+		l.updateImageCounts()
 	}
 	l.events = append(l.events, event)
 	l.detail["updated_at"], l.detail["duration_ms"], l.detail["stage"], l.detail["events"] = event["time"], event["elapsed_ms"], stage, l.events
@@ -243,13 +258,25 @@ func (l *CallLog) Save(suffix string, status string, detail map[string]any) {
 	l.events = append(l.events, event)
 	l.detail["ended_at"], l.detail["updated_at"], l.detail["duration_ms"], l.detail["status"], l.detail["stage"], l.detail["events"] = event["time"], event["time"], event["elapsed_ms"], status, suffix, l.events
 	if l.slot != nil {
-		l.detail["retry_count"] = l.retries
-		l.detail["poll_timeouts"] = l.pollTimeouts
+		l.updateImageCounts()
 	}
 	l.persist(l.summary + suffix)
 	if l.slot != nil && l.service != nil {
 		l.saveMetric(status)
 	}
+}
+
+// Called under l.mu for both live and completed image requests. Preserve the
+// original retry_count (generation + transfer) for existing clients.
+func (l *CallLog) updateImageCounts() {
+	l.detail["retry_count"] = l.retries
+	l.detail["poll_timeouts"] = l.pollTimeouts
+	l.detail["account_count"] = len(l.usedAccounts)
+	l.detail["account_switches"] = l.polling.AccountSwitches
+	l.detail["generation_attempts"] = l.polling.GenerationAttempts
+	l.detail["generation_retries"] = l.polling.GenerationRetries
+	l.detail["transfer_retries"] = l.retries - l.polling.GenerationRetries
+	l.detail["rechecks"] = l.rechecks
 }
 
 func (l *CallLog) persist(summary string) {

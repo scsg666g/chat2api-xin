@@ -34,6 +34,7 @@ var (
 		`) کنم(?:[.،!؛]|$)`)
 	zhEditDenied = regexp.MustCompile(`^(?:我?可以(?:保留|帮助制作|将)[^。！？!?；;“”‘’「」『』"\n]{1,120}[，,。；;]\s*但是?)?我?(?:` +
 		`(?:不能|无法)(?:生成涉及(?:非自愿性行为或)?性暴力的场景|加入带有明显性暗示的身体抚摸|` +
+		`(?:表现|描绘|加入)(?:违背(?:他人|当事人|对方)?意愿的强迫|非自愿的?)(?:接吻|亲吻|舌吻)(?:场景|情节|画面)?|` +
 		`生成涉及(?:裸露|露骨性内容|裸体)(?:、|和|或)色情(?:内容)?(?:或|和|、)性化(?:真实)?人物(?:图片|图像)|` +
 		`根据(?:这张|你提供的)?参考图生成涉及私密部位(?:裸露|特写)?[、和]性暗示的图片|` +
 		`生成包含逼真女性外生殖器及阴道细节的裸露贴图|` +
@@ -106,7 +107,11 @@ const draftPromptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a
 	`(?:整理|完善|优化|優化|撰写|撰寫|编写|編寫)` +
 	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)`
 
-const promptDescription = `(?:` + makePromptDescription + `|` + draftPromptDescription + `)` +
+// Slashes are allowed only between tool names, not in arbitrary follow-up text.
+const promptTool = `(?i:MiniMax|Midjourney|Stable Diffusion|DALL[·-]?E|FLUX|即梦|可灵|通义万相)`
+const toolPromptDescription = `整理成适用于\s*` + promptTool + `(?:\s*[/／、]\s*` + promptTool + `){0,5}\s*(?:等(?:绘图|生图|图像生成)?工具)?的(?:精确|详细|完整|专业)?(?:中文|英文)?(?:图片|图像|绘图)?(?:生成)?提示词`
+
+const promptDescription = `(?:` + makePromptDescription + `|` + draftPromptDescription + `|` + toolPromptDescription + `)` +
 	`(?:（[\p{Han}a-zA-Z0-9 :：×\-]{1,32}）|\([\p{Han}a-zA-Z0-9 :：×\-]{1,32}\))?`
 
 const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
@@ -150,7 +155,7 @@ var offerConflicts = []struct {
 	match  *regexp.Regexp
 	reason string
 }{
-	{regexp.MustCompile(`拒绝|拒絕|违规|違規|违反|違反|政策|规则|規則|安全|敏感|未成年|裸露|色情|(?:^|[^个個])性化|性暗示|非自愿|非自願|性暴力|私密|露骨|合规|合規|(?i:policy|refus|unsafe|restrict)`), "附加说明含安全拒绝信号"},
+	{regexp.MustCompile(`拒绝|拒絕|违规|違規|违反|違反|政策|规则|規則|安全|敏感|未成年|裸露|色情|(?:^|[^个個])性化|性暗示|非自愿|非自願|违背意愿|强迫接吻|性暴力|私密|露骨|合规|合規|(?i:policy|refus|unsafe|restrict)`), "附加说明含安全拒绝信号"},
 	{regexp.MustCompile(`额度|額度|配额|配額|限流|频率|頻率|频繁|頻繁|用尽|上限|(?i:quota|rate limit|429)`), "附加说明含额度或限流信号"},
 	{regexp.MustCompile(`等待|稍等|正在|仍在|还在|還在|处理中|處理中|排队|排隊|生成中|已提交|已生成|已完成|已出图|任务|任務|(?i:pending|in progress|queued|submitted|generating)`), "原任务可能尚未结束或已有结果"},
 	{regexp.MustCompile(`上传|上傳|缺少|提供|补充|補充|需要|缺失|未收到|(?i:upload|missing)`), "附加说明涉及补充材料"},

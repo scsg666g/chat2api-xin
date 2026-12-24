@@ -56,9 +56,7 @@ type QuotaPlan struct {
 	firstImages, days, dailyImages int
 }
 
-// A first success or an explicit first exhaustion resolves a trial. Only
-// positive cycles closed within 24h inform capacity, to limit refill bias.
-func (p *QuotaPlan) observe(a repository.Account, days map[string]int, since int64) {
+func (p *QuotaPlan) observeDays(days map[string]int) {
 	if len(days) > 0 {
 		p.DailyAccounts++
 		p.days += len(days)
@@ -66,17 +64,19 @@ func (p *QuotaPlan) observe(a repository.Account, days map[string]int, since int
 			p.dailyImages += n
 		}
 	}
-	if a.FirstImagePlan != a.Type {
-		return
-	}
-	if a.FirstImageAt >= since && a.FirstImageCount > 0 {
+}
+
+// A first success or an explicit first exhaustion resolves a trial. Only
+// positive cycles closed within 24h inform capacity, to limit refill bias.
+func (p *QuotaPlan) observeTrial(firstAt, exhaustedAt int64, count int, since int64) {
+	if firstAt >= since && count > 0 {
 		p.Decided++
 		p.Successful++
-		if a.FirstExhaustedAt > 0 && a.FirstExhaustedAt-a.FirstImageAt <= int64(24*time.Hour/time.Second) {
+		if exhaustedAt > 0 && exhaustedAt-firstAt <= int64(24*time.Hour/time.Second) {
 			p.Completed++
-			p.firstImages += a.FirstImageCount
+			p.firstImages += count
 		}
-	} else if a.FirstImageCount == 0 && a.FirstExhaustedAt >= since {
+	} else if count == 0 && exhaustedAt >= since {
 		p.Decided++
 	}
 }
@@ -148,14 +148,28 @@ func summarizeQuota(accounts []repository.Account, history *repository.ImageHist
 	}
 	q.HistoryLimited = history.Truncated
 	plans := map[string]*QuotaPlan{}
+	live := make(map[int64]string, len(accounts))
 	since := now.Add(-7 * 24 * time.Hour).Unix()
 	for _, a := range accounts {
+		live[a.ID] = a.Type
 		if plans[a.Type] == nil {
 			plans[a.Type] = &QuotaPlan{Plan: a.Type}
 		}
-		plans[a.Type].observe(a, history.Days[a.ID], since)
+		p := plans[a.Type]
+		p.observeDays(history.Days[a.ID])
+		if a.FirstImagePlan == a.Type {
+			p.observeTrial(a.FirstImageAt, a.FirstExhaustedAt, a.FirstImageCount, since)
+		}
 	}
 	for _, p := range plans {
+		for id, sample := range history.Archived[p.Plan] {
+			// A disabled account could have returned during the cache window.
+			if plan, ok := live[id]; ok && plan == p.Plan {
+				continue
+			}
+			p.observeDays(sample.Days)
+			p.observeTrial(sample.FirstAt, sample.ExhaustedAt, sample.FirstCount, since)
+		}
 		p.summarize()
 	}
 	if limit > 0 {

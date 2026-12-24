@@ -391,7 +391,7 @@ func (s *AccountService) acquireImageLease(ctx context.Context, routes, plans []
 
 func (s *AccountService) FinishImageLease(ctx context.Context, lease repository.ImageLease, outcome repository.ImageOutcome) {
 	if _, err := s.repo.FinishImageLease(context.WithoutCancel(ctx), lease, outcome); err != nil {
-		log.Printf("图片账号租约结算失败 (account=%s kind=%d): %v", lease.Email, outcome.Kind, err)
+		log.Printf("图片账号租约结算失败 (account_id=%d kind=%d): %v", lease.AccountID, outcome.Kind, err)
 	}
 }
 

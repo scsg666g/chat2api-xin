@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -51,6 +52,9 @@ func (r *Repository) SaveQueue(ctx context.Context, rows []QueueMinute, events [
 			}
 		}
 		if pruneBefore > 0 {
+			if err := tx.Where("day < ?", ShanghaiDay(time.Unix(pruneBefore, 0))).Delete(&quotaSample{}).Error; err != nil {
+				return err
+			}
 			if err := tx.Where("finished < ?", pruneBefore).Delete(&ImageMetric{}).Error; err != nil {
 				return err
 			}

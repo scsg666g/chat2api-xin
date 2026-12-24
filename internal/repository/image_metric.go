@@ -42,6 +42,8 @@ type PollMetrics struct {
 	PollRetryImages    int   `gorm:"default:0" json:"poll_retry_images"`
 	PollRetrySaved     int   `gorm:"default:0" json:"poll_retry_saved"`
 	GenerationAttempts int   `gorm:"default:0" json:"generation_attempts"`
+	AccountSwitches    int   `gorm:"default:0" json:"account_switches"`
+	GenerationRetries  int   `gorm:"default:0" json:"generation_retries"`
 	StoredImages       int   `gorm:"default:0" json:"stored_images"`
 }
 

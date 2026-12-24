@@ -26,14 +26,20 @@ func (s *TaskService) ImageArrival(ctx context.Context) context.Context {
 	return context.WithValue(ctx, arrivalKey{}, arrival{time.Now(), s.config.ImageSnapshot()})
 }
 
+type imageProgress struct {
+	Saved              int `json:"saved,omitempty"`
+	Retries            int `json:"retries"`
+	AccountSwitches    int `json:"account_switches"`
+	GenerationAttempts int `json:"generation_attempts"`
+}
+
 type progress struct {
+	imageProgress
 	ID         string `json:"request_id"`
 	Arrived    int64  `json:"arrived"`
 	Until      int64  `json:"until,omitempty"`
 	Stage      string `json:"stage"`
 	Total      int    `json:"total,omitempty"`
-	Saved      int    `json:"saved,omitempty"`
-	Retries    int    `json:"retries"`
 	LogID      string `json:"log_id,omitempty"`
 	Cancelling bool   `json:"cancelling,omitempty"`
 }
@@ -102,11 +108,10 @@ func (r *Reservation) EnableImageBudget() context.Context {
 func (r *Reservation) Context() context.Context { return r.ctx }
 
 // A completed picture must not hide the other workers still in progress.
-func (r *Reservation) report(stage string, position, saved, retries int) string {
+func (r *Reservation) report(stage string, position int, counts imageProgress) string {
 	r.limiter.mu.Lock()
 	defer r.limiter.mu.Unlock()
-	r.Saved += saved
-	r.Retries += retries
+	r.imageProgress = counts
 	if position >= 0 && position < len(r.stages) {
 		if stage == "图片已保存" || stage == "单图失败" {
 			r.stages[position] = ""
