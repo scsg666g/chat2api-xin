@@ -529,6 +529,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			}
 			if err == nil {
 				callLog.Add("获取到上游图片", map[string]any{"conversation_id": conversationID, "image_ids": ids, "position": index})
+				outcome.Generated = true
 				callLog.Add("下载图片", map[string]any{"position": index})
 				downloadAt := time.Now()
 				err = retryTransfer(p.result, p.settings.DownloadRetries, left, "下载图片", callLog, index, func() error {
@@ -597,6 +598,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		return ImageResult{}, imageRetryable(imageErr), imageErr
 	}
+	outcome.Generated = true
 	callLog.Add("保存图片", map[string]any{"position": index, "download_ms": downloadMS})
 	now := time.Now()
 	var stored StoredImage

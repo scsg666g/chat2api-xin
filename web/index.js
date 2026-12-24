@@ -944,7 +944,11 @@ Alpine.data("quota", () => {
     },
 
     rate: (value) => value == null ? "—" : value.toFixed(1) + "%",
-    source: (plan) => ({ first: "首轮实测", daily: "历史日均", insufficient: "样本不足" })[plan.source],
+    source(plan) {
+      const history = { first: "首轮实测", daily: "历史日均", insufficient: "样本不足" }[plan.source];
+      if (!plan.trusted) return history;
+      return plan.trusted === plan.covered ? "可信余额" : "可信余额 + " + history;
+    },
 
     get groups() {
       const q = this.report;
@@ -956,12 +960,22 @@ Alpine.data("quota", () => {
         { label: "综合剩余估算", value: estimate(q.combined), meta: `${scope} · ${n(covered)} / ${n(q.eligible)} 个账号`,
           tip: "已验证剩余与未使用潜力之和。只汇总样本足够的账号，未覆盖不等于额度为零。估算不代表上游实际余额。" },
         { label: "已验证剩余估算", value: estimate(q.estimate), meta: coverage(q.covered, q.eligible - q.unverified),
-          tip: "近 24 小时成功且当前未受限的账号。优先按同套餐首轮均值扣除用量，样本不足时参考历史日均。每个账号不超过今日软上限余量。" },
+          tip: "近 24 小时成功且未受限的账号。优先用可信余额，否则按同套餐首轮容量或历史日均扣除消耗，不超过今日软上限余量。" },
         { label: "未使用账号潜力", value: estimate(q.potential), meta: coverage(q.potential_covered, q.unused),
           tip: "无已知生图成功或明确耗尽记录的账号，按同套餐首轮均值（受每日软上限约束）乘以首轮有效率估算。不会主动发起生图验证。" },
         { label: "预计可支撑时长", value: duration(q.combined, q.hour_images),
           meta: `近 1 小时保存 ${images(q.hour_images)}` + (covered && covered < q.eligible ? " · 仅覆盖部分" : ""),
           tip: "已覆盖的综合剩余估算 ÷ 近 1 小时已结束请求保存的图片张数。无产出时不估算，不预判后续导入、额度恢复和流量变化。" },
+      ];
+      const checks = [
+        { label: "近期有效读数", value: n(q.fresh_accounts), meta: coverage(q.fresh_accounts, q.eligible),
+          tip: "未受限账号中，近 15 分钟获取到明确余额且未到重置时间的账号。查到数字不代表数字可信。" },
+        { label: "采纳的可信余额", value: q.trusted_accounts ? images(q.trusted_remaining) : "—", meta: `已计入估算 · ${n(q.trusted_accounts)} 个账号`,
+          tip: "连续两轮上游降幅与本地实际消耗一致，按扣减后的余额计入，替代该账号的历史估算。余额本地扣至零后需复核。" },
+        { label: "读数异常", value: n(q.suspect_accounts), meta: "连续两轮消耗不符",
+          tip: "近期读数连续两轮与本地消耗不符，例如生图后余额始终为 120。改用历史样本，不据此禁用账号。" },
+        { label: "待复核账号", value: n(q.pending_checks), meta: `今日生成未交付 ${images(q.today_undelivered)}`,
+          tip: "未受限账号中已安排后台查询的数量。确认已生成但下载或保存失败的图片也扣减余额，不计入成功张数。" },
       ];
       const status = [
         { label: "当前未受限账号", value: n(q.eligible), meta: `已验证 ${n(q.eligible - q.unverified)} · 待验证 ${n(q.unverified)}`,
@@ -969,8 +983,8 @@ Alpine.data("quota", () => {
         { label: "本地软上限剩余", value: q.local_remaining == null ? "未设置" : images(q.local_remaining),
           meta: q.daily_limit ? `单号每天 ${images(q.daily_limit)}` : "未设置每日上限",
           tip: "按北京时间每天零点重置。仅汇总正常、未处于生图或上传冷却的账号，不扣除进行中的请求。" },
-        { label: "上游余额快照", value: n(q.snapshot_remaining), meta: "低可信 · 非实时",
-          tip: "汇总号池可用账号的历史余额。上游可能返回默认值或保留旧值，不参与估算。" },
+        { label: "本地余额合计", value: n(q.snapshot_remaining), meta: "含未验证及过期读数",
+          tip: "未受限账号的本地余额之和，已扣减已知消耗。包含旧数据和手动值，不能直接作为可出图张数。" },
         { label: "今日成功生图", value: images(q.today_images), meta: `近 24 小时成功账号 ${n(q.recent_success)}`,
           tip: "正常账号的北京时间今日生图计数。近 24 小时成功账号按成功记录与保留日志去重，旧日志缺失可能少计。" },
         { label: "未处于生图冷却", value: n(q.normal - q.cooling), meta: `正常 ${n(q.normal)} · 冷却 ${n(q.cooling)}`,
@@ -983,7 +997,7 @@ Alpine.data("quota", () => {
           meta: `额度错误 ${n(q.hour_errors)} / 已结束 ${n(q.hour_requests)}`,
           tip: "失败或部分成功且统计错误码为 insufficient_quota 的请求占已结束生图请求的比例。可能包含上传受限或无可用账号，不统计中间重试。" },
       ];
-      return [{ title: "剩余能力估算", metrics: estimates }, { title: "号池与用量", metrics: status }];
+      return [{ title: "剩余能力估算", metrics: estimates }, { title: "额度复核", metrics: checks }, { title: "号池与用量", metrics: status }];
     },
   };
 });
@@ -2191,6 +2205,11 @@ Alpine.data("accounts", () => {
       return account.daily_image_limit > 0 ? `${used} / ${account.daily_image_limit}` : `${used} 张`;
     },
 
+    balanceText(account) {
+      if (!account?.quota_checked_at) return "额度未知";
+      return `${account.quota_state} · 上游 ${fmtNumber(account.quota)} · 本地剩余 ${fmtNumber(account.remaining)}`;
+    },
+
     cooldownText(account) {
       if (!account) return "";
       const parts = [];
@@ -2235,7 +2254,7 @@ Alpine.data("accounts", () => {
         const item = data.item || account;
         this.syncAccountItem(account.access_token, data.item);
         const status = item.effective_status || item.status || "";
-        const summary = [status, item.type].filter(Boolean).join(" · ");
+        const summary = [status, item.type, this.balanceText(item)].filter(Boolean).join(" · ");
         toast(summary ? `已刷新：${summary}` : "已刷新账号状态与套餐", "success");
       } catch (error) {
         if (isAccountNotFoundError(error)) this.closeModalsForAccount(account);

@@ -256,6 +256,8 @@ func (u *OpenAIBackendAPI) AccountPlan(ctx context.Context) (string, string, err
 	return "", "", errors.New("上游未返回有效账号套餐信息")
 }
 
+var ErrQuotaUnknown = errors.New("上游未返回有效图片额度")
+
 func (u *OpenAIBackendAPI) QuotaInfo(ctx context.Context) (int, string, error) {
 	payload := map[string]any{"gizmo_id": nil, "requested_default_model": nil, "conversation_id": nil, "conversation_origin": nil, "system_hints": nil, "timezone": "Asia/Shanghai", "timezone_offset_min": -480}
 	response, err := u.request(ctx, http.MethodPost, "/backend-api/conversation/init", payload, nil)
@@ -273,16 +275,12 @@ func (u *OpenAIBackendAPI) QuotaInfo(ctx context.Context) (int, string, error) {
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return 0, "", err
 	}
-	if len(result.Limits) == 0 {
-		// 上游没给出任何额度条目，多半是接口字段变化，按 0 处理但不据此判定权益。
-		return 0, "", nil
-	}
 	for _, limit := range result.Limits {
 		if limit.Feature == "image_gen" && limit.Remaining != nil && *limit.Remaining >= 0 {
 			return *limit.Remaining, limit.ResetAfter, nil
 		}
 	}
-	return 0, "", errors.New("上游未返回有效图片额度")
+	return 0, "", ErrQuotaUnknown
 }
 
 func (u *OpenAIBackendAPI) StartConversation(ctx context.Context, messages []map[string]any, model string, effort string, hints []string, search bool, delta func(string) error, createdCallbacks ...func(string) error) (string, error) {

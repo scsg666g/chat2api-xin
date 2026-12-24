@@ -19,7 +19,23 @@ type Scheduler struct {
 func NewScheduler(accounts *AccountService, images *ImageService, uploads *UploadService, tasks *TaskService, logs *LogService, config *config.Config) *Scheduler {
 	return &Scheduler{accounts: accounts, images: images, uploads: uploads, tasks: tasks, logs: logs, config: config}
 }
-func (s *Scheduler) Run(ctx context.Context) { go s.refreshAccounts(ctx); go s.cleanupImages(ctx) }
+func (s *Scheduler) Run(ctx context.Context) {
+	go s.refreshAccounts(ctx)
+	go s.recheckQuotas(ctx)
+	go s.cleanupImages(ctx)
+}
+func (s *Scheduler) recheckQuotas(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.accounts.recheckDueQuotas(ctx, now)
+		}
+	}
+}
 func (s *Scheduler) refreshAccounts(ctx context.Context) {
 	ticker := time.NewTicker(time.Duration(s.config.Account.RefreshIntervalMinute) * time.Minute)
 	defer ticker.Stop()

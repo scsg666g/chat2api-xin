@@ -477,7 +477,7 @@ func (s *AccountService) RefreshScheduled(ctx context.Context) error {
 		item := planSync[0]
 		plan, acctID, err := chatgpt.NewOpenAIBackendAPI(item.AccessToken, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID).AccountPlan(ctx)
 		if err == nil && plan != "" && (plan != item.Type || (acctID != "" && item.AccountID == "")) {
-			_, _ = s.repo.RecordAccountHealthCheck(ctx, item.ID, plan, acctID, 0, "")
+			_, _ = s.repo.RecordAccountHealthCheck(ctx, item, plan, acctID, nil)
 		}
 	}
 	return nil
@@ -614,8 +614,8 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 		active = item.AccessToken
 	}
 
-	client := chatgpt.NewOpenAIBackendAPI(active, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID)
-	remaining, resetAfter, err := client.QuotaInfo(ctx)
+	client := s.newBackendAPI(item, active)
+	reading, err := readImageQuota(ctx, client)
 	if err != nil && invalidTokenError(err) {
 		refreshed, authFailed, refreshErr := s.refreshTokenForEmail(ctx, email, active, true, 0)
 		if refreshErr == nil && refreshed != "" && refreshed != active {
@@ -624,8 +624,8 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 				return repository.Account{}, err
 			}
 			active = refreshed
-			client = chatgpt.NewOpenAIBackendAPI(active, item.Proxy, s.proxy, s.proxy.config).WithAccountID(item.AccountID)
-			remaining, resetAfter, err = client.QuotaInfo(ctx)
+			client = s.newBackendAPI(item, active)
+			reading, err = readImageQuota(ctx, client)
 		} else if !authFailed {
 			// 刷新遇代理/网络抖动，不标记账号异常
 			return repository.Account{}, err
@@ -640,7 +640,8 @@ func (s *AccountService) remoteInfo(ctx context.Context, token string) (reposito
 
 	// 同步真实订阅类型（非致命，失败不影响本次健康检查通过）
 	planType, accountID, _ := client.AccountPlan(ctx)
-	return s.repo.RecordAccountHealthCheck(ctx, item.ID, planType, accountID, remaining, resetAfter)
+	item.AccessToken = active
+	return s.repo.RecordAccountHealthCheck(ctx, item, planType, accountID, &reading)
 }
 
 func (s *AccountService) newBackendAPI(item repository.Account, token string) *chatgpt.OpenAIBackendAPI {

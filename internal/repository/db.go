@@ -98,6 +98,7 @@ func Open(databaseURL string) (*Repository, error) {
 //   - 文本取号：status NOT IN ('禁用','异常') 按 COALESCE(last_used_at,'') 排序，实测 10ms → 0.03ms。
 // 用部分索引把索引体积限制在可用账号上，写入放大实测低于 0.05ms/行。
 var sqliteHotIndexes = []string{
+	"CREATE INDEX IF NOT EXISTS idx_accounts_quota_due ON accounts(quota_due_at)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_image_pick ON accounts(last_used_at, id) WHERE status = '正常' AND quota > 0",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_text_pick ON accounts(COALESCE(last_used_at, ''), id) WHERE status NOT IN ('禁用', '异常')",
 }

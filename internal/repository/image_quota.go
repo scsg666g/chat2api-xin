@@ -93,6 +93,7 @@ const (
 
 type ImageOutcome struct {
 	Kind            ImageOutcomeKind
+	Generated       bool            // 已取得生成结果，即使下载或保存失败也按一次消耗结算。
 	CooldownUntil   int64           // UTC unix seconds; 0 表示按 DefaultBackoffs 与 streak 计算
 	DefaultBackoffs []time.Duration // CooldownUntil==0 时使用的阶梯退避
 	Reason          string
@@ -364,6 +365,7 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 		}
 
 		a.observeImageQuota(lease, outcome)
+		a.settleBalance(outcome)
 		switch outcome.Kind {
 		case ImageOutcomeReleaseOnly:
 			return nil
@@ -456,6 +458,8 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 		}
 		return tx.Model(&a).Select(
 			"success", "fail", "last_used_at",
+			"remaining", "quota_checked_at", "quota_streak", "quota_spent", "quota_due_at", "quota_used_at", "quota_version",
+			"undelivered_day", "undelivered_count",
 			"daily_image_date", "daily_image_count",
 			"first_image_plan", "first_image_at", "first_image_count", "first_exhausted_at", "last_image_at",
 			"image_cooldown_until", "upload_cooldown_until",
@@ -467,34 +471,38 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 
 // RecordAccountHealthCheck 供手动刷新/导入检查调用：更新认证健康状态与订阅类型，
 // 绝不因上游失真的 120 计数覆盖正在生效的运行时冷却或锁死账号。
-func (r *Repository) RecordAccountHealthCheck(ctx context.Context, id int64, planType string, accountID string, upstreamRemaining int, resetAfter string) (Account, error) {
+func (r *Repository) RecordAccountHealthCheck(ctx context.Context, before Account, planType string, accountID string, reading *QuotaReading) (Account, error) {
 	var a Account
+	id := before.ID
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Account{}).Where("id = ?", id).Update("last_error", nil).Error; err != nil {
+		if err := tx.Model(&Account{}).Where("id = ? AND access_token = ?", id, before.AccessToken).Update("last_error", nil).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("id = ?", id).First(&a).Error; err != nil {
 			return err
+		}
+		if a.AccessToken != before.AccessToken || a.Type != before.Type || a.AccountID != before.AccountID {
+			return nil
 		}
 		updates := map[string]any{"last_error": nil}
 		if a.Status == "异常" || a.Status == "限流" {
 			updates["status"] = "正常"
 		}
 		if planType != "" {
-			updates["type"] = strings.ToLower(strings.TrimSpace(planType))
+			before.Type = strings.ToLower(strings.TrimSpace(planType))
+			updates["type"] = before.Type
 		}
 		if accountID != "" && a.AccountID == "" {
-			updates["account_id"] = strings.TrimSpace(accountID)
-		}
-		if upstreamRemaining > 0 {
-			updates["quota"] = upstreamRemaining
-			updates["remaining"] = upstreamRemaining
-		}
-		if resetAfter != "" {
-			updates["reset_after"] = resetAfter
+			before.AccountID = strings.TrimSpace(accountID)
+			updates["account_id"] = before.AccountID
 		}
 		if err := tx.Model(&a).Updates(updates).Error; err != nil {
 			return err
+		}
+		if reading != nil {
+			if err := before.applyQuotaReading(tx, *reading); err != nil {
+				return err
+			}
 		}
 		return tx.Where("id = ?", id).First(&a).Error
 	})

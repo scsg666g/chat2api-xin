@@ -27,6 +27,12 @@ type QuotaOverview struct {
 	DailyLimit         int         `json:"daily_limit"`
 	LocalRemaining     *int        `json:"local_remaining"`
 	SnapshotRemaining  int64       `json:"snapshot_remaining"`
+	FreshAccounts      int         `json:"fresh_accounts"`
+	TrustedAccounts    int         `json:"trusted_accounts"`
+	TrustedRemaining   int         `json:"trusted_remaining"`
+	SuspectAccounts    int         `json:"suspect_accounts"`
+	PendingChecks      int         `json:"pending_checks"`
+	TodayUndelivered   int         `json:"today_undelivered"`
 	Estimate           *int        `json:"estimate"`
 	Covered            int         `json:"covered"`
 	Eligible           int         `json:"eligible"`
@@ -45,6 +51,7 @@ type QuotaPlan struct {
 	Plan          string  `json:"plan"`
 	Eligible      int     `json:"eligible"`
 	Covered       int     `json:"covered"`
+	Trusted       int     `json:"trusted"`
 	Decided       int     `json:"decided"`
 	Successful    int     `json:"successful"`
 	Completed     int     `json:"completed"`
@@ -140,7 +147,8 @@ func (s *OverviewService) Quota(ctx context.Context, refresh bool) (QuotaOvervie
 	return q, nil
 }
 
-// Neither upstream snapshots nor the local cap are evidence of capacity.
+// Use at most one source per account. A raw snapshot or local cap alone is
+// not evidence of capacity.
 func summarizeQuota(accounts []repository.Account, history *repository.ImageHistory, limit int, now time.Time) QuotaOverview {
 	q := QuotaOverview{SampledAt: now, Normal: len(accounts), DailyLimit: limit, HistoryUnavailable: history == nil}
 	if history == nil {
@@ -177,9 +185,15 @@ func summarizeQuota(accounts []repository.Account, history *repository.ImageHist
 	}
 	var estimate, potential float64
 	recentCutoff := now.Add(-24 * time.Hour)
+	today := repository.ShanghaiDay(now)
 	for _, a := range accounts {
 		used := a.TodayImageCount(now)
 		q.TodayImages += used
+		undelivered := 0
+		if a.UndeliveredDay == today {
+			undelivered = a.UndeliveredCount
+			q.TodayUndelivered += undelivered
+		}
 		recent := used > 0 || a.LastImageAt > recentCutoff.Unix() || history.LastSave[a.ID].After(recentCutoff)
 		if recent {
 			q.RecentSuccess++
@@ -213,6 +227,15 @@ func summarizeQuota(accounts []repository.Account, history *repository.ImageHist
 			*q.LocalRemaining += limit - used
 		}
 		q.Eligible++
+		if a.QuotaDueAt > 0 {
+			q.PendingChecks++
+		}
+		if a.FreshQuota(now) {
+			q.FreshAccounts++
+			if a.QuotaStreak <= -2 {
+				q.SuspectAccounts++
+			}
+		}
 		p := plans[a.Type]
 		p.Eligible++
 		if !recent {
@@ -222,9 +245,22 @@ func summarizeQuota(accounts []repository.Account, history *repository.ImageHist
 		if a.CooldownReason != nil && repository.IsImageExhaustion(*a.CooldownReason) {
 			continue
 		}
+		if recent && a.TrustedQuota(now) {
+			available := max(0, a.Remaining)
+			if limit > 0 {
+				available = min(available, limit-used)
+			}
+			q.TrustedAccounts++
+			p.Trusted++
+			q.TrustedRemaining += available
+			estimate += float64(available)
+			q.Covered++
+			p.Covered++
+			continue
+		}
 		if !recent {
 			// Do not reclassify older users, or exhausted accounts awaiting a probe, as fresh imports.
-			if a.DailyImageDate != "" || a.DailyImageCount > 0 || a.LastImageAt != 0 || a.FirstImagePlan != "" ||
+			if a.UndeliveredDay != "" || a.DailyImageDate != "" || a.DailyImageCount > 0 || a.LastImageAt != 0 || a.FirstImagePlan != "" ||
 				len(history.Days[a.ID]) > 0 || !history.LastSave[a.ID].IsZero() {
 				continue
 			}
@@ -251,6 +287,7 @@ func summarizeQuota(accounts []repository.Account, history *repository.ImageHist
 			}
 			remaining = p.FirstAverage - float64(consumed)
 		}
+		remaining -= float64(undelivered)
 		if limit > 0 {
 			remaining = min(remaining, float64(limit-used))
 		}

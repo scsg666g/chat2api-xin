@@ -44,6 +44,16 @@ type Account struct {
 	FirstImageCount  int    `gorm:"not null;default:0" json:"-"`
 	FirstExhaustedAt int64  `gorm:"not null;default:0" json:"-"`
 	LastImageAt      int64  `gorm:"not null;default:0" json:"-"`
+	// Quota 是最近读数，Remaining 是扣除本地消耗后的余额。旧数据没有校验时间，不能参与可信估算。
+	QuotaScope       string `gorm:"size:320;not null;default:''" json:"-"`
+	QuotaCheckedAt   int64  `gorm:"not null;default:0" json:"-"`
+	QuotaStreak      int    `gorm:"not null;default:0" json:"-"`
+	QuotaSpent       int    `gorm:"not null;default:0" json:"-"`
+	QuotaDueAt       int64  `gorm:"not null;default:0;index:idx_accounts_quota_due" json:"-"`
+	QuotaUsedAt      int64  `gorm:"not null;default:0" json:"-"`
+	QuotaVersion     int64  `gorm:"not null;default:0" json:"-"`
+	UndeliveredDay   string `gorm:"size:10;not null;default:''" json:"-"`
+	UndeliveredCount int    `gorm:"not null;default:0" json:"-"`
 }
 
 func (Account) TableName() string { return "accounts" }
@@ -259,6 +269,11 @@ func (r *Repository) DeleteAccounts(ctx context.Context, emails []string) (int64
 }
 
 func (r *Repository) UpdateAccount(ctx context.Context, email string, values map[string]any) (Account, error) {
+	// A manual balance edit is not a remote observation.
+	if _, ok := values["remaining"]; ok {
+		values["quota_checked_at"], values["quota_streak"], values["quota_spent"] = 0, 0, 0
+		values["quota_version"] = gorm.Expr("quota_version + 1")
+	}
 	result := r.db.WithContext(ctx).Model(&Account{}).Where("email = ?", email).Updates(values)
 	if result.Error != nil {
 		return Account{}, result.Error

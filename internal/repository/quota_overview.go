@@ -81,6 +81,8 @@ func (a *Account) observeImageQuota(lease ImageLease, outcome ImageOutcome) {
 func (r *Repository) QuotaAccounts(ctx context.Context) ([]Account, error) {
 	var rows []Account
 	err := r.db.WithContext(ctx).Select("id", "email", "type", "status", "remaining",
+		"account_id", "quota_scope", "quota_checked_at", "quota_streak", "quota_spent", "reset_after",
+		"undelivered_day", "undelivered_count", "quota_due_at",
 		"image_cooldown_until", "upload_cooldown_until", "cooldown_reason",
 		"daily_image_date", "daily_image_count", "first_image_plan", "first_image_at",
 		"first_image_count", "first_exhausted_at", "last_image_at").Where("status = ?", "正常").Find(&rows).Error

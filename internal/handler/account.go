@@ -268,7 +268,26 @@ func toAccountResponse(item repository.Account, dailyLimit int, now time.Time) A
 	nowUnix := now.Unix()
 	todayCount := item.TodayImageCount(now)
 	todayDate := repository.ShanghaiDay(now)
+	quotaState := "未知"
+	var checkedAt *string
+	if item.QuotaCheckedAt > 0 {
+		checkedAt = unixToRFC3339Ptr(item.QuotaCheckedAt, 0)
+		switch {
+		case !item.FreshQuota(now):
+			quotaState = "已过期"
+		case item.TrustedQuota(now):
+			quotaState = "可信"
+		case item.QuotaStreak <= -2:
+			quotaState = "读数异常"
+		case item.Remaining == 0 && item.QuotaSpent > 0:
+			quotaState = "待复核"
+		default:
+			quotaState = "待验证"
+		}
+	}
 	return AccountResponse{
+		QuotaState:     quotaState,
+		QuotaCheckedAt: checkedAt,
 		AccountRequest: AccountRequest{
 			AccessToken:   item.AccessToken,
 			RefreshToken:  item.RefreshToken,
@@ -340,6 +359,8 @@ type AccountRequest struct {
 // AccountResponse is the account representation returned by the API.
 type AccountResponse struct {
 	AccountRequest
+	QuotaState          string  `json:"quota_state"`
+	QuotaCheckedAt      *string `json:"quota_checked_at"`
 	ImageInflight       int     `json:"image_inflight"`
 	UploadInflight      int     `json:"upload_inflight"`
 	EffectiveStatus     string  `json:"effective_status"`
