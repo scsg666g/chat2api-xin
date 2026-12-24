@@ -70,7 +70,10 @@ func main() {
 	imageHandler.RegisterRoutes(admin)
 	handler.NewLogHandler(logService, requestLimiter).RegisterRoutes(admin)
 	handler.RegisterMonitor(admin, requestLimiter, repo)
-	handler.NewOverviewHandler(service.NewOverviewService(repo, cfg)).RegisterRoutes(admin)
+	overview := service.NewOverviewService(repo, cfg)
+	handler.NewOverviewHandler(overview).RegisterRoutes(admin)
+	a6 := service.NewA6Service("data/a6-merchant.json", overview)
+	handler.RegisterA6(admin, a6)
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)
 	inference := v1.Group("", handler.LimitInferenceRequests(requestLimiter))
@@ -88,6 +91,8 @@ func main() {
 
 	scheduler := service.NewScheduler(accountService, imageService, uploadService, taskService, logService, cfg)
 	scheduler.Run(ctx)
+	stopA6 := a6.Start(ctx)
+	defer stopA6()
 	server := &http.Server{Addr: net.JoinHostPort(cfg.Bind, cfg.Port), Handler: engine, ReadHeaderTimeout: 10 * time.Second}
 	shutdownDone := make(chan struct{})
 	go func() {

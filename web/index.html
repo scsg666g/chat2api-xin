@@ -401,6 +401,115 @@
     </div>
   </template>
 
+  <template id="page-a6">
+    <div class="page" x-data="a6">
+      <div class="page-head">
+        <h1 class="title-page">A6商户</h1>
+        <div class="row">
+          <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="刷新运行状态" aria-label="刷新运行状态" :disabled="!!busy" @click="refresh()"><ui-icon name="refresh-cw" class="icon-sm"></ui-icon></button>
+          <button type="button" class="btn btn-sm" :disabled="!!busy || !dirty" @click="reset(report)">撤销</button>
+          <button type="button" class="btn btn-sm btn-primary" :disabled="!!busy || !dirty" @click="save()"><span class="loading loading-spinner loading-xs" x-show="busy === 'save'"></span>保存</button>
+        </div>
+      </div>
+      <div role="alert" class="alert alert-soft alert-warning settings-alert" x-show="error" x-cloak>
+        <ui-icon name="triangle-alert"></ui-icon><span x-text="error"></span>
+      </div>
+      <template x-if="!report && !error">
+        <div class="grid grid-4"><template x-for="i in 4"><div class="skeleton metric-skeleton"></div></template></div>
+      </template>
+      <template x-if="report && config">
+        <div class="vstack vstack-lg">
+          <div class="grid grid-4">
+            <template x-for="[label, value, meta] in metrics" :key="label">
+              <div class="metric-tile">
+                <div class="metric-label" x-text="label"></div>
+                <div class="metric-value" x-text="value"></div>
+                <div class="metric-meta" x-text="meta"></div>
+              </div>
+            </template>
+          </div>
+          <section class="vstack vstack-sm">
+            <div class="row row-wrap">
+              <span class="badge badge-sm badge-soft" :class="{ 'badge-warning': report.pending }" x-text="report.pending ? '待核对' : '检查状态'"></span>
+              <span x-text="report.message"></span>
+              <span class="text-xs text-muted" x-show="report.checked" x-text="$time(report.checked * 1000)"></span>
+            </div>
+            <div class="row row-wrap text-xs text-muted" x-show="report.operation">
+              <span x-text="'最近操作：' + report.last_result"></span>
+              <span x-text="$time(report.last_write * 1000)"></span>
+              <button type="button" class="copyable mono" @click="$copy(report.operation, $el)" x-text="report.operation"></button>
+            </div>
+          </section>
+          <div class="settings-layout">
+            <nav class="settings-nav" aria-label="A6 商户设置">
+              <template x-for="item in tabs" :key="item.id">
+                <button type="button" class="nav-item" :aria-current="tab === item.id ? 'page' : null" @click="tab = item.id">
+                  <span class="grow" x-text="item.label"></span><span class="nav-dot" x-show="changed(item)" aria-label="有未保存的修改"></span>
+                </button>
+              </template>
+            </nav>
+            <section class="settings-body">
+              <h2 class="settings-title" x-text="tabs.find(t => t.id === tab).label"></h2>
+              <div x-show="tab === 'connection'">
+                <div role="alert" class="alert alert-soft alert-warning settings-alert" x-show="!secure">
+                  <ui-icon name="triangle-alert"></ui-icon><span>当前页面不是安全连接。请通过 HTTPS 或本机访问后再输入商户管理密钥。</span>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-text">
+                    <label class="setting-name" for="a6-key">商户管理密钥</label>
+                    <p class="setting-desc">需要 channels:read、channels:write；自动恢复还需要 listings:read。密钥仅保存在服务端。</p>
+                    <a class="btn btn-ghost btn-sm" href="https://a6api.cc/#/merchant/api-keys" target="_blank" rel="noreferrer">创建管理密钥<ui-icon name="external-link" class="icon-sm"></ui-icon></a>
+                  </div>
+                  <input id="a6-key" class="input input-sm mono" type="password" autocomplete="new-password" maxlength="64" :disabled="!!busy || !secure" :placeholder="report.has_key ? '已配置，留空不变' : 'a6sk_…'" x-model="key" @input="channels = []">
+                </div>
+                <div class="setting-row">
+                  <div class="setting-text">
+                    <div class="setting-name">托管渠道</div>
+                    <p class="setting-desc">仅支持一个普通渠道。读取列表不会改变渠道状态。</p>
+                  </div>
+                  <div class="row">
+                    <ui-select class="grow" aria-label="托管渠道" placeholder="请选择渠道" x-model="channel" :disabled="!!busy">
+                      <option value="0">未选择</option>
+                      <template x-if="config.channel_id && !channels.some(c => c.channel_id === config.channel_id)">
+                        <option :value="config.channel_id" x-text="'渠道 #' + config.channel_id"></option>
+                      </template>
+                      <template x-for="c in channels" :key="c.channel_id">
+                        <option :value="c.channel_id" x-text="c.name + ' #' + c.channel_id" :data-meta="['', '启用', '手动停用', '自动停用'][c.status]"></option>
+                      </template>
+                    </ui-select>
+                    <button type="button" class="btn btn-sm" :disabled="!!busy || (!key.trim() && !report.has_key)" @click="listChannels()"><span class="loading loading-spinner loading-xs" x-show="busy === 'list'"></span>读取渠道</button>
+                  </div>
+                </div>
+                <div class="setting-row" x-show="report.has_key">
+                  <div class="setting-text"><div class="setting-name">解除托管</div><p class="setting-desc">移除本地密钥及恢复资格，不改变平台状态。</p></div>
+                  <div class="segmented"><button type="button" class="btn btn-sm btn-error btn-soft" :disabled="!!busy" @click="save(true)">解除托管</button></div>
+                </div>
+              </div>
+              <div x-show="tab === 'rules'">
+                <template x-for="[field, label, desc] in switches" :key="field">
+                  <div class="setting-row">
+                    <div class="setting-text"><div class="setting-name" x-text="label"></div><p class="setting-desc" x-text="desc"></p></div>
+                    <div class="tabs tabs-box tabs-sm segmented" role="group" :aria-label="label">
+                      <template x-for="value in [true, false]" :key="String(value)">
+                        <button type="button" class="tab" :class="{ 'tab-active': config[field] === value }" :aria-pressed="config[field] === value" :disabled="!!busy" @click="config[field] = value" x-text="value ? '开启' : '关闭'"></button>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <template x-for="[field, label, desc, unit, min, max] in numbers" :key="field">
+                <div class="setting-row" x-show="tabs.find(t => t.id === tab).fields.includes(field)">
+                  <div class="setting-text"><div class="setting-name" x-text="label"></div><p class="setting-desc" x-text="desc"></p></div>
+                  <label class="input input-sm"><input type="number" step="1" :min="min" :max="max" :disabled="!!busy" :aria-label="label" x-model.number="config[field]"><span class="text-subtle" x-text="unit"></span></label>
+                </div>
+              </template>
+            </section>
+          </div>
+        </div>
+      </template>
+    </div>
+  </template>
+
   <template id="page-chat">
     <div class="workspace chat-page" x-data="chat">
       <div class="chat-scrim" x-show="sideOpen" x-cloak @click="sideOpen = false"></div>

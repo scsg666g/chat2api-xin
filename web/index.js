@@ -988,6 +988,128 @@ Alpine.data("quota", () => {
   };
 });
 
+/* ---------- 页面：A6 商户 ---------- */
+Alpine.data("a6", () => {
+  let timer, disposed = false, polling = false;
+  const controller = new AbortController();
+  const request = (path = "", options = {}) => api("/api/a6" + path, { ...options, signal: controller.signal });
+  return {
+    report: null, config: null, original: null, revision: 0,
+    key: "", channels: [], busy: "", error: "", tab: "connection",
+    secure: window.isSecureContext,
+    tabs: [
+      { id: "connection", label: "商户连接", fields: ["channel_id"] },
+      { id: "rules", label: "自动管理", fields: ["auto_offline", "auto_restore", "low_images", "high_images", "low_accounts", "high_accounts", "low_checks", "high_checks"] },
+      { id: "intervals", label: "检查与保护", fields: ["interval", "cooldown"] },
+    ],
+    switches: [
+      ["auto_offline", "自动下架", "满足任一下架条件并连续确认后，停止整个渠道接收新流量。"],
+      ["auto_restore", "自动恢复", "仅恢复本项目已确认下架的渠道；需两项恢复条件同时满足，且报价与分成未变。"],
+    ],
+    numbers: [
+      ["low_images", "下架剩余张数", "综合估算不高于此值，且覆盖至少 80% 未受限账号。", "张", 0, 99999999],
+      ["high_images", "恢复剩余张数", "综合估算至少达到此值。", "张", 1, 100000000],
+      ["low_accounts", "下架账号数", "未受限账号数不高于此值。全部受限时按 0 计，空号池不操作。", "个", 0, 9999999],
+      ["high_accounts", "恢复账号数", "仅计算额度估算已覆盖的未受限账号。", "个", 1, 10000000],
+      ["low_checks", "下架连续确认", "不满足条件或读取失败时重新计数。", "次", 1, 100],
+      ["high_checks", "恢复连续确认", "不满足条件或读取失败时重新计数。", "次", 1, 100],
+      ["interval", "检查间隔", "由服务端定时执行，关闭页面后仍然生效。", "秒", 30, 3600],
+      ["cooldown", "操作保护间隔", "两次变更至少间隔 10 分钟，重启后仍生效。", "分钟", 10, 1440],
+    ],
+    init() {
+      this.refresh();
+      timer = setInterval(() => { if (!document.hidden) this.refresh(); }, 15000);
+    },
+    destroy() {
+      disposed = true;
+      clearInterval(timer);
+      controller.abort();
+      this.key = "";
+    },
+    changed(tab) {
+      return !!this.config && ((tab.id === "connection" && !!this.key) || tab.fields.some(k => this.config[k] !== this.original[k]));
+    },
+    get dirty() { return this.tabs.some(t => this.changed(t)); },
+    get channel() { return String(this.config.channel_id); },
+    set channel(value) { this.config.channel_id = Number(value); },
+    get metrics() {
+      const r = this.report;
+      if (!r) return [];
+      const state = { online: "在线", offline: "已下架", blocked: "平台停用" }[r.state] || "未确认";
+      return [
+        ["渠道状态", state, r.config.channel_id ? "渠道 #" + r.config.channel_id : "未选择渠道"],
+        ["自动下架", r.config.auto_offline ? "开启" : "关闭", "剩余 ≤ " + fmtNumber(r.config.low_images) + " 张或账号 ≤ " + fmtNumber(r.config.low_accounts)],
+        ["自动恢复", r.restore_paused ? "已暂停" : r.config.auto_restore ? "开启" : "关闭", r.restore_paused ? "请核对报价后重新开启" : r.owned ? "已记录本项目下架" : "仅恢复本项目下架的渠道"],
+        ["综合剩余估算", r.images == null ? "—" : "≈ " + fmtNumber(r.images) + " 张", r.images == null ? "暂无检查样本" : "覆盖 " + fmtNumber(r.covered) + " / " + fmtNumber(r.eligible) + " 个账号"],
+      ];
+    },
+    reset(data) {
+      this.report = data;
+      this.original = { ...data.config };
+      this.config = { ...data.config };
+      this.revision = data.revision;
+      this.key = this.error = "";
+      this.channels = [];
+    },
+    async refresh() {
+      if (polling || this.busy || disposed) return;
+      polling = true;
+      try {
+        const data = await request();
+        if (disposed || this.busy || data.revision < this.revision) return;
+        if (!this.report || (data.revision !== this.revision && !this.dirty)) this.reset(data);
+        else this.report = data;
+        this.error = this.revision !== data.revision ? "配置已在其他页面修改，请撤销本页修改后重试" : "";
+      } catch (e) {
+        if (!disposed) this.error = e.message;
+      } finally { polling = false; }
+    },
+    async listChannels() {
+      if (this.busy) return;
+      this.busy = "list";
+      try {
+        const { items } = await request("/channels", { method: "POST", body: { key: this.key.trim() } });
+        this.channels = items;
+        toast(items.length ? "已读取 " + items.length + " 个渠道" : "未找到普通渠道", items.length ? "success" : "info");
+      } catch (e) {
+        if (!disposed) toast(e.message);
+      } finally { this.busy = ""; }
+    },
+    async save(clear = false) {
+      if (this.busy || !this.config) return;
+      const config = { ...this.config };
+      const key = clear ? "" : this.key.trim();
+      const changed = !!key || config.channel_id !== this.original.channel_id;
+      const approve = !clear && config.auto_restore && (changed || !this.original.auto_restore);
+      if (!clear) {
+        if (this.numbers.some(([k, , , , min, max]) => !Number.isInteger(config[k]) || config[k] < min || config[k] > max)) return toast("请检查阈值、确认次数和间隔，填写范围内的整数");
+        if ((config.auto_offline || config.auto_restore) && !config.channel_id) return toast("请先读取并选择渠道");
+      }
+      if (clear) {
+        if (!await confirmDialog({ title: "解除托管", text: "清除本地管理密钥、渠道关联与恢复资格。不会改变 A6 当前渠道状态，请先核对平台操作结果。", ok: "解除托管" })) return;
+      } else if (config.auto_offline || config.auto_restore || (changed && this.report.owned)) {
+        const actions = [
+          config.auto_offline && "允许低额度时下架整个渠道",
+          config.auto_restore && "仅自动恢复本项目下架的渠道",
+          approve && "请先在 A6 核对报价。确认后以当前挂牌价格与分成为恢复依据，变更时暂停恢复",
+          changed && this.report.owned && "更换密钥或渠道将取消原渠道恢复资格",
+        ].filter(Boolean);
+        if (!await confirmDialog({ title: "确认渠道 #" + config.channel_id + " 的自动管理", text: actions.join("。") + "。", ok: "确认保存", danger: false })) return;
+      }
+      if (disposed) return;
+      this.busy = "save";
+      try {
+        const data = await request("", { method: "PUT", body: { revision: this.revision, config, key, clear, approve } });
+        if (disposed) return;
+        this.reset(data);
+        toast(clear ? "已解除托管" : "A6 商户设置已保存", "success");
+      } catch (e) {
+        if (!disposed) toast(e.message);
+      } finally { this.busy = ""; }
+    },
+  };
+});
+
 /* ---------- 页面：chat ---------- */
 const progressLabels = { getting_account: "确认可用账号", uploading: "上传图片", bootstrapping: "预热首页", getting_token: "获取凭证", preparing_conversation: "准备会话", starting_generation: "启动生成", generating: "生成中", receiving_image: "接收图片" };
 const ratios = [["1:1", 1024, 1024, "square"], ["2:3", 1024, 1536, "rectangle-vertical"], ["3:2", 1536, 1024, "rectangle-horizontal"], ["3:4", 1024, 1365, "rectangle-vertical"], ["4:3", 1365, 1024, "rectangle-horizontal"], ["9:16", 1088, 1920, "rectangle-vertical"], ["16:9", 1920, 1088, "rectangle-horizontal"], ["auto", 1024, 1024, "image"]];
@@ -4197,6 +4319,7 @@ const routes = {
   "/chat": { page: "chat" },
   "/accounts": { page: "accounts", role: ADMIN },
   "/quota": { page: "quota", role: ADMIN },
+  "/a6": { page: "a6", role: ADMIN },
   "/keys": { page: "keys", role: ADMIN },
   "/gallery": { page: "gallery", role: ADMIN },
   "/monitor": { page: "monitor", role: ADMIN },
@@ -4212,6 +4335,7 @@ const adminNav = [
   { path: "/overview", label: "概览", icon: "layout-dashboard" },
   { path: "/accounts", label: "号池", icon: "users-round" },
   { path: "/quota", label: "额度监控", icon: "coins" },
+  { path: "/a6", label: "A6商户", icon: "plug-zap" },
   { path: "/keys", label: "密钥", icon: "key-round" },
   { path: "/gallery", label: "图库", icon: "images" },
   { path: "/monitor", label: "请求监控", icon: "activity" },
