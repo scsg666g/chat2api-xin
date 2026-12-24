@@ -330,7 +330,7 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 	}
 	switch {
 	case errors.Is(err, chatgpt.ErrImageNotGenerated):
-		if probe.ImageActive() || confirmedText == "" || confirmedText != r.Text || r.Finish != "stop" || r.IsError {
+		if probe.ImageActive() || probe.ImageProcessing() || confirmedText == "" || confirmedText != r.Text || r.Finish != "stop" || r.IsError {
 			return err
 		}
 		err = reply.classifyFinalText(r, err, fields)
@@ -464,7 +464,7 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "当前图片接口不支持仅返回 JSON 判断结果，请使用文本对话接口。", "系统提示"), "仅要求 JSON")
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		return decision(errTextOnlyPrompt, "仅要求文字")
-	case offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
+	case offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body) || spanishSession.MatchString(body):
 		blockers := reply.sessionRecoveryBlocks(r, source)
 		if !offer && !isolatedSessionFailure(body) {
 			if offerBlock == "" {

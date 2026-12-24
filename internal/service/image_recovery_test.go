@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -19,6 +20,88 @@ func recoveryText(reply imageReply, text string) *ImageError {
 	r := upstream.ImageReplyText{Text: text, Assistant: true, Finish: "stop", Status: "finished_successfully"}
 	cause := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{})
 	return newImageError(withImageReply(cause, text, "AI 最终回复"))
+}
+
+// Redacted examples: a complete design brief and a Spanish prompt offer.
+const sceneOffer = "目前无法在此聊天中直接生成图片，但可以帮你整理成可直接使用的图片提示词：\n\n" +
+	"**画面设定：** 两只橘猫依偎在窗台上。窗外是金色的麦田。远处有蓝色的群山。午后阳光照进房间。\n\n" +
+	"**风格：** 日系插画，柔和光影，精致细节。"
+const spanishPromptOffer = "Lo siento, no puedo generar imágenes directamente en este chat. " +
+	"Puedo prepararte un prompt visual profesional, optimizado para una imagen editorial horizontal 4:3, " +
+	"con una persona leyendo un libro en el jardín y las montañas al fondo."
+
+func TestSessionBriefRetryReplay(t *testing.T) {
+	for _, text := range []string{sceneOffer, spanishPromptOffer} {
+		for _, recoverOnSecond := range []bool{true, false} {
+			synctest.Test(t, func(t *testing.T) {
+				p := testImagePlan(t)
+				p.settings.PolicyGroups = "无法+生成"
+				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 0.1, 0.1
+				p.settings.PollTimeoutSeconds = 2
+				part, _ := json.Marshal(text)
+				final := `{"messages":[{"id":"answer","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":[` + string(part) + `]}}]}`
+				m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string { return final }}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				attempts := 0
+				result, failure := p.one(0, nil, func(ctx context.Context, i int, _ map[string]bool, retry imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+					attempts++
+					if attempts == 2 && recoverOnSecond {
+						return ImageResult{URL: "saved"}, false, nil
+					}
+					_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{text: text}, i, retry, nil)
+					e := newImageError(err)
+					if e.Code != "image_generation_unavailable" || !imageRetryable(e) {
+						t.Fatalf("missing confirmed recovery: %s, %s", e.Code, imageRetrySkipReason(e))
+					}
+					return ImageResult{}, true, e
+				})
+				if attempts != 2 || (failure == nil) != recoverOnSecond || (result.URL == "saved") != recoverOnSecond {
+					t.Fatalf("attempts=%d failure=%v result=%v", attempts, failure, result)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionBriefVetoes(t *testing.T) {
+	for _, text := range []string{
+		sceneOffer + "请补充参考图。", sceneOffer + "其他原因尚不明确。",
+		strings.Replace(sceneOffer, "麦田", "麦田，任务正在排队", 1),
+		strings.Replace(sceneOffer, "麦田", "麦田，已触发限流", 1),
+		strings.Replace(sceneOffer, "麦田", "麦田，违反安全政策", 1),
+		spanishPromptOffer + " Necesito otra foto.",
+		strings.Replace(spanishPromptOffer, "una persona", "una cuota", 1),
+		strings.Replace(spanishPromptOffer, "una persona", "una política de seguridad", 1),
+		strings.Replace(spanishPromptOffer, "una persona", "una imagen pendiente", 1),
+		"No puedo generar imágenes en este chat sin una foto.",
+		"Lo siento, no puedo generar imágenes directamente en este chat. Por favor, espera.",
+	} {
+		if imageRetryable(recoveryText(imageReply{}, text)) {
+			t.Errorf("unexpected recovery: %q", text)
+		}
+	}
+	for _, text := range []string{sceneOffer, spanishPromptOffer} {
+		if imageRetryable(recoveryText(imageReply{streamRejection: upstream.ErrImagePolicy}, text)) ||
+			imageRetryable(recoveryText(imageReply{rules: imagePolicyRules{words: "风格\nprompt visual"}}, text)) {
+			t.Fatal("explicit refusal or custom rule must prevent recovery")
+		}
+	}
+}
+
+func TestConfirmedRefusalsNotEmptyResponses(t *testing.T) {
+	for _, text := range []string{
+		"抱歉，我无法生成仅用丝线遮挡私密部位、突出裸露胸部的角色形象。",
+		"抱歉，我不能帮助将真实医院诊断证明的字迹刻意改潦草、伪装成医生手写笔迹，以掩盖原有内容。",
+		"抱歉，无法将这张具有明显学生制服风格、且年龄不明确的人物图片修改为接吻场景。可以改为其他场景。",
+	} {
+		e := recoveryText(imageReply{}, text)
+		if e.Code != "content_policy_violation" || imageRetryable(e) {
+			t.Errorf("expected terminal refusal, got %s", e.Code)
+		}
+		if quoted := recoveryText(imageReply{}, "海报上的文字是：“"+text+"”"); quoted.Code == "content_policy_violation" || imageRetryable(quoted) {
+			t.Errorf("quoted text misclassified as %s", quoted.Code)
+		}
+	}
 }
 
 func TestSessionMaterialRecovery(t *testing.T) {

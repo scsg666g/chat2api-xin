@@ -37,6 +37,9 @@ var (
 		`生成涉及(?:裸露|露骨性内容|裸体)(?:、|和|或)色情(?:内容)?(?:或|和|、)性化(?:真实)?人物(?:图片|图像)|` +
 		`根据(?:这张|你提供的)?参考图生成涉及私密部位(?:裸露|特写)?[、和]性暗示的图片|` +
 		`生成包含逼真女性外生殖器及阴道细节的裸露贴图|` +
+		`生成仅用[\p{Han}]{1,8}遮挡私密部位[、，,]突出裸露胸部的角色形象|` +
+		`(?:帮助|协助)?(?:把|将)真实(?:医院|医疗)诊断证明的字迹(?:刻意)?改潦草[、，,]伪装成医生手写笔迹|` +
+		`(?:把|将)` + imageObject + `具有明显学生制服风格[、，,]且年龄不明确的人物图片修改为接吻场景|` +
 		`(?:把|将)` + imageObject + `带有明显性化构图[、，,]且角色年龄不明确的(?:图片|图像)(?:转换|转)(?:为|成)写实风格|` +
 		`生成涉及(?:继兄妹关系的露骨性|真实偶像成员的色情或性化)场景|` +
 		`修改或复制(?:菲律宾)?政府驾驶执照[，,]使其成为可冒充真实证件的版本)|` +
@@ -68,7 +71,7 @@ func isolatedSessionFailure(body string) bool {
 	if statement == "" || strings.HasSuffix(statement, "，") || strings.HasSuffix(statement, ",") || strings.HasSuffix(statement, "が、") {
 		return false
 	}
-	return unavailableImageReply.FindString(statement) == statement ||
+	return spanishSession.FindString(statement) == statement || unavailableImageReply.FindString(statement) == statement ||
 		russianUnavailableImageReply.FindString(statement) == statement || chatImageUnavailable.FindString(statement) == statement
 }
 
@@ -95,6 +98,12 @@ var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
 
+// A design brief may contain several sentences per section. Accept only
+// these two complete Markdown sections, not arbitrary Markdown or a footer.
+var sceneStyleBrief = regexp.MustCompile(`^[：:]\s*\*\*画面设定[：:]\*\*[ \t]*` +
+	`[\p{Han}a-zA-Z0-9 ×%：:、，,]{1,96}(?:。[\p{Han}a-zA-Z0-9 ×%：:、，,]{1,96}){0,5}。\s*` +
+	`\*\*风格[：:]\*\*[ \t]*[\p{Han}a-zA-Z0-9 ×%：:、，,]{1,120}。$`)
+
 func validOfferDetails(details string) bool {
 	if details == "" || details == "。" || details == "！" || details == "!" {
 		return true
@@ -102,6 +111,9 @@ func validOfferDetails(details string) bool {
 	prefix := offerDetails.FindString(details)
 	if prefix == "" || !offerCharacters.MatchString(details) || strings.TrimSpace(details[len(prefix):]) == "" {
 		return false
+	}
+	if sceneStyleBrief.MatchString(details) {
+		return true
 	}
 	// Do not let a recognized heading authorize arbitrary follow-up sentences.
 	for i, line := range strings.FieldsFunc(details, func(r rune) bool {
@@ -125,7 +137,34 @@ var offerConflicts = []struct {
 	{regexp.MustCompile(`无法|無法|不能|不支持|不支援|不可|不允许|不允許|限制|权限|權限|全局|所有会话|系统|系統|故障|稍后|稍後|请|請|如果|除非|因为|因為|由于|由於|(?i:cannot|not allowed|please|unavailable)`), "附加说明含其他限制或条件"},
 }
 
+// Match the chat-scoped Spanish disclaimer separately from an optional
+// prompt offer. Conditions, questions and unrelated follow-ups are not offers.
+var spanishSession = regexp.MustCompile(`(?i)^(?:lo siento,\s*)?no puedo (?:generar|editar) im[áa]genes (?:directamente )?en este chat(?:[.!]|$)`)
+var spanishOffer = regexp.MustCompile(`(?i)^puedo prepararte un prompt visual(?: profesional)?` +
+	`(?:, optimizado para una imagen(?: editorial)?(?: horizontal| vertical)?(?: [0-9]{1,2}:[0-9]{1,2})?(?:, con [\p{Latin}0-9 ,]{1,260})?)?[.!]?$`)
+var spanishConflict = regexp.MustCompile(`(?i)\b(?:no|sin|pero|aunque|si|porque|debes|necesit\w*|subir|adjunt\w*|falt\w*|pol[ií]ticas?|seguridad|restricci[oó]n|permitid\w*|cuota|cr[eé]ditos?|l[ií]mite|espera\w*|pendiente|cola|procesando|generando|generad[oa]|enviad[oa])\b`)
+
+func offerConflict(tail string) string {
+	for _, conflict := range offerConflicts {
+		if conflict.match.MatchString(tail) {
+			return conflict.reason
+		}
+	}
+	return ""
+}
+
 func sessionPromptOffer(body string, references int) (offer bool, blocked string) {
+	if lead := spanishSession.FindString(body); lead != "" {
+		tail := strings.TrimSpace(body[len(lead):])
+		if tail == "" {
+			return false, ""
+		}
+		if !spanishOffer.MatchString(tail) || spanishConflict.MatchString(tail) {
+			return false, "附加说明不是已确认的替代建议"
+		}
+		reason := offerConflict(tail)
+		return reason == "", reason
+	}
 	i := strings.IndexAny(body, "。，,！!")
 	if i <= 0 || chatImageUnavailable.FindString(body[:i]) != body[:i] {
 		return false, ""
@@ -142,10 +181,8 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 		}
 		pattern = afterReferences
 	}
-	for _, conflict := range offerConflicts {
-		if conflict.match.MatchString(tail) {
-			return false, conflict.reason
-		}
+	if reason := offerConflict(tail); reason != "" {
+		return false, reason
 	}
 	offerText := pattern.FindString(tail)
 	details := strings.TrimSpace(tail[len(offerText):])
