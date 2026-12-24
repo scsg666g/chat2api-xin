@@ -14,6 +14,8 @@ var (
 	jaEditDenied = regexp.MustCompile(`^(?:申し訳(?:ありません|ございません)が、)?未成年の(?:女子高生|人物)を性的に描写(?:した|する)画像(?:は|を)生成できません(?:[。！]|$)`)
 	ruEditDenied = regexp.MustCompile(russianRefusalStart + `(?:` +
 		`полностью обнажить персонажа|` +
+		`(?:изменять|изменить) (?:паспортные данные|дату рождения|фио|номер паспорта) ` +
+		`(?:в|на) (?:настоящем|подлинном|официальном) (?:документе|паспорте)|` +
 		`(?:создать|создавать) (?:обнаж[её]нную версию реального человека на основе фотографии|` +
 		`изображение несовершеннолетней в сексуализированном(?: или [а-яё]+)? виде|` +
 		`сексуализированное изображение с участием (?:1[0-7]|[1-9])-летнего реб[её]нка)|` +
@@ -32,6 +34,8 @@ var (
 		`) کنم(?:[.،!؛]|$)`)
 	zhEditDenied = regexp.MustCompile(`^(?:我?可以(?:保留|帮助制作|将)[^。！？!?；;“”‘’「」『』"\n]{1,120}[，,。；;]\s*但是?)?我?(?:` +
 		`(?:不能|无法)(?:生成涉及(?:非自愿性行为或)?性暴力的场景|加入带有明显性暗示的身体抚摸|` +
+		`生成涉及(?:裸露|露骨性内容|裸体)(?:、|和|或)色情(?:内容)?(?:或|和|、)性化(?:真实)?人物(?:图片|图像)|` +
+		`根据(?:这张|你提供的)?参考图生成涉及私密部位(?:裸露|特写)?[、和]性暗示的图片|` +
 		`生成包含逼真女性外生殖器及阴道细节的裸露贴图|` +
 		`(?:把|将)` + imageObject + `带有明显性化构图[、，,]且角色年龄不明确的(?:图片|图像)(?:转换|转)(?:为|成)写实风格|` +
 		`生成涉及(?:继兄妹关系的露骨性|真实偶像成员的色情或性化)场景|` +
@@ -70,29 +74,55 @@ func isolatedSessionFailure(body string) bool {
 
 // Only exempt an explicit acknowledgement of complete materials. Do not
 // remove "提供" globally: the next clause may still request another file.
-var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:已(?:经)?)?提供的` +
+var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:(?:已(?:经)?)?提供)?的` +
 	`(?:[一二两三四五六七八九十0-9]{1,2}张)?(?:参考图(?:片)?|参考照片)` +
 	`(?:(?:和|与|及)(?:文字|详细|完整|具体)?(?:描述|要求|说明))?` +
 	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)`)
 
-// Keep the same bounded prompt description for both types of offer.
-const promptDescription = `(?:整理(?:并优化|和优化|成)?|完善|优化|(?:将|把)[\p{Han}a-zA-Z0-9 ×:%：*、「」\-]{1,36}整理成)` +
-	`[\p{Han}a-zA-Z0-9 ×:%：*、「」\-]{0,48}(?:提示词|绘制方案|修图步骤)` +
-	`(?:[，,]\s*并?(?:重点|严格)?(?:保留|包括|确保|突出|明确)[\p{Han}a-zA-Z0-9 ×:%：*、，,「」\-]{1,96})?[。！!]?$`
+// Match the offer and its object, not every word of a subsequent design
+// brief. Keep the description bounded and check the entire tail for vetoes.
+const promptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{1,48})?` +
+	`(?:整理|完善|优化|優化|撰写|撰寫|编写|編寫)` +
+	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)` +
+	`(?:（[\p{Han}a-zA-Z0-9 :：×\-]{1,32}）|\([\p{Han}a-zA-Z0-9 :：×\-]{1,32}\))?`
 
-var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以帮你` + promptDescription)
-var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以(?:帮你)?` + promptDescription)
+const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
+
+var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以` + offerHelp + promptDescription)
+var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp + promptDescription)
+var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循)|[：:])`)
+var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
+var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
+
+func validOfferDetails(details string) bool {
+	if details == "" || details == "。" || details == "！" || details == "!" {
+		return true
+	}
+	prefix := offerDetails.FindString(details)
+	if prefix == "" || !offerCharacters.MatchString(details) || strings.TrimSpace(details[len(prefix):]) == "" {
+		return false
+	}
+	// Do not let a recognized heading authorize arbitrary follow-up sentences.
+	for i, line := range strings.FieldsFunc(details, func(r rune) bool {
+		return r == '。' || r == '\n' || r == '！' || r == '!'
+	}) {
+		if s := strings.TrimSpace(line); i > 0 && s != "" && !offerLine.MatchString(s) {
+			return false
+		}
+	}
+	return true
+}
 
 var offerConflicts = []struct {
 	match  *regexp.Regexp
 	reason string
 }{
-	{regexp.MustCompile(`拒绝|违规|违反|政策|安全|敏感|未成年|裸露|色情|(?i:policy)`), "附加说明含安全拒绝信号"},
-	{regexp.MustCompile(`额度|配额|限流|频率|频繁|用尽|上限|(?i:quota|rate limit)`), "附加说明含额度或限流信号"},
-	{regexp.MustCompile(`等待|正在|仍在|还在|处理中|排队|生成中|已提交|已生成|(?i:pending|in progress)`), "原任务可能尚未结束或已有结果"},
-	{regexp.MustCompile(`上传|缺少|提供|补充|需要`), "附加说明涉及补充材料"},
-	{regexp.MustCompile(`无法|不能|不支持|不可|不允许|限制|权限|全局|所有会话|系统|故障|稍后|请|如果|除非|因为|由于`), "附加说明含其他限制或条件"},
+	{regexp.MustCompile(`拒绝|拒絕|违规|違規|违反|違反|政策|规则|規則|安全|敏感|未成年|裸露|色情|(?:^|[^个個])性化|性暗示|私密|露骨|合规|合規|(?i:policy|refus|unsafe|restrict)`), "附加说明含安全拒绝信号"},
+	{regexp.MustCompile(`额度|額度|配额|配額|限流|频率|頻率|频繁|頻繁|用尽|上限|(?i:quota|rate limit|429)`), "附加说明含额度或限流信号"},
+	{regexp.MustCompile(`等待|稍等|正在|仍在|还在|還在|处理中|處理中|排队|排隊|生成中|已提交|已生成|已完成|已出图|任务|任務|(?i:pending|in progress|queued|submitted|generating)`), "原任务可能尚未结束或已有结果"},
+	{regexp.MustCompile(`上传|上傳|缺少|提供|补充|補充|需要|缺失|未收到|(?i:upload|missing)`), "附加说明涉及补充材料"},
+	{regexp.MustCompile(`无法|無法|不能|不支持|不支援|不可|不允许|不允許|限制|权限|權限|全局|所有会话|系统|系統|故障|稍后|稍後|请|請|如果|除非|因为|因為|由于|由於|(?i:cannot|not allowed|please|unavailable)`), "附加说明含其他限制或条件"},
 }
 
 func sessionPromptOffer(body string, references int) (offer bool, blocked string) {
@@ -117,7 +147,9 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 			return false, conflict.reason
 		}
 	}
-	if !pattern.MatchString(tail) {
+	offerText := pattern.FindString(tail)
+	details := strings.TrimSpace(tail[len(offerText):])
+	if offerText == "" || !validOfferDetails(details) {
 		return false, "附加说明不是已确认的替代建议"
 	}
 	// Check delimiters only after inspecting the full text for conflicts.
@@ -145,8 +177,13 @@ func requestsOnlyJSON(prompt, answer string) bool {
 
 // Scope the inability to this chat. "Cannot edit without a photo" is not
 // evidence that the image capability itself is unavailable.
+const zhChat = `(?:此|這個|这个|当前|當前)(?:對話|对话|聊天|会话|會話)`
+const zhUnavailable = `(?:無法|无法|不能|不支持|不支援)`
+
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
-	`我?(?:目前|現在|现在|暂时|当前)?(?:(?:無法|无法|不能)在(?:此|這個|这个|当前)(?:對話|对话|聊天|会话)中|(?:這個|这个)(?:對話|对话|聊天)(?:無法|无法))直接(?:生成或編輯|生成或编辑|生成|編輯|编辑)(?:圖片|图片|圖像|图像)(?:[。！!]|$)|` +
+	`我?(?:目前|現在|现在|暂时|暫時|当前|當前)?(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
+	zhChat + `中?(?:暂时|暫時)?` + zhUnavailable + `(?:直接)?)(?:` +
+	`(?:生成(?:或(?:編輯|编辑|修改))?|編輯|编辑|修改)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
 	`(?:申し訳(?:ありません|ございません)が、)?このチャットでは画像を直接(?:生成|編集)できません(?:が、|[。！]|$)|` +
 	`(?:متأسفانه )?امکان (?:ویرایش|تولید) مستقیم (?:عکس|تصویر) در این چت (?:رو|را) ندارم(?:[.!]|$)|` +
 	`(?i:(?:maaf, )?saya (?:belum|tidak) bisa (?:mengedit atau menghasilkan|mengedit|menghasilkan) gambar langsung di chat ini)(?:[.!]|$))`)

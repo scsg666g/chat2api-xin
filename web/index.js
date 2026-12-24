@@ -1750,6 +1750,7 @@ const LOG_FIELDS = {
   async_4_decision: "状态 4 快速确认判断",
   async_4_signal: "状态 4 异常来源", async_4_confirmed: "状态 4 无图确认", reference_index: "参考图序号",
   retry_reason: "重试判断依据",
+  capability_failures: "连续生图能力异常次数", recovered_from: "补试成功前的错误代码",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
   text_wait_reads: "最长纯文字等待段读取次数", text_wait_ms: "连续相同纯文字最长跨度（毫秒）", text_wait_result: "纯文字等待后结果",

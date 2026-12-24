@@ -334,6 +334,14 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	if account.Email != nil {
 		email = *account.Email
 	}
+	if s.accounts.imageHealth.cooling(email) {
+		neutralID = account.ID
+		callLog.Add("提交前账号已进入生图能力冷却", map[string]any{"position": index})
+		if selection.noWait {
+			return ImageResult{}, false, retry.previous
+		}
+		return ImageResult{}, false, newImageError(errImageUnavailable)
+	}
 	if !codex && hasReferenceImages && account.ImageUploadBlockedUntil > time.Now().Unix() {
 		neutralID = account.ID
 		if selection.noWait {
@@ -507,6 +515,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			return ImageResult{}, imageRetryable(imageErr), imageErr
 		}
 		imageErr := newImageError(err)
+		s.accounts.imageHealth.failed(email, imageErr, time.Now(), callLog, index)
 		if errors.Is(imageErr.Err, chatgpt.ErrImageMessageTooLong) {
 			total, largest := 0, 0
 			for _, ref := range request.Images {
@@ -547,9 +556,11 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_save_failed", AccountEmail: email, ConversationID: conversationID}
 	}
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
+	s.accounts.imageHealth.succeeded(email, callLog, index)
 	saved := map[string]any{"position": index, "url": stored.URL}
 	if reason := recoveryReason(retry.previous); reason != "" {
 		saved["retry_reason"] = reason
+		saved["recovered_from"] = retry.previous.Code
 	}
 	callLog.Add("图片已保存", saved)
 	success = true

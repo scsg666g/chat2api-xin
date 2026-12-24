@@ -35,8 +35,9 @@ const refreshDueMargin = 5 * time.Minute
 const refreshEntitlementWindow = 24 * time.Hour
 
 type AccountService struct {
-	repo  *repository.Repository
-	proxy *ProxyService
+	repo        *repository.Repository
+	proxy       *ProxyService
+	imageHealth imageHealth
 }
 
 func NewAccountService(repo *repository.Repository, proxy *ProxyService) *AccountService {
@@ -164,11 +165,22 @@ func (s *AccountService) ImageToken(ctx context.Context, routes []string, plans 
 
 const imageCandidateLimit = 20
 
+// Both passes use the normal atomic claim, including route, plan, quota,
+// upload cooldown and concurrency checks. Never hold the health lock over I/O.
+func (s *AccountService) acquireImageCandidate(ctx context.Context, routes, plans []string, refs bool, preferred, eligible map[string]bool) (repository.Account, bool, error) {
+	concurrency := max(1, s.proxy.config.Image.AccountConcurrency)
+	account, ok, err := s.repo.AcquireImageAccount(ctx, routes, plans, concurrency, preferred, refs)
+	if err == nil && !ok && len(preferred) > len(eligible) {
+		return s.repo.AcquireImageAccount(ctx, routes, plans, concurrency, eligible, refs)
+	}
+	return account, ok, err
+}
+
 func (s *AccountService) imageToken(ctx context.Context, routes []string, plans []string, hasReferenceImages bool, attempted map[string]bool, trace *selectionTrace) (string, error) {
 	for attempts := 0; attempts < imageCandidateLimit; {
 		trace.move(selectDB)
-		concurrency := max(1, s.proxy.config.Image.AccountConcurrency)
-		selected, acquired, err := s.repo.AcquireImageAccount(ctx, routes, plans, concurrency, attempted, hasReferenceImages)
+		preferred, eligible := s.imageHealth.exclusions(attempted, time.Now())
+		selected, acquired, err := s.acquireImageCandidate(ctx, routes, plans, hasReferenceImages, preferred, eligible)
 		if err != nil {
 			return "", err
 		}
@@ -176,11 +188,19 @@ func (s *AccountService) imageToken(ctx context.Context, routes []string, plans 
 			if trace != nil && trace.noWait {
 				break
 			}
-			available, err := s.repo.ImageAccountAvailable(ctx, routes, plans, attempted, hasReferenceImages)
+			available, err := s.repo.ImageAccountAvailable(ctx, routes, plans, eligible, hasReferenceImages)
 			if err != nil {
 				return "", err
 			}
 			if !available {
+				// A capability pause is not a quota error or a busy slot.
+				if len(eligible) > len(attempted) {
+					if cooled, err := s.repo.ImageAccountAvailable(ctx, routes, plans, attempted, hasReferenceImages); err != nil {
+						return "", err
+					} else if cooled {
+						return "", &imageRecoveryBlocked{errImageUnavailable, "候选账号均处于生图能力冷却期"}
+					}
+				}
 				break
 			}
 			trace.Busy++
@@ -204,7 +224,9 @@ func (s *AccountService) imageToken(ctx context.Context, routes []string, plans 
 		trace.move(selectDB)
 		now := time.Now().Unix()
 		uploadAvailable := !hasReferenceImages || account.ImageUploadBlockedUntil <= now || (account.IsCodex && slices.Contains(routes, "codex"))
-		if err == nil && account.Status == "正常" && account.Quota > 0 && account.ImageQuotaBlockedUntil <= now && uploadAvailable && (account.IsCodex || slices.Contains(routes, "web")) && (len(plans) == 0 || slices.Contains(plans, account.Type)) {
+		if err == nil && account.Status == "正常" && account.Quota > 0 && account.ImageQuotaBlockedUntil <= now && uploadAvailable &&
+			(account.IsCodex || slices.Contains(routes, "web")) && (len(plans) == 0 || slices.Contains(plans, account.Type)) &&
+			!s.imageHealth.cooling(*selected.Email) {
 			return account.AccessToken, nil
 		}
 		s.repo.ReleaseImageAccountByID(context.WithoutCancel(ctx), selected.ID)
