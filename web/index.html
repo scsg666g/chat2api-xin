@@ -452,7 +452,7 @@
               <h2 class="settings-title" x-text="tabs.find(t => t.id === tab).label"></h2>
               <div x-show="tab === 'connection'">
                 <div role="alert" class="alert alert-soft alert-warning settings-alert" x-show="!secure">
-                  <ui-icon name="triangle-alert"></ui-icon><span>当前页面不是安全连接。请通过 HTTPS 或本机访问后再输入商户管理密钥。</span>
+                  <ui-icon name="triangle-alert"></ui-icon><span>当前使用 HTTP。读取渠道或保存时，新输入的管理密钥将明文传输，可能被截获。建议使用 HTTPS。</span>
                 </div>
                 <div class="setting-row">
                   <div class="setting-text">
@@ -460,7 +460,7 @@
                     <p class="setting-desc">需要 channels:read、channels:write；自动恢复还需要 listings:read。密钥仅保存在服务端。</p>
                     <a class="btn btn-ghost btn-sm" href="https://a6api.cc/#/merchant/api-keys" target="_blank" rel="noreferrer">创建管理密钥<ui-icon name="external-link" class="icon-sm"></ui-icon></a>
                   </div>
-                  <input id="a6-key" class="input input-sm mono" type="password" autocomplete="new-password" maxlength="64" :disabled="!!busy || !secure" :placeholder="report.has_key ? '已配置，留空不变' : 'a6sk_…'" x-model="key" @input="channels = []">
+                  <input id="a6-key" class="input input-sm mono" type="password" autocomplete="new-password" maxlength="64" :disabled="!!busy" :placeholder="report.has_key ? '已配置，留空不变' : 'a6sk_…'" x-model="key" @input="channels = []; httpConfirmed = false">
                 </div>
                 <div class="setting-row">
                   <div class="setting-text">

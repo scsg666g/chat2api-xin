@@ -996,7 +996,7 @@ Alpine.data("a6", () => {
   return {
     report: null, config: null, original: null, revision: 0,
     key: "", channels: [], busy: "", error: "", tab: "connection",
-    secure: window.isSecureContext,
+    secure: window.isSecureContext, httpConfirmed: false,
     tabs: [
       { id: "connection", label: "商户连接", fields: ["channel_id"] },
       { id: "rules", label: "自动管理", fields: ["auto_offline", "auto_restore", "low_images", "high_images", "low_accounts", "high_accounts", "low_checks", "high_checks"] },
@@ -1049,6 +1049,7 @@ Alpine.data("a6", () => {
       this.config = { ...data.config };
       this.revision = data.revision;
       this.key = this.error = "";
+      this.httpConfirmed = false;
       this.channels = [];
     },
     async refresh() {
@@ -1064,11 +1065,24 @@ Alpine.data("a6", () => {
         if (!disposed) this.error = e.message;
       } finally { polling = false; }
     },
+    async confirmKeyTransfer(key) {
+      if (!key || this.secure || this.httpConfirmed) return true;
+      const accepted = await confirmDialog({
+        title: "通过 HTTP 发送管理密钥？",
+        text: "密钥将明文发送到 " + location.host + "。如果被截获，他人可能使用它管理你的 A6 渠道。",
+        ok: "继续发送",
+      });
+      if (!accepted || disposed || this.key.trim() !== key) return false;
+      this.httpConfirmed = true;
+      return true;
+    },
     async listChannels() {
       if (this.busy) return;
+      const key = this.key.trim();
+      if (!await this.confirmKeyTransfer(key) || disposed) return;
       this.busy = "list";
       try {
-        const { items } = await request("/channels", { method: "POST", body: { key: this.key.trim() } });
+        const { items } = await request("/channels", { method: "POST", body: { key } });
         this.channels = items;
         toast(items.length ? "已读取 " + items.length + " 个渠道" : "未找到普通渠道", items.length ? "success" : "info");
       } catch (e) {
@@ -1096,7 +1110,7 @@ Alpine.data("a6", () => {
         ].filter(Boolean);
         if (!await confirmDialog({ title: "确认渠道 #" + config.channel_id + " 的自动管理", text: actions.join("。") + "。", ok: "确认保存", danger: false })) return;
       }
-      if (disposed) return;
+      if (!await this.confirmKeyTransfer(key) || disposed) return;
       this.busy = "save";
       try {
         const data = await request("", { method: "PUT", body: { revision: this.revision, config, key, clear, approve } });
