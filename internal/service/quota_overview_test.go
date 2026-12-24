@@ -89,3 +89,61 @@ func TestQuotaOverviewRefreshAndPrivacy(t *testing.T) {
 		t.Fatalf("refresh: %+v %v", fresh, err)
 	}
 }
+
+func TestQuotaEstimatesFromCurrentCyclesWithoutHistory(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 30, 0, 0, repository.ShanghaiZone)
+	first, end := now.Add(-time.Hour).Unix(), now.Add(-time.Minute).Unix()
+	cooling := now.Add(time.Hour).Unix()
+	var accounts []repository.Account
+	for i := 0; i < 5; i++ {
+		accounts = append(accounts, repository.Account{Type: "free", FirstImagePlan: "free",
+			FirstImageAt: first, FirstImageCount: i + 2, FirstExhaustedAt: end, LastImageAt: end, ImageCooldownUntil: cooling})
+	}
+	accounts = append(accounts,
+		// Two zero-output trials, one verified open cycle across midnight: 6/8 effective.
+		repository.Account{Type: "free", FirstImagePlan: "free", FirstExhaustedAt: end},
+		repository.Account{Type: "free", FirstImagePlan: "free", FirstExhaustedAt: end, ImageCooldownUntil: cooling},
+		repository.Account{Type: "free", FirstImagePlan: "free", FirstImageAt: first, FirstImageCount: 2, LastImageAt: first},
+		repository.Account{Type: "free", Remaining: 120}, repository.Account{Type: "free", Remaining: 120},
+		repository.Account{Type: "free", DailyImageDate: "2026-12-16", DailyImageCount: 2},
+		repository.Account{Type: "free", UploadCooldownUntil: cooling},
+		repository.Account{Type: "plus", Remaining: 120},
+	)
+	for i := range accounts {
+		accounts[i].ID = int64(i + 1)
+		accounts[i].Status = "正常"
+	}
+	q := summarizeQuota(accounts, nil, 0, now)
+	if len(q.Plans) != 2 || q.Plans[0].Source != "first" || q.Plans[1].Source != "insufficient" ||
+		q.Plans[0].Completed != 5 || q.Plans[0].FirstAverage != 4 || q.Plans[0].Successful != 6 || q.Plans[0].Decided != 8 {
+		t.Fatalf("plans=%+v", q.Plans)
+	}
+	if q.Eligible != 6 || q.Unused != 3 || q.Covered != 1 || q.PotentialCovered != 2 ||
+		q.Estimate == nil || *q.Estimate != 2 || q.Potential == nil || *q.Potential != 6 || q.Combined == nil || *q.Combined != 8 {
+		t.Fatalf("overview=%+v", q)
+	}
+	q = summarizeQuota(accounts, nil, 2, now)
+	if q.Combined == nil || *q.Combined != 5 {
+		t.Fatal("daily cap must limit potential without penalizing yesterday's output twice")
+	}
+	accounts[0].FirstImageAt = now.Add(-26 * time.Hour).Unix()
+	q = summarizeQuota(accounts, nil, 0, now)
+	if q.Combined != nil || q.Potential != nil || q.Estimate != nil || q.Plans[0].Completed != 4 {
+		t.Fatal("a multi-day cycle must not satisfy the minimum sample size")
+	}
+}
+
+func TestQuotaHistoricalFallbackDoesNotAssumeUnusedCapacity(t *testing.T) {
+	now := time.Now()
+	h := &repository.ImageHistory{Days: map[int64]map[string]int{}}
+	accounts := []repository.Account{{ID: 10, Type: "free", Status: "正常"}}
+	for id := int64(1); id <= 5; id++ {
+		h.Days[id] = map[string]int{"2026-12-20": 2}
+		accounts = append(accounts, repository.Account{ID: id, Type: "free", Status: "正常",
+			DailyImageDate: repository.ShanghaiDay(now), DailyImageCount: 3})
+	}
+	q := summarizeQuota(accounts, h, 0, now)
+	if q.Plans[0].Source != "daily" || q.Covered != 5 || q.Potential != nil || q.Combined == nil || *q.Combined != 0 {
+		t.Fatalf("zero remaining should differ from unknown potential: %+v", q)
+	}
+}

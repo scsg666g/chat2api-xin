@@ -362,6 +362,7 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 			return nil
 		}
 
+		a.observeImageQuota(lease, outcome)
 		switch outcome.Kind {
 		case ImageOutcomeReleaseOnly:
 			return nil
@@ -446,6 +447,7 @@ func (r *Repository) FinishImageLease(ctx context.Context, lease ImageLease, out
 		return tx.Model(&a).Select(
 			"success", "fail", "last_used_at",
 			"daily_image_date", "daily_image_count",
+			"first_image_plan", "first_image_at", "first_image_count", "first_exhausted_at", "last_image_at",
 			"image_cooldown_until", "upload_cooldown_until",
 			"cooldown_reason", "image_cooldown_streak", "upload_cooldown_streak",
 		).Updates(&a).Error

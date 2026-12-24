@@ -3,24 +3,67 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
+
+func IsImageExhaustion(reason string) bool {
+	return strings.HasPrefix(reason, "生图额度不足") || strings.HasPrefix(reason, "生图套餐额度不足")
+}
+
+// Called under the lease settlement row lock, before updating the daily counters.
+// Existing users with earlier output have no observable start; never invent one.
+func (a *Account) observeImageQuota(lease ImageLease, outcome ImageOutcome) {
+	success := outcome.Kind == ImageOutcomeSuccess
+	if !success && !(outcome.Kind == ImageOutcomeImageCooldown && IsImageExhaustion(outcome.Reason)) {
+		return
+	}
+	now := outcome.Now.Unix()
+	if success {
+		a.LastImageAt = max(a.LastImageAt, now)
+	}
+	if a.FirstImagePlan == "" {
+		if a.DailyImageDate != "" || a.DailyImageCount > 0 || (a.CooldownReason != nil && IsImageExhaustion(*a.CooldownReason)) {
+			return
+		}
+		a.FirstImagePlan = a.Type
+	}
+	if a.FirstImagePlan != a.Type {
+		return
+	}
+	if !success {
+		if a.FirstExhaustedAt == 0 {
+			a.FirstExhaustedAt = now
+		}
+		return
+	}
+	// Include late saves from siblings already in flight, not later probes.
+	if a.FirstExhaustedAt != 0 && (lease.AcquiredAt == 0 || lease.AcquiredAt > a.FirstExhaustedAt || lease.ImageProbing) {
+		return
+	}
+	if a.FirstImageAt == 0 {
+		a.FirstImageAt = now
+	}
+	a.FirstImageCount++
+}
 
 // Only select fields used by the admin report, never the credentials.
 func (r *Repository) QuotaAccounts(ctx context.Context) ([]Account, error) {
 	var rows []Account
 	err := r.db.WithContext(ctx).Select("id", "email", "type", "status", "remaining",
 		"image_cooldown_until", "upload_cooldown_until", "cooldown_reason",
-		"daily_image_date", "daily_image_count").Where("status = ?", "正常").Find(&rows).Error
+		"daily_image_date", "daily_image_count", "first_image_plan", "first_image_at",
+		"first_image_count", "first_exhausted_at", "last_image_at").Where("status = ?", "正常").Find(&rows).Error
 	return rows, err
 }
 
-// Count final request outcomes, not intermediate errors or individual images.
-func (r *Repository) HourlyQuotaErrors(ctx context.Context, now time.Time) (total, failures int, err error) {
+// Count final request errors separately from saved images (including partial batches).
+func (r *Repository) HourlyQuotaStats(ctx context.Context, now time.Time) (total, failures, images int, err error) {
 	err = r.db.WithContext(ctx).Model(&ImageMetric{}).
-		Select("COUNT(*), COUNT(CASE WHEN reason = ? AND status IN ('partial','failed') THEN 1 END)", "insufficient_quota").
+		Select(`COUNT(*), COUNT(CASE WHEN reason = ? AND status IN ('partial','failed') THEN 1 END),
+			COALESCE(SUM(CASE WHEN stored_images > 0 THEN stored_images ELSE saved END), 0)`, "insufficient_quota").
 		Where("finished > ? AND finished <= ?", now.Add(-time.Hour).Unix(), now.Unix()).
-		Row().Scan(&total, &failures)
+		Row().Scan(&total, &failures, &images)
 	return
 }
 

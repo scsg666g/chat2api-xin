@@ -38,6 +38,12 @@ type Account struct {
 	UploadCooldownStreak int     `gorm:"not null;default:0"`
 	DailyImageDate       string  `gorm:"size:16;not null;default:''"` // Asia/Shanghai YYYY-MM-DD
 	DailyImageCount      int     `gorm:"not null;default:0"`
+	// 额度监控专用。首轮以首次明确额度耗尽为界，不随日计数或冷却重置。
+	FirstImagePlan   string `gorm:"size:64;not null;default:''" json:"-"`
+	FirstImageAt     int64  `gorm:"not null;default:0" json:"-"`
+	FirstImageCount  int    `gorm:"not null;default:0" json:"-"`
+	FirstExhaustedAt int64  `gorm:"not null;default:0" json:"-"`
+	LastImageAt      int64  `gorm:"not null;default:0" json:"-"`
 }
 
 func (Account) TableName() string { return "accounts" }

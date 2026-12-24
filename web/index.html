@@ -306,32 +306,6 @@
 
         <section class="vstack vstack-md">
           <div class="row">
-            <h2 class="title-section">生图额度监控</h2>
-            <span class="tooltip tooltip-right field-help" data-tip="全池正常账号，独立于调用统计时段。每 30 秒更新，历史样本每 15 分钟更新。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
-            <span class="text-xs text-muted" x-text="quota ? '更新于 ' + $time(quota.sampled_at) : ''"></span>
-          </div>
-          <div role="alert" class="alert alert-soft alert-warning" x-show="quotaError" x-cloak>
-            <ui-icon name="triangle-alert"></ui-icon><span>生图额度暂时无法更新：<span x-text="quotaError"></span></span>
-          </div>
-          <div role="alert" class="alert alert-soft alert-warning" x-show="quota?.history_unavailable || quota?.history_limited" x-cloak>
-            <ui-icon name="info"></ui-icon><span x-text="quota?.history_unavailable ? '历史样本读取失败，近 24 小时仅统计今日记录，暂不估算。' : '已按最近 5,000 条保存日志采样，近 24 小时成功账号可能少计。'"></span>
-          </div>
-          <template x-if="!quota && !quotaError">
-            <div class="grid grid-4"><template x-for="i in 8"><div class="skeleton metric-skeleton"></div></template></div>
-          </template>
-          <div class="grid grid-4" x-show="quota">
-            <template x-for="metric in quotaMetrics" :key="metric.label">
-              <div class="metric-tile">
-                <div class="metric-label"><span x-text="metric.label"></span><span class="tooltip tooltip-left" :data-tip="metric.tip"><ui-icon name="info" class="icon-sm"></ui-icon></span></div>
-                <div class="metric-value" x-text="metric.value"></div>
-                <div class="metric-meta" x-text="metric.meta"></div>
-              </div>
-            </template>
-          </div>
-        </section>
-
-        <section class="vstack vstack-md">
-          <div class="row">
             <h2 class="title-section">系统资源</h2>
             <span class="tooltip tooltip-right field-help" data-tip="内存为本服务进程自身的占用，系统整体用量显示在下方说明里；磁盘为运行目录所在磁盘，使用率按已用容量占已用与可用之和计算。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
           </div>
@@ -352,6 +326,77 @@
             </template>
           </div>
         </section>
+      </div>
+    </div>
+  </template>
+
+  <template id="page-quota">
+    <div class="page" x-data="quota">
+      <div class="page-head">
+        <h1 class="title-page">额度监控</h1>
+        <div class="row">
+          <span class="text-xs text-muted" x-text="report ? '更新于 ' + $time(report.sampled_at) : ''"></span>
+          <button type="button" class="btn btn-sm tooltip tooltip-left" data-tip="每 30 秒自动更新，历史日志每 15 分钟采样" :disabled="loading" @click="load(true)">
+            <ui-icon name="refresh-cw" class="icon-sm" :class="{ spin: loading }"></ui-icon>刷新
+          </button>
+        </div>
+      </div>
+      <div class="vstack vstack-lg">
+        <div role="alert" class="alert alert-soft alert-warning" x-show="error" x-cloak>
+          <ui-icon name="triangle-alert"></ui-icon><span>额度更新失败：<span x-text="error"></span></span>
+        </div>
+        <div role="alert" class="alert alert-soft alert-warning" x-show="report?.history_unavailable || report?.history_limited" x-cloak>
+          <ui-icon name="info"></ui-icon><span x-text="report?.history_unavailable ? '历史日志读取失败，暂不使用历史日均，首轮统计不受影响。' : '历史日均按最近 5,000 条保存日志中的完整日期采样，旧账号的成功记录可能不全。'"></span>
+        </div>
+        <template x-if="!report && !error">
+          <div class="grid grid-4"><template x-for="i in 12"><div class="skeleton metric-skeleton"></div></template></div>
+        </template>
+        <template x-for="group in groups" :key="group.title">
+          <section class="vstack vstack-md">
+            <h2 class="title-section" x-text="group.title"></h2>
+            <div class="grid grid-4">
+              <template x-for="metric in group.metrics" :key="metric.label">
+                <div class="metric-tile">
+                  <div class="metric-label"><span x-text="metric.label"></span><span class="tooltip tooltip-left" :data-tip="metric.tip"><ui-icon name="info" class="icon-sm"></ui-icon></span></div>
+                  <div class="metric-value" x-text="metric.value"></div>
+                  <div class="metric-meta" x-text="metric.meta"></div>
+                </div>
+              </template>
+            </div>
+          </section>
+        </template>
+        <template x-if="report">
+          <section class="panel panel-flush">
+            <div class="panel-head">
+              <div class="row">
+                <h2 class="title-section">套餐样本</h2>
+                <span class="tooltip tooltip-right field-help" data-tip="近 7 天，限当前正常账号。有效率 = 首轮成功账号 ÷ 有明确结果的账号，未成功即额度耗尽计为无效，普通限流和上传失败不计。首轮均值仅统计首次成功至明确耗尽不超过 24 小时的账号。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+              </div>
+              <span class="text-xs text-muted tooltip tooltip-left" data-tip="同套餐满 5 个首轮耗尽样本才估算未使用潜力。样本不足时，已验证账号可参考过去 7 个完整自然日中至少 5 个账号的成功日均值。">每个套餐至少 5 个样本</span>
+            </div>
+            <div class="table-wrap" x-show="report.plans.length">
+              <table class="table table-sm">
+                <thead><tr><th>套餐</th><th class="text-right">成功 / 明确结果</th><th class="text-right">首轮有效率</th><th class="text-right">首轮耗尽样本</th><th class="text-right">首轮均值（张）</th><th class="text-right">历史账号</th><th class="text-right">历史日均（张）</th><th class="text-right">覆盖 / 未受限</th><th>估算依据</th></tr></thead>
+                <tbody>
+                  <template x-for="plan in report.plans" :key="plan.plan">
+                    <tr>
+                      <td x-text="plan.plan || '未指定'"></td>
+                      <td class="text-right num" x-text="$num(plan.successful) + ' / ' + $num(plan.decided)"></td>
+                      <td class="text-right num" x-text="rate(plan.decided ? 100 * plan.successful / plan.decided : null)"></td>
+                      <td class="text-right num" x-text="$num(plan.completed)"></td>
+                      <td class="text-right num" x-text="plan.completed ? plan.first_average.toFixed(1) : '—'"></td>
+                      <td class="text-right num" x-text="$num(plan.daily_accounts)"></td>
+                      <td class="text-right num" x-text="plan.daily_accounts ? plan.daily_average.toFixed(1) : '—'"></td>
+                      <td class="text-right num" x-text="$num(plan.covered) + ' / ' + $num(plan.eligible)"></td>
+                      <td><span class="badge badge-sm badge-soft" x-text="source(plan)"></span></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <div class="empty" x-show="!report.plans.length"><ui-icon name="coins"></ui-icon>暂无正常账号</div>
+          </section>
+        </template>
       </div>
     </div>
   </template>

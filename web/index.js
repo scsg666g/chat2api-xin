@@ -732,10 +732,8 @@ Alpine.data("overview", () => {
   return {
     period: "24h",
     calls: null,
-    quota: null,
     system: null,
     callsError: "",
-    quotaError: "",
     systemError: "",
     loading: false,
     modelPage: 1,
@@ -745,7 +743,6 @@ Alpine.data("overview", () => {
       this.$watch("$store.app.appearance", () => refreshChartTheme(chart));
       this.$watch("$store.theme.resolved", () => refreshChartTheme(chart));
       this.poll("calls", 30000);
-      this.poll("quota", 30000);
       this.poll("system", 5000);
       this.$watch("period", () => {
         chart?.destroy();
@@ -799,7 +796,7 @@ Alpine.data("overview", () => {
 
     async refresh() {
       this.loading = true;
-      await Promise.all([this.load("calls", true), this.load("quota", true), this.load("system")]);
+      await Promise.all([this.load("calls", true), this.load("system")]);
       this.loading = false;
     },
 
@@ -824,35 +821,6 @@ Alpine.data("overview", () => {
         { label: "调用失败", logStatus: "failed", icon: "circle-x", value: fmtNumber(summary.failed), meta: `另有部分成功 ${fmtNumber(summary.partial || 0)}`, tip: "包含上游异常、项目故障和原因不明的失败。点击查看全部失败日志。" },
         { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
         { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
-      ];
-    },
-
-    get quotaMetrics() {
-      const q = this.quota;
-      if (!q) return [];
-      const n = fmtNumber;
-      const images = (value) => n(value) + " 张";
-      const history = q.history_unavailable ? "历史不可用" : q.history_limited ? "历史采样" : "历史参考";
-      return [
-        { label: "今日剩余估算", value: q.estimate == null ? "—" : "≈ " + images(q.estimate),
-          meta: history + (q.covered ? ` · 覆盖 ${n(q.covered)} 个账号` : " · 样本不足"),
-          tip: "仅估算近 24 小时成功且目前未受限的账号。按同套餐近 7 个完整自然日有生图的账号日均张数，扣除各号今日用量并受软上限约束。每种套餐至少 5 个历史账号，最多取 5,000 条保存日志。受请求量影响，不是实际余额。" },
-        { label: "本地软上限剩余", value: q.local_remaining == null ? "未设置" : images(q.local_remaining),
-          meta: q.daily_limit ? `单号每天 ${images(q.daily_limit)}` : "未设置每日上限",
-          tip: "按北京时间每天零点重置。仅汇总正常、未处于生图或上传冷却的账号，不扣除进行中的请求。" },
-        { label: "上游余额快照", value: n(q.snapshot_remaining), meta: "低可信 · 非实时",
-          tip: "汇总号池可用账号的历史余额。上游可能返回默认值或保留旧值，不参与估算。" },
-        { label: "今日成功生图", value: images(q.today_images), meta: `近 24 小时成功账号 ${n(q.recent_success)}`,
-          tip: "正常账号的北京时间今日生图计数。近 24 小时成功账号按今日计数与昨日保留的图片保存事件去重，日志缺失可能少计。" },
-        { label: "未处于生图冷却", value: n(q.normal - q.cooling), meta: `正常 ${n(q.normal)} · 待验证 ${n(q.unverified)}`,
-          tip: "未冷却不代表有额度。待验证指号池可用但近 24 小时未查到成功生图记录的账号，不主动发起验证。" },
-        { label: "生图冷却中", value: n(q.cooling), meta: `额度不足 ${n(q.exhausted)} · 限流 ${n(q.rate_limited)} · 其他 ${n(q.cooling - q.exhausted - q.rate_limited)}`,
-          tip: "仅按当前记录的生图冷却原因分类。原因不明或被上传冷却覆盖时归为其他，不将所有冷却视为额度耗尽。" },
-        { label: "1 小时内预计解除冷却", value: n(q.recover_1h), meta: `6 小时内累计 ${n(q.recover_6h)}`,
-          tip: "仅按生图冷却截止时间统计，6 小时包含前 1 小时。冷却到期仍需实际请求确认，不代表额度已恢复。" },
-        { label: "近 1 小时额度错误率", value: this.rate(q.hour_requests ? 100 * q.hour_errors / q.hour_requests : null),
-          meta: `额度错误 ${n(q.hour_errors)} / 已结束 ${n(q.hour_requests)}`,
-          tip: "失败或部分成功且统计错误码为 insufficient_quota 的请求占已结束生图请求的比例。可能包含上传受限或无可用账号，不统计中间重试。" },
       ];
     },
 
@@ -920,6 +888,102 @@ Alpine.data("overview", () => {
         },
       });
       refreshChartTheme(chart);
+    },
+  };
+});
+
+/* ---------- 页面：quota ---------- */
+Alpine.data("quota", () => {
+  let timer, request, disposed = false;
+  const n = fmtNumber;
+  const images = (value) => n(value) + " 张";
+  const estimate = (value) => value == null ? "—" : "≈ " + images(value);
+  const duration = (count, speed) => {
+    if (count == null || !speed) return "—";
+    const minutes = Math.round(count * 60 / speed);
+    if (!minutes && count > 0) return "不足 1 分钟";
+    if (minutes < 60) return minutes + " 分钟";
+    return Math.floor(minutes / 60) + " 小时" + (minutes % 60 ? " " + minutes % 60 + " 分" : "");
+  };
+
+  return {
+    report: null,
+    error: "",
+    loading: false,
+
+    init() {
+      this.load();
+    },
+
+    destroy() {
+      disposed = true;
+      clearTimeout(timer);
+      request?.abort();
+    },
+
+    async load(refresh = false) {
+      if (disposed || this.loading) return;
+      clearTimeout(timer);
+      if (refresh || !document.hidden) {
+        this.loading = true;
+        request = new AbortController();
+        try {
+          const data = await api("/api/overview/quota" + (refresh ? "?refresh=1" : ""), { signal: request.signal });
+          if (disposed) return;
+          if (!Array.isArray(data?.plans)) throw new Error("后端版本不匹配，请重新编译并重启服务");
+          this.report = data;
+          this.error = "";
+        } catch (error) {
+          if (!disposed) this.error = error.message;
+        } finally {
+          this.loading = false;
+          request = null;
+        }
+      }
+      if (!disposed) timer = setTimeout(() => this.load(), 30000);
+    },
+
+    rate: (value) => value == null ? "—" : value.toFixed(1) + "%",
+    source: (plan) => ({ first: "首轮实测", daily: "历史日均", insufficient: "样本不足" })[plan.source],
+
+    get groups() {
+      const q = this.report;
+      if (!q) return [];
+      const covered = q.covered + q.potential_covered;
+      const coverage = (part, total) => `覆盖 ${n(part)} / ${n(total)} 个账号`;
+      const scope = !q.eligible ? "暂无可统计账号" : !covered ? "样本积累中" : covered < q.eligible ? "部分覆盖" : "全部覆盖";
+      const estimates = [
+        { label: "综合剩余估算", value: estimate(q.combined), meta: `${scope} · ${n(covered)} / ${n(q.eligible)} 个账号`,
+          tip: "已验证剩余与未使用潜力之和。只汇总样本足够的账号，未覆盖不等于额度为零。估算不代表上游实际余额。" },
+        { label: "已验证剩余估算", value: estimate(q.estimate), meta: coverage(q.covered, q.eligible - q.unverified),
+          tip: "近 24 小时成功且当前未受限的账号。优先按同套餐首轮均值扣除用量，样本不足时参考历史日均。每个账号不超过今日软上限余量。" },
+        { label: "未使用账号潜力", value: estimate(q.potential), meta: coverage(q.potential_covered, q.unused),
+          tip: "无已知生图成功或明确耗尽记录的账号，按同套餐首轮均值（受每日软上限约束）乘以首轮有效率估算。不会主动发起生图验证。" },
+        { label: "预计可支撑时长", value: duration(q.combined, q.hour_images),
+          meta: `近 1 小时保存 ${images(q.hour_images)}` + (covered && covered < q.eligible ? " · 仅覆盖部分" : ""),
+          tip: "已覆盖的综合剩余估算 ÷ 近 1 小时已结束请求保存的图片张数。无产出时不估算，不预判后续导入、额度恢复和流量变化。" },
+      ];
+      const status = [
+        { label: "当前未受限账号", value: n(q.eligible), meta: `已验证 ${n(q.eligible - q.unverified)} · 待验证 ${n(q.unverified)}`,
+          tip: "正常且不在生图、上传冷却中，未达每日软上限。待验证指近 24 小时未查到生图成功，包含曾使用过的账号。" },
+        { label: "本地软上限剩余", value: q.local_remaining == null ? "未设置" : images(q.local_remaining),
+          meta: q.daily_limit ? `单号每天 ${images(q.daily_limit)}` : "未设置每日上限",
+          tip: "按北京时间每天零点重置。仅汇总正常、未处于生图或上传冷却的账号，不扣除进行中的请求。" },
+        { label: "上游余额快照", value: n(q.snapshot_remaining), meta: "低可信 · 非实时",
+          tip: "汇总号池可用账号的历史余额。上游可能返回默认值或保留旧值，不参与估算。" },
+        { label: "今日成功生图", value: images(q.today_images), meta: `近 24 小时成功账号 ${n(q.recent_success)}`,
+          tip: "正常账号的北京时间今日生图计数。近 24 小时成功账号按成功记录与保留日志去重，旧日志缺失可能少计。" },
+        { label: "未处于生图冷却", value: n(q.normal - q.cooling), meta: `正常 ${n(q.normal)} · 冷却 ${n(q.cooling)}`,
+          tip: "仅排除生图冷却，可能包含上传冷却或达到每日软上限的账号。" },
+        { label: "生图冷却中", value: n(q.cooling), meta: `额度不足 ${n(q.exhausted)} · 限流 ${n(q.rate_limited)} · 其他 ${n(q.cooling - q.exhausted - q.rate_limited)}`,
+          tip: "仅按当前记录的生图冷却原因分类。原因不明或被上传冷却覆盖时归为其他，不将所有冷却视为额度耗尽。" },
+        { label: "1 小时内预计解除冷却", value: n(q.recover_1h), meta: `6 小时内累计 ${n(q.recover_6h)}`,
+          tip: "仅按生图冷却截止时间统计，6 小时包含前 1 小时。冷却到期仍需实际请求确认，不代表额度已恢复。" },
+        { label: "近 1 小时额度错误率", value: this.rate(q.hour_requests ? 100 * q.hour_errors / q.hour_requests : null),
+          meta: `额度错误 ${n(q.hour_errors)} / 已结束 ${n(q.hour_requests)}`,
+          tip: "失败或部分成功且统计错误码为 insufficient_quota 的请求占已结束生图请求的比例。可能包含上传受限或无可用账号，不统计中间重试。" },
+      ];
+      return [{ title: "剩余能力估算", metrics: estimates }, { title: "号池与用量", metrics: status }];
     },
   };
 });
@@ -4132,6 +4196,7 @@ const routes = {
   "/overview": { page: "overview", role: ADMIN },
   "/chat": { page: "chat" },
   "/accounts": { page: "accounts", role: ADMIN },
+  "/quota": { page: "quota", role: ADMIN },
   "/keys": { page: "keys", role: ADMIN },
   "/gallery": { page: "gallery", role: ADMIN },
   "/monitor": { page: "monitor", role: ADMIN },
@@ -4146,6 +4211,7 @@ const adminNav = [
   { group: "管理" },
   { path: "/overview", label: "概览", icon: "layout-dashboard" },
   { path: "/accounts", label: "号池", icon: "users-round" },
+  { path: "/quota", label: "额度监控", icon: "coins" },
   { path: "/keys", label: "密钥", icon: "key-round" },
   { path: "/gallery", label: "图库", icon: "images" },
   { path: "/monitor", label: "请求监控", icon: "activity" },
