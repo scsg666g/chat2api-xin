@@ -61,7 +61,6 @@ var technicalImageFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过�
 // requests for input or replies that also describe a pending generation.
 func isolatedSessionFailure(body string) bool {
 	statement := strings.TrimSpace(strings.TrimSuffix(body, "❤️"))
-	statement = strings.TrimSuffix(statement, "不过，你提供的两张参考图和完整要求已经足够明确。")
 	if statement == "" || strings.HasSuffix(statement, "，") || strings.HasSuffix(statement, ",") || strings.HasSuffix(statement, "が、") {
 		return false
 	}
@@ -69,25 +68,58 @@ func isolatedSessionFailure(body string) bool {
 		russianUnavailableImageReply.FindString(statement) == statement || chatImageUnavailable.FindString(statement) == statement
 }
 
-// An offer to draft a prompt is not a second failure. Accept just one
-// bounded offer after a complete chat-scoped statement, not an explanation,
-// a request for input, a quoted reply or a pending task.
-var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:不过|但是?)?|[，,]\s*但是?)我?可以帮你` +
-	`(?:整理(?:并优化|和优化|成)?|完善|优化|(?:将|把)[\p{Han}a-zA-Z0-9 ×:%：*、\-]{1,36}整理成)` +
+// Only exempt an explicit acknowledgement of complete materials. Do not
+// remove "提供" globally: the next clause may still request another file.
+var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:已(?:经)?)?提供的` +
+	`(?:[一二两三四五六七八九十0-9]{1,2}张)?(?:参考图(?:片)?|参考照片)` +
+	`(?:(?:和|与|及)(?:文字|详细|完整|具体)?(?:描述|要求|说明))?` +
+	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)`)
+
+// Keep the same bounded prompt description for both types of offer.
+const promptDescription = `(?:整理(?:并优化|和优化|成)?|完善|优化|(?:将|把)[\p{Han}a-zA-Z0-9 ×:%：*、\-]{1,36}整理成)` +
 	`[\p{Han}a-zA-Z0-9 ×:%：*、\-]{0,48}(?:提示词|绘制方案|修图步骤)` +
-	`(?:[，,](?:重点)?(?:保留|包括|确保|突出)[\p{Han}a-zA-Z0-9 ×:%：*、，,\-]{1,96})?[。！!]?$`)
+	`(?:[，,](?:重点)?(?:保留|包括|确保|突出)[\p{Han}a-zA-Z0-9 ×:%：*、，,\-]{1,96})?[。！!]?$`
 
-var conflictingOffer = regexp.MustCompile(`无法|不能|不支持|不可|不允许|拒绝|限制|违规|违反|政策|安全|敏感|未成年|裸露|色情|` +
-	`额度|配额|限流|频率|用尽|上限|权限|全局|所有会话|系统|故障|稍后|等待|正在|仍在|还在|处理中|排队|生成中|已提交|已生成|` +
-	`上传|缺少|提供|补充|需要|请|如果|除非|因为|由于|(?i:quota|rate limit|pending|in progress|policy)`)
+var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:不过|但是?)?|[，,]\s*但是?)我?可以帮你` + promptDescription)
+var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以(?:帮你)?` + promptDescription)
 
-func sessionPromptOffer(body string) bool {
+var offerConflicts = []struct {
+	match  *regexp.Regexp
+	reason string
+}{
+	{regexp.MustCompile(`拒绝|违规|违反|政策|安全|敏感|未成年|裸露|色情|(?i:policy)`), "附加说明含安全拒绝信号"},
+	{regexp.MustCompile(`额度|配额|限流|频率|用尽|上限|(?i:quota|rate limit)`), "附加说明含额度或限流信号"},
+	{regexp.MustCompile(`等待|正在|仍在|还在|处理中|排队|生成中|已提交|已生成|(?i:pending|in progress)`), "原任务可能尚未结束或已有结果"},
+	{regexp.MustCompile(`上传|缺少|提供|补充|需要`), "附加说明涉及补充材料"},
+	{regexp.MustCompile(`无法|不能|不支持|不可|不允许|限制|权限|全局|所有会话|系统|故障|稍后|请|如果|除非|因为|由于`), "附加说明含其他限制或条件"},
+}
+
+func sessionPromptOffer(body string, references int) (offer bool, blocked string) {
 	i := strings.IndexAny(body, "。，,！!")
 	if i <= 0 || chatImageUnavailable.FindString(body[:i]) != body[:i] {
-		return false
+		return false, ""
 	}
 	tail := body[i:]
-	return promptOffer.MatchString(tail) && !conflictingOffer.MatchString(tail)
+	pattern := promptOffer
+	if ack := completeReferences.FindString(tail); ack != "" {
+		if references == 0 {
+			return false, "回复称参考图已齐，但请求未附参考图"
+		}
+		tail = tail[len(ack):]
+		if tail == "" || tail == "。" || tail == "！" {
+			return true, ""
+		}
+		pattern = afterReferences
+	}
+	for _, conflict := range offerConflicts {
+		if conflict.match.MatchString(tail) {
+			return false, conflict.reason
+		}
+	}
+	if !pattern.MatchString(tail) {
+		return false, "附加说明不是已确认的替代建议"
+	}
+	return true, ""
 }
 
 var isolatedTechnicalFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过程中出现了?(?:技术|系统)错误(?:[，,](?:暂时)?未能(?:成功)?生成(?:图片|图像))?|` +

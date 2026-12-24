@@ -161,6 +161,15 @@ type imageRecoveryError struct {
 
 func (e *imageRecoveryError) Unwrap() error { return e.error }
 
+// Keep the diagnostic through reply wrapping, separate from the positive
+// recovery marker. Neither Error() nor the public reply includes this reason.
+type imageRecoveryBlocked struct {
+	error
+	reason string
+}
+
+func (e *imageRecoveryBlocked) Unwrap() error { return e.error }
+
 func recoveryReason(e *ImageError) string {
 	if e == nil {
 		return ""
@@ -310,6 +319,10 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 }
 
 func imageRetrySkipReason(err *ImageError) string {
+	var blocked *imageRecoveryBlocked
+	if errors.As(err.Err, &blocked) {
+		return blocked.reason
+	}
 	switch err.Code {
 	case "content_policy_violation":
 		return "明确安全拒绝，不重试"

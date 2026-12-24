@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +19,129 @@ func recoveryText(reply imageReply, text string) *ImageError {
 	r := upstream.ImageReplyText{Text: text, Assistant: true, Finish: "stop", Status: "finished_successfully"}
 	cause := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{})
 	return newImageError(withImageReply(cause, text, "AI 最终回复"))
+}
+
+func TestSessionMaterialRecovery(t *testing.T) {
+	const chat = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
+	const complete = "不过，你提供的三张参考图和文字描述已经非常完整"
+	const offer = "，可以整理成可直接用于图像生成的提示词。"
+	for _, tc := range []struct {
+		tail string
+		refs int
+		want bool
+	}{
+		{complete + offer, 3, true},
+		{"\n\n你已提供的参考图片和详细描述已经足够明确，我可以帮你整理成完整的提示词。", 1, true},
+		{"不过，你提供的两张参考图和完整要求已经足够明确。", 2, true},
+		{complete + offer, 0, false},
+		{"不过，请提供三张参考图和文字描述" + offer, 0, false},
+		{"不过，你提供的三张参考图和文字描述还不完整" + offer, 3, false},
+		{complete + "，但需要补充第二张原图。", 3, false},
+		{complete + offer + "请再上传原图。", 3, false},
+		{complete + "，可以整理成违反安全政策的提示词。", 3, false},
+		{complete + "，可以整理成提示词，保留原图并等待生成。", 3, false},
+		{complete + "，可以整理成提示词吗？", 3, false},
+		{"“" + complete + offer + "”", 3, false},
+	} {
+		e := recoveryText(imageReply{references: tc.refs}, chat+tc.tail)
+		if e.Code != "image_generation_unavailable" || e.Status != 502 || imageRetryable(e) != tc.want {
+			t.Errorf("refs=%d tail=%q: code=%s retry=%v", tc.refs, tc.tail, e.Code, imageRetryable(e))
+		}
+	}
+}
+
+func TestSessionRecoveryDiagnostics(t *testing.T) {
+	const chat = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
+	const offer = "\n\n可以帮你整理这张风景插画的生成提示词，重点确保保留原始构图、背景和色调，并保持 16:9 比例。"
+	for _, tc := range []struct {
+		name, tail, tool, reason string
+		reply                    imageReply
+	}{
+		{"offer", offer, "", "", imageReply{}},
+		{"weak", offer, "", "", imageReply{rules: imagePolicyRules{words: "抱歉", groups: "无法+生成"}}},
+		{"tool", offer, "private", "工具", imageReply{}},
+		{"keyword", offer, "", "自定义违规词", imageReply{rules: imagePolicyRules{words: "风景插画"}}},
+		{"group", offer, "", "自定义组合词", imageReply{rules: imagePolicyRules{groups: "无法+原始构图"}}},
+		{"multiple", offer, "private", "生图工具另有错误；命中自定义组合词；流式回复含安全拒绝", imageReply{
+			rules: imagePolicyRules{groups: "无法+原始构图"}, streamRejection: upstream.ErrImagePolicy,
+		}},
+		{"stream", offer, "", "流式", imageReply{streamRejection: upstream.ErrImagePolicy}},
+		{"quota", offer, "", "额度", imageReply{text: "当前额度不足。"}},
+		{"input", "请提供原图。", "", "材料", imageReply{}},
+		{"busy", "图片正在生成。", "", "任务", imageReply{}},
+		{"rate", "已触发限流。", "", "限流", imageReply{}},
+		{"policy", "请求违反安全政策。", "", "安全", imageReply{}},
+		{"unknown", "附加说明。", "", "附加", imageReply{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := upstream.ImageReplyText{Text: chat + tc.tail, Assistant: true, Finish: "stop", Status: "finished_successfully", ToolError: tc.tool}
+			fields := map[string]any{}
+			cause := tc.reply.classifyFinalText(r, upstream.ErrImageNotGenerated, fields)
+			e := newImageError(withImageReply(cause, r.Text, "AI 最终回复"))
+			if e.Code != "image_generation_unavailable" || imageRetryable(e) != (tc.reason == "") {
+				t.Fatal(e.Code, imageRetryable(e))
+			}
+			if tc.reason == "" {
+				return
+			}
+			reason := imageRetrySkipReason(e)
+			if !strings.Contains(reason, tc.reason) || fields["retry_reason"] != reason || strings.ContainsAny(reason, "「」") || strings.Contains(reason, "private") {
+				t.Fatalf("unexpected diagnostic: %q, fields=%v", reason, fields)
+			}
+			if e.Error() != errImageUnavailable.Error() || strings.Contains(e.PublicMessage(), reason) {
+				t.Fatal("administrative reason changed public error")
+			}
+		})
+	}
+}
+
+func TestSessionMaterialRetryReplay(t *testing.T) {
+	const final = `{"messages":[{"author":{"role":"assistant"},"id":"answer","channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["抱歉，我目前无法在此对话中直接生成或编辑图片。不过，你提供的三张参考图和文字描述已经非常完整，可以整理成可直接用于图像生成的提示词。"]}}]}`
+	for _, strong := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			p := adaptivePlan(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			defer cancel()
+			p.generate, p.result = ctx, ctx
+			p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
+			p.settings.PollTimeoutSeconds, p.settings.RecheckWait = 15, 1
+			p.settings.LogReplies = false
+			p.settings.PolicyGroups = "无法+生成"
+			if strong {
+				p.settings.PolicyGroups += "\n无法+参考图"
+			}
+			m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string { return final }}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			calls := 0
+			got, failure := p.one(0, log, func(ctx context.Context, i int, _ map[string]bool, retry imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+				calls++
+				if calls > 1 {
+					if recoveryReason(retry.previous) == "" {
+						t.Fatal("missing recovery marker")
+					}
+					return ImageResult{URL: "saved"}, false, nil
+				}
+				_, err := p.resolveImage(ctx, api.ImageProbe("edit"), imageReply{references: 3}, i, retry, log)
+				e := newImageError(err)
+				return ImageResult{}, imageRetryable(e), e
+			})
+			if m.reads < 3 {
+				t.Fatalf("original conversation not rechecked: %d", m.reads)
+			}
+			if !strong {
+				if failure != nil || calls != 2 || got.URL != "saved" {
+					t.Fatal(failure, calls, got)
+				}
+				return
+			}
+			last := log.events[len(log.events)-1]
+			if failure == nil || calls != 1 || last["message"] != "图片重试已跳过" ||
+				last["detail"].(map[string]any)["retry_reason"] != "命中自定义组合词" {
+				t.Fatal(failure, calls, last)
+			}
+		})
+	}
 }
 
 func TestSessionOfferRecovery(t *testing.T) {

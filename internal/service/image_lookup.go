@@ -402,6 +402,31 @@ groups:
 	return "", ignored
 }
 
+// Report all independent vetoes without copying private tool messages, rule
+// contents or stream text into retry summaries.
+func (reply imageReply) sessionRecoveryBlocks(r chatgpt.ImageReplyText, source string) []string {
+	var blocks []string
+	if r.ToolError != "" {
+		blocks = append(blocks, "生图工具另有错误")
+	}
+	if strings.HasPrefix(source, "自定义组合词") {
+		blocks = append(blocks, "命中自定义组合词")
+	} else if source != "" {
+		blocks = append(blocks, "命中自定义违规词")
+	}
+	if rejection := reply.rejection(); rejection != nil {
+		switch {
+		case errors.Is(rejection, errImageQuotaText), errors.Is(rejection, chatgpt.ErrImageQuota):
+			blocks = append(blocks, "流式回复提示额度不足")
+		case errors.Is(rejection, chatgpt.ErrImagePolicy):
+			blocks = append(blocks, "流式回复含安全拒绝")
+		default:
+			blocks = append(blocks, "流式回复另有明确拒绝")
+		}
+	}
+	return blocks
+}
+
 // Record the decision on the confirmed reply, not a potentially stale snapshot.
 func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, fields map[string]any) error {
 	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
@@ -409,7 +434,7 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	}
 	text := strings.TrimSpace(r.Text)
 	body := withoutApology(text)
-	offer := sessionPromptOffer(body)
+	offer, offerBlock := sessionPromptOffer(body, reply.references)
 	source, ignored := reply.rules.match(r)
 	if ignored == "" && strings.Contains(text, "抱歉") {
 		ignored = "致歉用语"
@@ -435,14 +460,23 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		return decision(errTextOnlyPrompt, "仅要求文字")
 	case offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
-		if r.ToolError == "" && source == "" && reply.rejection() == nil && (offer || isolatedSessionFailure(body)) {
-			reason := "当前会话生图能力不可用"
-			if offer {
-				reason += "，仅附带替代建议"
+		blockers := reply.sessionRecoveryBlocks(r, source)
+		if !offer && !isolatedSessionFailure(body) {
+			if offerBlock == "" {
+				offerBlock = "未确认故障仅限当前会话"
 			}
-			return decision(&imageRecoveryError{errImageUnavailable, reason}, "生图能力不可用")
+			blockers = append(blockers, offerBlock)
 		}
-		return decision(errImageUnavailable, "生图能力不可用")
+		if len(blockers) != 0 {
+			reason := strings.Join(blockers, "；")
+			fields["retry_reason"] = reason
+			return decision(&imageRecoveryBlocked{errImageUnavailable, reason}, "生图能力不可用")
+		}
+		reason := "当前会话生图能力不可用"
+		if offer {
+			reason += "，仅附带材料确认或替代建议"
+		}
+		return decision(&imageRecoveryError{errImageUnavailable, reason}, "生图能力不可用")
 	case material != noMaterial:
 		return decision(material.verdict(reply.references), "要求补充参考材料")
 	case badReferenceReply.MatchString(body):
