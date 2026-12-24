@@ -811,17 +811,25 @@ Alpine.data("overview", () => {
     get metrics() {
       const { summary } = this.calls;
       const completed = summary.total - summary.running;
-      const share = (n) => this.rate(completed ? (n || 0) * 100 / completed : null);
       return [
-        { label: "调用量", icon: "activity", value: fmtNumber(summary.total), meta: `已结束 ${fmtNumber(completed)} · 中断 ${fmtNumber(summary.interrupted)}` },
-        { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: `完全成功 ${fmtNumber(summary.success)} · 已排除 ${fmtNumber(completed - summary.success - summary.technical_failed)}`, tip: "完全成功 ÷（完全成功 + 项目故障）。上游异常、用户输入、安全拦截、中断和原因不明的失败均排除。" },
-        { label: "技术失败率", icon: "circle-x", value: this.rate(summary.failure_rate), meta: `项目故障 ${fmtNumber(summary.technical_failed)}`, tip: "项目故障 ÷（完全成功 + 项目故障）。多图请求中只要有项目故障，整次计一次。" },
-        { label: "安全拦截", logStatus: "blocked", icon: "triangle-alert", value: fmtNumber(summary.blocked || 0), meta: `占已结束调用 ${share(summary.blocked)}` },
-        { label: "输入无效", logStatus: "invalid", icon: "info", value: fmtNumber(summary.invalid || 0), meta: `占已结束调用 ${share(summary.invalid)}` },
-        { label: "调用失败", logStatus: "failed", icon: "circle-x", value: fmtNumber(summary.failed), meta: `另有部分成功 ${fmtNumber(summary.partial || 0)}`, tip: "包含上游异常、项目故障和原因不明的失败。点击查看全部失败日志。" },
-        { label: "进行中", icon: "loader-circle", value: fmtNumber(summary.running), meta: "所选时段内尚未结束的调用" },
-        { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms === null ? "—" : `${(summary.average_duration_ms / 1000).toFixed(1)} s`, meta: "已结束且有完整耗时的调用" },
+        { label: "调用总量", icon: "activity", value: fmtNumber(summary.total), meta: "已结束 " + fmtNumber(completed) + " 次" },
+        { label: "技术成功率", icon: "circle-check", value: this.rate(summary.success_rate), meta: "技术失败率 " + this.rate(summary.failure_rate), tip: "完全成功 ÷（完全成功 + 项目故障）。不含上游异常、安全拦截、输入无效、中断等。" },
+        { label: "进行中", icon: "layers", value: fmtNumber(summary.running), meta: "所选时段内的请求", logStatus: "running" },
+        { label: "平均耗时", icon: "clock-3", value: summary.average_duration_ms == null ? "—" : (summary.average_duration_ms / 1000).toFixed(1) + " 秒", meta: "已结束且有耗时记录" },
       ];
+    },
+
+    get outcomes() {
+      const s = this.calls.summary;
+      const completed = s.total - s.running;
+      return [
+        ["success", "完全成功", "--chart-1"], ["partial", "部分成功", "--chart-4"],
+        ["failed", "调用失败", "--chart-2"], ["blocked", "安全拦截", "--chart-blocked"],
+        ["invalid", "输入无效", "--chart-invalid"], ["interrupted", "调用中断", "--chart-interrupted"],
+      ].map(([key, label, token]) => ({
+        key, label, tone: "var(" + token + ")", count: s[key] || 0,
+        share: completed ? (s[key] || 0) * 100 / completed : null,
+      }));
     },
 
     get pagedModels() {
@@ -856,9 +864,9 @@ Alpine.data("overview", () => {
         data: calls.trend.map((item) => item[key] || 0),
         colorToken: color, backgroundColor: token(color),
         borderRadius: 4,
-        maxBarThickness: 20,
+        maxBarThickness: 24,
         stack: "calls",
-      }));
+      })).filter(series => series.data.some(Boolean));
       Chart.defaults.font.family = token("--font-sans");
       Chart.defaults.font.size = 12;
       Chart.defaults.color = textMuted;
@@ -908,6 +916,7 @@ Alpine.data("quota", () => {
 
   return {
     report: null,
+    quotaTab: "usage",
     error: "",
     loading: false,
 
@@ -950,7 +959,7 @@ Alpine.data("quota", () => {
       return plan.trusted === plan.covered ? "可信余额" : "可信余额 + " + history;
     },
 
-    get groups() {
+    get quotaMetrics() {
       const q = this.report;
       if (!q) return [];
       const covered = q.covered + q.potential_covered;
@@ -997,7 +1006,7 @@ Alpine.data("quota", () => {
           meta: `额度错误 ${n(q.hour_errors)} / 已结束 ${n(q.hour_requests)}`,
           tip: "失败或部分成功且统计错误码为 insufficient_quota 的请求占已结束生图请求的比例。可能包含上传受限或无可用账号，不统计中间重试。" },
       ];
-      return [{ title: "剩余能力估算", metrics: estimates }, { title: "额度复核", metrics: checks }, { title: "号池与用量", metrics: status }];
+      return { estimates, checks, usage: status };
     },
   };
 });
@@ -2967,7 +2976,7 @@ Alpine.data("keys", () => ({
   query: "",
   page: 1,
   size: 20,
-  form: { open: false, id: "", name: "", key: "", plan: ["free"], route: ["web"], error: "", saving: false },
+  form: { open: false, visible: false, id: "", name: "", key: "", plan: ["free"], route: ["web"], error: "", saving: false },
 
   async init() {
     await this.load();
@@ -3017,7 +3026,7 @@ Alpine.data("keys", () => ({
   openForm(item) {
     const plan = Array.isArray(item?.plan) && item.plan.length ? [...item.plan] : ["free"];
     const route = Array.isArray(item?.route) && item.route.length ? [...item.route] : ["web"];
-    this.form = { open: true, id: item?.id ?? "", name: item?.name ?? "", key: item?.key ?? "", plan, route, error: "", saving: false };
+    this.form = { open: true, visible: false, id: item?.id ?? "", name: item?.name ?? "", key: item?.key ?? "", plan, route, error: "", saving: false };
   },
 
   async save() {
@@ -3054,6 +3063,7 @@ Alpine.data("keys", () => ({
 
 /* ---------- 页面：gallery ---------- */
 Alpine.data("gallery", () => ({
+  storageOpen: false,
   items: [],
   storage: null,
   loading: true,
@@ -3249,7 +3259,8 @@ const LOG_FIELDS = {
   account_count: "使用账号数", account_switch: "限流或失效换号", account_switches: "限流或失效换号次数",
   generation_attempts: "上游生成尝试", generation_retries: "重新生成次数", transfer_retries: "下载及保存重试", rechecks: "原会话复查次数",
   account_email: "上游账号",
-  duration_ms: "耗时（毫秒）",
+  duration_ms: "耗时（毫秒）", http_status: "响应状态码",
+  input_tokens: "输入 Token", output_tokens: "输出 Token", total_tokens: "总 Token",
   endpoint: "调用地址",
   error: "失败原因",
   image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
@@ -3284,6 +3295,8 @@ const imageReasons = {
   content_policy_violation: "内容策略拒绝", insufficient_quota: "额度不足", upstream_prepare_rejected: "请求被拒绝",
 };
 const monitorKinds = {
+  image_resume_poll: "继续轮询", "/api/tasks/:id/resume-poll": "继续轮询",
+  "/api/tasks/image-generation": "图片生成", "/api/tasks/image-edit": "图片编辑",
   "/v1/images/generations": "图片生成", "/v1/images/edits": "图片编辑", image_generation: "图片生成", image_edit: "图片编辑",
   "/v1/chat/completions": "聊天请求", "/v1/responses": "Responses", "/v1/messages": "Messages",
   "/v1/audio/speech": "语音合成", "/v1/audio/transcriptions": "语音转写",
@@ -3370,7 +3383,7 @@ Alpine.data("monitor", () => {
     section: "queue", quality: null, qualityError: "", qualityPeriod: "1h", group: "",
     selected: null, entry: null, entryError: "", detailTab: "info", cancelling: "",
     live: null, now: 0, liveError: "", auto: true, interval: "3", loading: false,
-    tab: "waiting", period: "1h", trendError: "", trendReady: false,
+    tab: "running", period: "1h", trendError: "", trendReady: false,
     range: [], result: "", results: queueResults, page: 1, size: 20,
     records: null, recordError: "", deleting: false, recordsLoading: false,
     init() {
@@ -3381,7 +3394,14 @@ Alpine.data("monitor", () => {
       this.$watch("$store.app.appearance", () => refreshChartTheme(chart));
       this.$watch("$store.theme.resolved", () => refreshChartTheme(chart));
       this.$watch("period", () => this.trend());
-      this.$watch("section", () => this.loadQuality());
+      this.$watch("section", () => {
+        if (this.section === "trend") this.$nextTick(() => this.trend());
+        else requests.trend?.abort();
+        if (this.analytics) this.loadQuality();
+        else requests.quality?.abort();
+        if (this.section === "queue" && this.tab === "records") this.history();
+        else requests.record?.abort();
+      });
       this.$watch("qualityPeriod", () => { this.quality = null; this.loadQuality(); });
       this.$watch("tab", () => { if (this.tab === "records") this.history(); });
       this.$watch("filter", () => this.history(1));
@@ -3446,24 +3466,28 @@ Alpine.data("monitor", () => {
         this.$store.app.setQueueCount(data.waiting.length, data.request_queue_size);
       });
     },
+    get analytics() { return ["quality", "retry", "polling"].includes(this.section); },
+    get analysisTitle() {
+      return { quality: "请求与出图", retry: "重试与恢复", polling: "轮询与延长" }[this.section];
+    },
     loadQuality() {
-      if (this.section === "queue") return;
+      if (!this.analytics || disposed) return;
       return this.load("quality", `/api/monitor/quality?period=${this.qualityPeriod}`, (data) => { this.quality = data; });
     },
     get qualityMetrics() {
       const q = this.quality;
       if (!q) return [];
-      const rate = (n, d) => d ? (n * 100 / d).toFixed(1) + "%" : "—";
+      const rate = (n, d) => d && Number.isFinite(n) ? (n * 100 / d).toFixed(1) + "%" : "—";
       if (this.section === "polling" && q.extensions == null) return [["智能轮询", "需升级后端"]];
       if (this.section === "polling") return [
         ["提前获取图片", q.direct_hits], ["正常轮询获取", q.normal_hits], ["超时仍在处理", q.active_timeouts], ["单次复查获取", q.recheck_hits],
         ["延长轮询", q.extensions], ["延长后获取", q.extension_hits], ["延长命中率", rate(q.extension_hits, q.extensions)],
-        ["平均延长耗时", q.extensions ? monitorSeconds(q.extension_ms / q.extensions) : "—"],
+        ["平均延长耗时", q.extensions && q.extension_ms != null ? monitorSeconds(q.extension_ms / q.extensions) : "—"],
         ["延长后仍超时", q.extension_timeouts], ["延长中明确拒绝或无图", q.extension_refusals], ["预计避免重试", q.avoided_retries],
         ["超时换号后保存率", rate(q.poll_retry_saved, q.poll_retry_images)],
         ["上游生成尝试", q.generation_attempts], ["已保存图片", q.stored_images],
         ["每张保存图生成尝试", q.stored_images ? (q.generation_attempts / q.stored_images).toFixed(2) : "—"],
-        ["超时换号后保存", `${q.poll_retry_saved} / ${q.poll_retry_images}`],
+        ["超时换号后保存", `${q.poll_retry_saved ?? "—"} / ${q.poll_retry_images ?? "—"}`],
       ];
       if (this.section === "retry") return [
         ["上游生成尝试", q.generation_attempts ?? "—"], ["限流或失效换号", q.account_switches ?? "—"], ["重新生成次数", q.generation_retries ?? "—"],
@@ -3493,6 +3517,14 @@ Alpine.data("monitor", () => {
       if (item.ended) return null;
       return item.conversations?.reduce((oldest, c) => !oldest || c.started < oldest.started ? c : oldest, null);
     },
+    progressNote(item) {
+      const notes = [];
+      if (item.total && (item.total > 1 || item.saved)) notes.push("已保存 " + (item.saved || 0) + "/" + item.total);
+      if (item.generation_attempts > 1) notes.push("尝试 " + item.generation_attempts);
+      if (item.account_switches) notes.push("换号 " + item.account_switches);
+      if (item.retries) notes.push("重试 " + item.retries);
+      return notes.join(" · ");
+    },
     conversationLabel(item, c = this.oldestConversation(item)) {
       if (!c) return "";
       const prefix = item.total > 1 ? `图 ${c.position + 1} · ` : "";
@@ -3512,7 +3544,7 @@ Alpine.data("monitor", () => {
       return item.retries ? "已重试" : item.account_switches ? "已换号" : "正常执行";
     },
     get groups() {
-      return ["正常执行", "已换号", "已重试", "上游响应较慢", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]);
+      return ["正常执行", "已换号", "已重试", "上游响应较慢", "执行较久", "即将超时"].map((key) => [key, this.live?.running.filter((r) => this.category(r) === key).length || 0]).filter(([label, n]) => n || label === this.group);
     },
     showRequest(item) {
       this.entry = null; this.entryError = ""; this.selected = item; this.detailTab = "info"; this.loadEntry();
@@ -3571,14 +3603,17 @@ Alpine.data("monitor", () => {
       if (run.tone === "warning") return ["负载较高", "badge-warning"];
       return ["运行正常", "badge-success"];
     },
-    get metrics() {
+    get queueCounters() {
       if (!this.live) return [];
       const { waiting, today } = this.live;
       const avg = waiting.length ? waiting.reduce((sum, r) => sum + this.now - r.started, 0) / waiting.length : 0;
       return [
-        ["最长等待", waiting.length ? monitorSeconds(this.now - waiting[0].started) : "—"], ["平均等待", waiting.length ? monitorSeconds(avg) : "—"],
-        ["今日最高并发", fmtNumber(today.active)], ["今日排队峰值", fmtNumber(today.waiting)],
-        ["累计排队", fmtNumber(today.queued)], ["获得执行名额", fmtNumber(today.granted)], ["排队超时", fmtNumber(today.timeout)], ["满队拒绝", fmtNumber(today.full)],
+        ...(waiting.length ? [["最长等待", monitorSeconds(this.now - waiting[0].started)], ["平均等待", monitorSeconds(avg)]] : []),
+        ["今日最高并发", fmtNumber(today.active)], ["排队峰值", fmtNumber(today.waiting)],
+        ["今日排队", fmtNumber(today.queued)], ["获得名额", fmtNumber(today.granted)],
+        ["排队超时", fmtNumber(today.timeout)], ["满队拒绝", fmtNumber(today.full)],
+        ...(today.cancelled ? [["取消排队", fmtNumber(today.cancelled)]] : []),
+        ...(today.limited ? [["并发受限", fmtNumber(today.limited)]] : []),
       ];
     },
     get rows() {
@@ -3610,7 +3645,7 @@ Alpine.data("monitor", () => {
       return params.toString();
     },
     history(page = this.page, size = this.size) {
-      if (this.deleting || this.tab !== "records" || disposed) return;
+      if (this.deleting || this.section !== "queue" || this.tab !== "records" || disposed) return;
       const filter = this.filter;
       if (filter !== this.records?.filter || this.page !== page || this.size !== size) this.records = null;
       Object.assign(this, { page, size, recordsLoading: true });
@@ -3638,6 +3673,8 @@ Alpine.data("monitor", () => {
       finally { this.deleting = false; this.history(); }
     },
     trend() {
+      if (this.section !== "trend" || disposed) return;
+      chart?.resize();
       const period = this.period;
       return this.load("trend", `/api/monitor/trend?period=${period}`, async (points, signal) => {
         const { default: Chart } = await import("chart.js/auto");
@@ -3736,6 +3773,15 @@ Alpine.data("logs", () => {
     },
     refreshedAt: "",
     filters: ["", "success", "failed", "blocked", "invalid", "partial", "running", "interrupted"],
+    previews: false,
+    get showImages() { return this.previews && this.items.some(log => this.urls(log).length); },
+    requestKind: (endpoint) => monitorKinds[endpoint] || endpoint || "—",
+    rowNote(log) {
+      const d = log.detail;
+      if (d.status === "running") return this.selectionStage(d) || d.stage;
+      if (d.status === "success") return d.saved_count ? "已保存 " + d.saved_count + " 张" : "";
+      return imageReasons[d.error_code] || d.error || d.error_code || "";
+    },
     filterStatus: "",
     counts: {},
     windowRange: null,
@@ -3973,12 +4019,16 @@ Alpine.data("logs", () => {
       };
     },
 
-    get scalars() {
+    logFields(extra = false) {
       const comparing = this.failureComparison !== null;
+      const primary = ["endpoint", "model", "key_name", "http_status", "error_code", "error", "public_message",
+        "requested_count", "saved_count", "failed_images", "generation_attempts", "account_switches", "retry_count",
+        "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at"];
       return Object.entries(this.detail.detail).filter(([key, value]) =>
+        !["urls", "events", "selection_now", "stage", "status", "duration_ms"].includes(key) &&
         !(comparing && ["error", "public_message", "message_source"].includes(key)) &&
-        !["urls", "events", "selection_now"].includes(key) && typeof value !== "object" &&
-        (key !== "retry_at" || !this.retryAt(this.detail)) && (key !== "duration_ms" || this.detail.detail.status !== "interrupted"));
+        primary.includes(key) !== extra && value != null && value !== "" && typeof value !== "object" &&
+        (key !== "retry_at" || !this.retryAt(this.detail)));
     },
 
     get json() {
@@ -4019,10 +4069,18 @@ function policyList(raw, list) {
   return { words: [...words.values()], problem };
 }
 
+const IMAGE_SECTIONS = [
+  { key: "general", label: "基础", fields: ["base_url", "image_retention_days", "image_api_partial", "image_task_partial", "remove_conversation_after_result"] },
+  { key: "queue", label: "并发与排队", fields: ["image_account_concurrency", "image_account_daily_limit", "request_concurrency", "request_queue_size", "request_queue_timeout_secs"] },
+  { key: "budget", label: "时间预算", fields: ["image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs"] },
+  { key: "poll", label: "轮询", fields: ["image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_async_4_quick_confirm", "image_poll_recheck", "image_recheck_wait_secs"] },
+  { key: "retry", label: "重试", fields: ["image_account_retries", "image_poll_retries", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries"] },
+];
+
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt", "image_generation_prompt", "image_edit_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_api_budget_secs", "image_task_budget_secs", "image_result_reserve_secs", "image_retry_min_secs", "image_poll_retries", "image_adaptive_poll_enabled", "image_active_poll_extend_secs", "image_retry_poll_extend_secs", "image_async_4_quick_confirm", "image_poll_recheck", "image_recheck_wait_secs", "image_shared_retries", "image_multi_retries", "image_download_retries", "image_save_retries", "image_api_partial", "image_task_partial", "image_poll_initial_wait_secs", "image_poll_interval_secs", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "image_account_daily_limit", "request_concurrency", "request_queue_size", "request_queue_timeout_secs", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: IMAGE_SECTIONS.flatMap(section => section.fields) },
   { key: "errors", label: "错误响应", fields: ["image_error_mode", "image_error_max_chars", "image_log_replies"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
@@ -4033,6 +4091,14 @@ const SETTING_TABS = [
 
 Alpine.data("settings", () => ({
   tabs: SETTING_TABS,
+  imageSections: IMAGE_SECTIONS,
+  imageSection: "general",
+  get imageFields() {
+    return this.imageSections.find(section => section.key === this.imageSection).fields;
+  },
+  imageChanged(section) {
+    return section.fields.some(key => this.config[key] !== this.saved[key]);
+  },
   tab: "global",
   config: null,
   saved: null,
@@ -4167,6 +4233,7 @@ Alpine.data("settings", () => ({
     this.$watch("policyInput", body => this.previewPolicy(body));
     if (this.$store.app.openImageSettings) {
       this.tab = "image";
+      this.imageSection = "queue";
       this.$store.app.openImageSettings = false;
     }
     this.load();
@@ -4180,6 +4247,7 @@ Alpine.data("settings", () => ({
     try {
       const { config } = await api("/api/settings");
       config.model_aliases ??= {};
+      config.image_storage ??= { mode: "local", enabled: false };
       // Minimal installations may start with only an admin key and no proxy block.
       config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
       config.proxy_runtime.clearance ??= { mode: "none" };
@@ -4369,6 +4437,8 @@ Alpine.data("docs", () => ({
   docs,
   base: location.origin,
   key: session.get().key,
+  showKey: false,
+  get displayKey() { return this.showKey ? this.key : "<API_KEY>"; },
   models: [],
   guides: [["overview", "接入说明"], ["authentication", "身份认证"], ["models", "可用模型"]],
   active: "overview",
@@ -4403,20 +4473,21 @@ const routes = {
 };
 
 const adminNav = [
-  { group: "创作" },
-  { path: "/chat", label: "创作台", icon: "message-circle" },
-  { group: "管理" },
+  { group: "运行中心" },
   { path: "/overview", label: "概览", icon: "layout-dashboard" },
+  { path: "/monitor", label: "请求监控", icon: "activity" },
+  { path: "/logs", label: "调用日志", icon: "scroll-text" },
+  { group: "资源管理" },
   { path: "/accounts", label: "号池", icon: "users-round" },
   { path: "/quota", label: "额度监控", icon: "coins" },
-  { path: "/a6", label: "A6商户", icon: "plug-zap" },
-  { path: "/keys", label: "密钥", icon: "key-round" },
+  { path: "/keys", label: "访问密钥", icon: "key-round" },
+  { path: "/a6", label: "A6 商户", icon: "plug-zap" },
+  { group: "创作空间" },
+  { path: "/chat", label: "创作台", icon: "message-circle" },
   { path: "/gallery", label: "图库", icon: "images" },
-  { path: "/monitor", label: "请求监控", icon: "activity" },
-  { path: "/logs", label: "日志", icon: "scroll-text" },
+  { group: "系统" },
   { path: "/settings", label: "设置", icon: "settings-2" },
-  { group: "文档" },
-  { path: "/docs", label: "API", icon: "book-open" },
+  { path: "/docs", label: "API 文档", icon: "book-open" },
 ];
 
 const homeOf = (role) => role === ADMIN ? "/overview" : "/chat";
@@ -4605,6 +4676,8 @@ function navigate(target, replace = false) {
   else if (!route || path === "/login" || (route.role && route.role !== app.session.role)) path = homeOf(app.session.role);
   history[replace || path !== target ? "replaceState" : "pushState"](null, "", path);
   app.path = path;
+  app.navOpen = false;
+  document.title = (adminNav.find(item => item.path === path)?.label || "登录") + " · ChatGPT2API";
   const { page, bare = false } = routes[path];
   app.bare = bare;
   document.getElementById("view").innerHTML = document.getElementById(`page-${page}`).innerHTML;
