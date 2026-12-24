@@ -48,7 +48,7 @@ func main() {
 	authHandler := handler.NewAuthHandler(authService, cfg.Version)
 	systemHandler := handler.NewSystemHandler(cfg, proxyService, requestLimiter)
 	engine := gin.New()
-	engine.Use(gin.Recovery(), handler.CORS, handler.LimitBody(cfg))
+	engine.Use(gin.Recovery(), handler.CORS, handler.LimitBody(cfg), handler.Compress())
 	authHandler.RegisterLogin(engine)
 	systemHandler.RegisterVersion(engine)
 	imageHandler := handler.NewImageHandler(imageService)

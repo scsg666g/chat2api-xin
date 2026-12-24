@@ -760,6 +760,7 @@
                 <dd class="num" x-show="detail.image_upload_blocked_until" x-text="$retryTime(detail.image_upload_blocked_until)"></dd>
                 <dt>最后使用</dt><dd class="num" x-text="$time(detail.last_used_at)"></dd>
                 <dt>最后刷新</dt><dd class="num" x-text="$time(detail.last_refresh_at)"></dd>
+                <dt>最后查额度</dt><dd class="num" x-text="$time(detail.last_check_at)"></dd>
                 <dt>创建时间</dt><dd class="num" x-text="$time(detail.created_at)"></dd>
                 <dt>最后错误</dt><dd :class="{ 'text-danger': detail.last_error }" x-text="detail.last_error || '—'"></dd>
               </dl>
@@ -1818,7 +1819,7 @@
             <!-- 账号维护 -->
             <div x-show="tab === 'account'">
               <div class="setting-row">
-                <div class="setting-text"><div class="setting-name">账号刷新间隔</div><p class="setting-desc">自动刷新账号额度与状态的频率。</p></div>
+                <div class="setting-text"><div class="setting-name">账号刷新间隔</div><p class="setting-desc">到期检查的间隔：每轮只查询额度已到重置时间或长期未复查的账号，不再每次全量刷新。</p></div>
                 <label class="input input-sm"><input type="number" x-model.number="config.refresh_account_interval_minute"><span class="text-subtle">分钟</span></label>
               </div>
               <div class="setting-row">

@@ -135,7 +135,7 @@ func (h *AccountHandler) refreshQuota(c *gin.Context) {
 }
 
 func accountFromRequest(r AccountRequest) repository.Account {
-	return repository.Account{AccessToken: r.AccessToken, RefreshToken: r.RefreshToken, IDToken: r.IDToken, Email: r.Email, UserID: r.UserID, AccountID: r.AccountID, Type: r.Type, IsCodex: r.IsCodex, Status: r.Status, Quota: r.Quota, Proxy: r.Proxy, Remaining: r.Remaining, ResetAfter: r.ResetAfter, Success: r.Success, Fail: r.Fail, LastUsedAt: r.LastUsedAt, LastRefreshAt: r.LastRefreshAt, LastError: r.LastError, CreatedAt: r.CreatedAt}
+	return repository.Account{AccessToken: r.AccessToken, RefreshToken: r.RefreshToken, IDToken: r.IDToken, Email: r.Email, UserID: r.UserID, AccountID: r.AccountID, Type: r.Type, IsCodex: r.IsCodex, Status: r.Status, Quota: r.Quota, Proxy: r.Proxy, Remaining: r.Remaining, ResetAfter: r.ResetAfter, Success: r.Success, Fail: r.Fail, LastUsedAt: r.LastUsedAt, LastRefreshAt: r.LastRefreshAt, LastCheckAt: r.LastCheckAt, LastError: r.LastError, CreatedAt: r.CreatedAt}
 }
 
 func toAccountResponse(item repository.Account) AccountResponse {
@@ -150,7 +150,7 @@ func accountResponseAt(item repository.Account, now int64) AccountResponse {
 	if item.ImageUploadBlockedUntil > now {
 		uploadBlockedUntil = time.Unix(item.ImageUploadBlockedUntil, 0).UTC().Format(time.RFC3339)
 	}
-	return AccountResponse{AccountRequest: AccountRequest{AccessToken: item.AccessToken, RefreshToken: item.RefreshToken, IDToken: item.IDToken, Email: item.Email, UserID: item.UserID, AccountID: item.AccountID, Type: item.Type, IsCodex: item.IsCodex, Status: item.Status, Quota: item.Quota, Proxy: item.Proxy, Remaining: item.Remaining, ResetAfter: item.ResetAfter, Success: item.Success, Fail: item.Fail, LastUsedAt: item.LastUsedAt, LastRefreshAt: item.LastRefreshAt, LastError: item.LastError, CreatedAt: item.CreatedAt}, ImageInflight: item.ImageInflight, ImageAvailableQuota: item.AvailableImageQuota(now), ImageQuotaBlockedUntil: blockedUntil, ImageUploadBlockedUntil: uploadBlockedUntil}
+	return AccountResponse{AccountRequest: AccountRequest{AccessToken: item.AccessToken, RefreshToken: item.RefreshToken, IDToken: item.IDToken, Email: item.Email, UserID: item.UserID, AccountID: item.AccountID, Type: item.Type, IsCodex: item.IsCodex, Status: item.Status, Quota: item.Quota, Proxy: item.Proxy, Remaining: item.Remaining, ResetAfter: item.ResetAfter, Success: item.Success, Fail: item.Fail, LastUsedAt: item.LastUsedAt, LastRefreshAt: item.LastRefreshAt, LastCheckAt: item.LastCheckAt, LastError: item.LastError, CreatedAt: item.CreatedAt}, ImageInflight: item.ImageInflight, ImageAvailableQuota: item.AvailableImageQuota(now), ImageQuotaBlockedUntil: blockedUntil, ImageUploadBlockedUntil: uploadBlockedUntil}
 }
 
 func intQuery(value string, fallback int) int {
@@ -183,6 +183,7 @@ type AccountRequest struct {
 	Fail          int     `json:"fail"`
 	LastUsedAt    *string `json:"last_used_at"`
 	LastRefreshAt *string `json:"last_refresh_at"`
+	LastCheckAt   *string `json:"last_check_at"`
 	LastError     *string `json:"last_error"`
 	CreatedAt     string  `json:"created_at"`
 }

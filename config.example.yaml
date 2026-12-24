@@ -33,7 +33,7 @@ max_upload_mb: 50
 
 # 账号与 Token 配置
 account:
-  # 账号刷新间隔（分钟）
+  # 到期检查间隔（分钟）：每轮只查额度已到重置时间或长期未复查的账号
   refresh_interval_minute: 5
   # 是否自动移除无效账号
   auto_remove_invalid: true

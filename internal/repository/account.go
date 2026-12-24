@@ -28,6 +28,7 @@ type Account struct {
 	Fail                   int     `gorm:"not null;default:0"`
 	LastUsedAt             *string `gorm:"size:32"`
 	LastRefreshAt          *string `gorm:"size:32"`
+	LastCheckAt            *string `gorm:"size:32"`
 	LastError              *string `gorm:"type:text"`
 	CreatedAt              string  `gorm:"size:32;not null"`
 	ImageInflight          int     `gorm:"not null;default:0"`

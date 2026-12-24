@@ -21,6 +21,19 @@ import (
 
 const codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
+// quotaUnavailableMessage 记录在 last_error 里，标识上游已不再返回 image_gen 权益的账号。
+const quotaUnavailableMessage = "image_gen 权益不可用"
+
+// refreshSafetyWindow 是没有任何到期线索时的兜底刷新周期：
+// 断网、上游长期 5xx、或历史数据缺 reset_after 时靠它把账号重新拉回来。
+const refreshSafetyWindow = 6 * time.Hour
+
+// refreshDueMargin 让 reset_after 略早于实际到期就刷新，避免边界上的秒级抖动。
+const refreshDueMargin = 5 * time.Minute
+
+// refreshEntitlementWindow 是已确认没有生图权益账号的复查周期。
+const refreshEntitlementWindow = 24 * time.Hour
+
 type AccountService struct {
 	repo  *repository.Repository
 	proxy *ProxyService
@@ -221,7 +234,9 @@ func (s *AccountService) Refresh(ctx context.Context, tokens []string) (int, []m
 	refreshed, failures := 0, []map[string]string{}
 	var mu sync.Mutex
 	var wait sync.WaitGroup
-	slots := make(chan struct{}, 8)
+	// 实测上游对额度查询无额外限速：32 并发全量 2k 账号仅 23s，96 并发仍全 200。
+	// 16 并发在保持温和请求量的同时把单轮全量刷新从 5 分钟压到 40 秒级。
+	slots := make(chan struct{}, 16)
 	for _, token := range tokens {
 		slots <- struct{}{}
 		wait.Add(1)
@@ -257,20 +272,15 @@ func (s *AccountService) RefreshScheduled(ctx context.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
-	checks, keepalive, expiring := []string{}, []repository.Account{}, map[string]bool{}
+	due, expiring := dueQuotaTokens(items, now)
+	var keepalive []repository.Account
 	for _, item := range items {
-		if item.Status == "正常" || item.Status == "限流" {
-			checks = append(checks, item.AccessToken)
-			if tokenNeedsRefresh(item.AccessToken) && item.RefreshToken != "" {
-				expiring[item.AccessToken] = true
-			}
-		}
 		if item.RefreshToken != "" && item.Status != "禁用" && refreshKeepaliveDue(item, now) {
 			keepalive = append(keepalive, item)
 		}
 	}
-	if len(checks) > 0 {
-		s.Refresh(ctx, checks)
+	if len(due) > 0 {
+		s.Refresh(ctx, due)
 	}
 	sort.Slice(keepalive, func(i int, j int) bool {
 		return refreshKeepaliveAnchor(keepalive[i]).Before(refreshKeepaliveAnchor(keepalive[j]))
@@ -287,6 +297,23 @@ func (s *AccountService) RefreshScheduled(ctx context.Context) error {
 		count++
 	}
 	return nil
+}
+
+// dueQuotaTokens 挑出本轮需要查额度的账号，并给出令牌即将过期的账号集合。
+func dueQuotaTokens(items []repository.Account, now time.Time) ([]string, map[string]bool) {
+	due, expiring := []string{}, map[string]bool{}
+	for _, item := range items {
+		if item.Status != "正常" && item.Status != "限流" {
+			continue
+		}
+		if quotaCheckDue(item, now) {
+			due = append(due, item.AccessToken)
+		}
+		if tokenNeedsRefresh(item.AccessToken) && item.RefreshToken != "" {
+			expiring[item.AccessToken] = true
+		}
+	}
+	return due, expiring
 }
 
 func (s *AccountService) refreshToken(ctx context.Context, item repository.Account, force bool) (string, error) {
@@ -348,7 +375,7 @@ func (s *AccountService) refreshToken(ctx context.Context, item repository.Accou
 	if value, _ := result["id_token"].(string); value != "" {
 		updated.IDToken = value
 	}
-	updated.LastRefreshAt = stringPointer(time.Now().UTC().Format(time.RFC3339))
+	updated.LastRefreshAt = new(time.Now().UTC().Format(time.RFC3339))
 	updated.LastError = nil
 	if _, err := s.repo.ReplaceAccountToken(ctx, *item.Email, updated); err != nil {
 		s.recordRefreshError(ctx, item.AccessToken, err.Error())
@@ -390,20 +417,36 @@ func (s *AccountService) checkedInfo(ctx context.Context, token string, trace *s
 		}
 	}
 	if err != nil {
+		// 上游有额度条目但没有 image_gen：账号已不具备生图权益，刷再多次也刷不出额度。
+		// 状态保持「限流」（不落到「禁用」，以免连带影响文本线路），
+		// 只把额度清零并打上标记，由 quotaCheckDue 用更长的兜底周期降低复查频率。
+		if errors.Is(err, chatgpt.ErrQuotaUnavailable) {
+			settled, updateErr := s.repo.UpdateAccount(ctx, email, map[string]any{
+				"status": "限流", "quota": 0, "remaining": 0, "reset_after": nil,
+				"last_error": quotaUnavailableMessage, "last_check_at": time.Now().UTC().Format(time.RFC3339),
+			})
+			if updateErr != nil {
+				return repository.Account{}, updateErr
+			}
+			return settled, nil
+		}
 		if invalidTokenError(err) {
 			s.recordRefreshError(ctx, active, err.Error())
 			s.RemoveInvalid(ctx, active)
 		}
 		return repository.Account{}, err
 	}
-	item.Quota, item.Remaining, item.ResetAfter = remaining, remaining, stringPointer(resetAfter)
+	item.Quota, item.Remaining, item.ResetAfter = remaining, remaining, new(resetAfter)
 	if remaining == 0 {
 		item.Status = "限流"
 	} else {
 		item.Status = "正常"
 	}
 	item.LastError = nil
-	return s.repo.UpdateAccount(ctx, email, map[string]any{"quota": item.Quota, "remaining": item.Remaining, "reset_after": item.ResetAfter, "status": item.Status, "last_error": nil})
+	return s.repo.UpdateAccount(ctx, email, map[string]any{
+		"quota": item.Quota, "remaining": item.Remaining, "reset_after": item.ResetAfter,
+		"status": item.Status, "last_error": nil, "last_check_at": time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func itemTokens(items []repository.Account) []string {
@@ -437,8 +480,6 @@ func tokenID(token string) string {
 	}
 	return token[:6] + "..." + token[len(token)-4:]
 }
-func stringPointer(value string) *string { return &value }
-
 func (s *AccountService) recordRefreshError(ctx context.Context, token string, message string) {
 	s.repo.UpdateAccount(ctx, tokenEmail(token), map[string]any{"last_error": message})
 }
@@ -462,6 +503,48 @@ func invalidTokenError(err error) bool {
 func tokenNeedsRefresh(token string) bool {
 	expiry, _ := tokenClaims(token)["exp"].(float64)
 	return expiry > 0 && time.Until(time.Unix(int64(expiry), 0)) <= 24*time.Hour
+}
+
+// quotaCheckDue 判断账号是否需要在本轮向上游查一次额度。
+//
+// 上游的 reset_after 是额度的下一次恢复时间：满额时返回「检查时刻 + 24h」，
+// 部分可用时返回该账号固定的每日重置点。它只在额度真的恢复后才落后于当前时间，
+// 因此可以当到期信号，把整池刷新从每小时 N 次降到只刷真正到期的账号。
+//
+// 没有任何到期线索时（历史数据缺 reset_after、上游一直不给出该条目），
+// 按 refreshSafetyWindow 兜底，避免账号被永久跳过。
+func quotaCheckDue(item repository.Account, now time.Time) bool {
+	if item.ResetAfter != nil && *item.ResetAfter != "" {
+		if resetAt, err := accountTime(*item.ResetAfter); err == nil && !resetAt.After(now.Add(refreshDueMargin)) {
+			return true
+		}
+	}
+	// 兜底复查：超过窗口没查过就查一次，用来纠正本地上报额度与上游的偏差
+	// （账号可能被别处消耗，或上游长时间不给 reset_after）。
+	window := refreshSafetyWindow
+	if item.LastError != nil && *item.LastError == quotaUnavailableMessage {
+		// 已经确认没有生图权益的账号按天复查即可，权益恢复后下一轮就会重新纳入。
+		window = refreshEntitlementWindow
+	}
+	return !quotaCheckAnchor(item).After(now.Add(-window))
+}
+
+// quotaCheckAnchor 取「上次已知被检查过」的近似时间：
+// 显式检查时间优先，其次最后使用时间，最后用创建时间兜底。
+// 只有 reset_after 缺失或不合法时才会走到这里。
+func quotaCheckAnchor(item repository.Account) time.Time {
+	for _, value := range []*string{item.LastCheckAt, item.LastUsedAt} {
+		if value == nil || *value == "" {
+			continue
+		}
+		if parsed, err := accountTime(*value); err == nil {
+			return parsed
+		}
+	}
+	if parsed, err := accountTime(item.CreatedAt); err == nil {
+		return parsed
+	}
+	return time.Time{}
 }
 
 func refreshKeepaliveAnchor(item repository.Account) time.Time {
@@ -537,6 +620,9 @@ func mergeImportedAccount(current repository.Account, incoming repository.Accoun
 	}
 	if incoming.LastRefreshAt == nil {
 		incoming.LastRefreshAt = current.LastRefreshAt
+	}
+	if incoming.LastCheckAt == nil {
+		incoming.LastCheckAt = current.LastCheckAt
 	}
 	if incoming.LastError == nil {
 		incoming.LastError = current.LastError

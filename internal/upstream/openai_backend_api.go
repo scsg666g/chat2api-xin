@@ -131,12 +131,16 @@ func (u *OpenAIBackendAPI) QuotaInfo(ctx context.Context) (int, string, error) {
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return 0, "", err
 	}
+	if len(result.Limits) == 0 {
+		// 上游没给出任何额度条目，多半是接口字段变化，按 0 处理但不据此判定权益。
+		return 0, "", nil
+	}
 	for _, limit := range result.Limits {
 		if limit.Feature == "image_gen" {
 			return limit.Remaining, limit.ResetAfter, nil
 		}
 	}
-	return 0, "", nil
+	return 0, "", ErrQuotaUnavailable
 }
 
 func (u *OpenAIBackendAPI) StartConversation(ctx context.Context, messages []map[string]any, model string, effort string, hints []string, search bool, delta func(string) error, createdCallbacks ...func(string) error) (string, error) {

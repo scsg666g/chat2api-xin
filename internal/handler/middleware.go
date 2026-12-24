@@ -2,12 +2,14 @@ package handler
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -44,6 +46,122 @@ func LimitBody(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, cfg.MaxUploadMB<<20)
 		c.Next()
+	}
+}
+
+// compressMinSize 以下的响应不值得压缩：gzip 头尾的额外开销会让小响应变大。
+const compressMinSize = 512
+
+// Compress 对响应做 gzip 压缩。
+//
+// 号池列表是最大的响应（2k 账号约 5MB），压缩后可降到 1/4 左右。
+// 只有普通 JSON 才压缩，事件流与静态资源原样透传；响应体小于 compressMinSize 时
+// 也保持原样。写出前先攒一小段，才能在拿到 Content-Type 与实际长度后决定。
+func Compress() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") {
+			c.Next()
+			return
+		}
+		// 静态资源与图片/缩略图交给原 ResponseWriter，保留 sendfile 与 Range 支持。
+		path := c.Request.URL.Path
+		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/v1/") {
+			c.Next()
+			return
+		}
+		// 包装会屏蔽 io.ReaderFrom，API 响应本来也不走 sendfile，换成压缩收益更大。
+		writer := &gzipWriter{ResponseWriter: c.Writer, status: http.StatusOK}
+		c.Writer = writer
+		c.Next()
+		writer.Close()
+	}
+}
+
+type gzipWriter struct {
+	gin.ResponseWriter
+	gzip       *gzip.Writer
+	pending    []byte
+	status     int
+	decided    bool
+	compressed bool
+}
+
+// WriteHeader 只记下状态码：真正的响应头要等到确定编码后再发。
+func (w *gzipWriter) WriteHeader(status int) {
+	w.status = status
+}
+
+// WriteHeaderNow 覆盖 gin 的立即写头行为，否则 Content-Encoding 会晚于响应头写出。
+func (w *gzipWriter) WriteHeaderNow() {}
+
+func (w *gzipWriter) Write(data []byte) (int, error) {
+	if !w.decided {
+		w.pending = append(w.pending, data...)
+		if len(w.pending) < compressMinSize {
+			return len(data), nil
+		}
+		// decide 会把攒下的内容（含本次）一并写出。
+		w.decide()
+		return len(data), nil
+	}
+	if !w.compressed {
+		return w.ResponseWriter.Write(data)
+	}
+	return w.gzip.Write(data)
+}
+
+func (w *gzipWriter) WriteString(value string) (int, error) {
+	return w.Write([]byte(value))
+}
+
+// Flush 让流式响应（事件流）立即落地：先发头，再把攒下的内容写出去。
+func (w *gzipWriter) Flush() {
+	w.decide()
+	w.ResponseWriter.Flush()
+}
+
+// decide 确定编码、发出缓冲内容与响应头，只生效一次。
+func (w *gzipWriter) decide() {
+	if w.decided {
+		return
+	}
+	w.decided = true
+	buffered := w.pending
+	w.pending = nil
+	if len(buffered) >= compressMinSize && w.shouldCompress() {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Del("Content-Length")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.compressed = true
+		w.gzip = gzip.NewWriter(w.ResponseWriter)
+		w.ResponseWriter.WriteHeader(w.status)
+		if len(buffered) > 0 {
+			_, _ = w.gzip.Write(buffered)
+		}
+		return
+	}
+	w.ResponseWriter.WriteHeader(w.status)
+	if len(buffered) > 0 {
+		_, _ = w.ResponseWriter.Write(buffered)
+	}
+}
+
+// shouldCompress 只压缩普通 JSON；图片、压缩包、事件流与静态资源原样透传。
+// 静态文件自带 Last-Modified，交给 c.File 直接走 sendfile 更快。
+func (w *gzipWriter) shouldCompress() bool {
+	if len(w.Header().Get("Last-Modified")) > 0 || len(w.Header().Get("Etag")) > 0 {
+		return false
+	}
+	if len(w.Header().Get("Content-Encoding")) > 0 {
+		return false
+	}
+	return strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")
+}
+
+func (w *gzipWriter) Close() {
+	w.decide()
+	if w.gzip != nil {
+		_ = w.gzip.Close()
 	}
 }
 

@@ -14,6 +14,9 @@ import (
 // ErrTokenInvalidated 表示上游返回 401，访问令牌已失效。
 var ErrTokenInvalidated = errors.New("token invalidated")
 
+// ErrQuotaUnavailable 表示上游没有返回 image_gen 的额度条目，账号已不具备生图权益。
+var ErrQuotaUnavailable = errors.New("image quota unavailable")
+
 type UpstreamHTTPError struct {
 	Context    string
 	StatusCode int
