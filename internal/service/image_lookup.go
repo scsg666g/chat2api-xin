@@ -370,14 +370,14 @@ var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|` +
 	`(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$`)
 
 // Exclusions apply only to this fallback, never to upstream or built-in refusals.
-func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) (source, ignored string) {
-	if (rules.words == "" && rules.groups == "") || !r.Assistant || r.IsError || r.Partial || r.Status != "finished_successfully" || r.Finish != "stop" {
-		return "", ""
+func (rules imagePolicyRules) match(text string) (source, ignored, excluded string) {
+	if rules.words == "" && rules.groups == "" && rules.exclusions == "" {
+		return "", "", ""
 	}
-	text := strings.ToLower(r.Text)
+	text = strings.ToLower(text)
 	for word := range strings.SplitSeq(rules.exclusions, "\n") {
 		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			return "", ""
+			return "", "", word
 		}
 	}
 	for word := range strings.SplitSeq(rules.words, "\n") {
@@ -386,7 +386,7 @@ func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) (source, ignored s
 				ignored = "泛化普通词"
 				continue
 			}
-			return "自定义违规词「" + word + "」", ignored
+			return "自定义违规词「" + word + "」", ignored, ""
 		}
 	}
 groups:
@@ -402,9 +402,9 @@ groups:
 			ignored = "泛化组合词"
 			continue
 		}
-		return "自定义组合词「" + group + "」", ignored
+		return "自定义组合词「" + group + "」", ignored, ""
 	}
-	return "", ignored
+	return "", ignored, ""
 }
 
 // Report all independent vetoes without copying private tool messages, rule
@@ -437,10 +437,14 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
 		return err
 	}
+	source, ignored, _ := reply.rules.match(r.Text)
+	return reply.classifyMatchedText(r, err, fields, source, ignored)
+}
+
+func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error, fields map[string]any, source, ignored string) error {
 	text := strings.TrimSpace(r.Text)
 	body := withoutApology(text)
 	offer, offerBlock := sessionPromptOffer(body, reply.references)
-	source, ignored := reply.rules.match(r)
 	if ignored == "" && strings.Contains(text, "抱歉") {
 		ignored = "致歉用语"
 	}

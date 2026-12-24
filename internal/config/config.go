@@ -385,6 +385,11 @@ func (s *ImageSettings) validateSchedule() error {
 	case min(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) < 0 || max(s.MultiRetries, s.PollRetries, s.DownloadRetries, s.SaveRetries, s.AccountRetries) > 100:
 		return fmt.Errorf("%w：重试次数须为 0 至 100 的整数", ErrImageSchedule)
 	}
+	return s.NormalizePolicyRules()
+}
+
+// NormalizePolicyRules applies the same validation to saved rules and drafts.
+func (s *ImageSettings) NormalizePolicyRules() error {
 	for _, field := range []*string{&s.PolicyKeywords, &s.PolicyGroups, &s.PolicyExclusions} {
 		words, err := normalizePolicyKeywords(*field, field == &s.PolicyGroups)
 		if err != nil {

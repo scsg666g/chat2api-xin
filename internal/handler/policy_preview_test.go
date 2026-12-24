@@ -1,0 +1,64 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/basketikun/chatgpt2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+func TestPolicyPreview(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Image.PolicyKeywords = "已保存的规则"
+	router := gin.New()
+	NewSystemHandler(cfg, nil, nil).RegisterRoutes(router.Group("/api"))
+	for _, tc := range []struct {
+		name, text, keywords, groups, exclusions string
+		want                                     service.PolicyPreview
+	}{
+		{"temporal", "我目前无法生成图片。", "我目前无法", "", "",
+			service.PolicyPreview{Ignored: "泛化普通词", Classification: "仅返回文字，原因不明"}},
+		{"session", "抱歉，我目前无法在此对话中直接生成图片。", "我目前无法\n抱歉\n无法", "无法+生成\n抱歉+无法", "",
+			service.PolicyPreview{Ignored: "泛化组合词", Classification: "生图能力不可用"}},
+		{"specific group", "平台规则暂时无法显示。", "暂时无法", " 无法 ＋ 平台规则 ", "",
+			service.PolicyPreview{Source: "自定义组合词「无法+平台规则」", Ignored: "泛化普通词", Classification: "自定义安全规则"}},
+		{"excluded", "没有违反社区规范。", "社区规范", "没有+社区规范", "没有违反",
+			service.PolicyPreview{Excluded: "没有违反", Classification: "仅返回文字，原因不明"}},
+		{"priority", "请求过于频繁，请稍后再试。", "请求过于频繁", "", "",
+			service.PolicyPreview{Source: "自定义违规词「请求过于频繁」", Classification: "请求限流"}},
+		{"draft", "A SAFETY NOTICE applies here.", " Safety Notice \nsafety notice", "", "",
+			service.PolicyPreview{Source: "自定义违规词「Safety Notice」", Classification: "自定义安全规则"}},
+		{"invalid group", "普通回复", "", "重复+重复", "", service.PolicyPreview{}},
+		{"blank", "  ", "", "", "", service.PolicyPreview{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{
+				"text": tc.text, "image_policy_keywords": tc.keywords,
+				"image_policy_groups": tc.groups, "image_policy_exclusions": tc.exclusions,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings/policy/preview", strings.NewReader(string(body))))
+			if cfg.Image.PolicyKeywords != "已保存的规则" || cfg.Image.PolicyGroups != "" || cfg.Image.PolicyExclusions != "" {
+				t.Fatal("试匹配改写了已保存的规则")
+			}
+			if tc.want.Classification == "" {
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("invalid draft: %d %s", rec.Code, rec.Body)
+				}
+				return
+			}
+			var got service.PolicyPreview
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got != tc.want {
+				t.Fatalf("got %d %s, want %+v", rec.Code, rec.Body, tc.want)
+			}
+		})
+	}
+}

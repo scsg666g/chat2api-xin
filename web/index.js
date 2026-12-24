@@ -4057,21 +4057,43 @@ Alpine.data("settings", () => ({
   get policyProblem() {
     return this.policyRules.find(list => list.problem)?.problem || "";
   },
-  get policyPreview() {
-    const text = this.policySample.trim().toLowerCase();
-    if (!text || this.policyProblem) return "";
-    const [ordinary, groups, exclusions] = this.policyRules;
-    const has = word => text.includes(word.toLowerCase());
-    const excluded = exclusions.words.find(has);
-    if (excluded) return "命中排除词「" + excluded + "」，跳过自定义拦截";
-    // 与服务端 weakPolicyTerm 保持一致；这里只预览自定义规则。
-    const weak = /^(?:(?:非常|很)?抱歉|对不起|我?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$/;
-    const word = ordinary.words.find(term => has(term) && !weak.test(term));
-    if (word) return "命中普通词「" + word + "」";
-    const matches = groups.words.filter(line => line.split("+").every(has));
-    const group = matches.find(line => line.split("+").some(term => !weak.test(term)));
-    if (group) return "命中组合词「" + group + "」";
-    return matches.length || ordinary.words.some(has) ? "仅命中泛化词，不作为拦截依据" : "未命中自定义规则";
+  policyPreview: "",
+  policyPending: false,
+  policyTimer: null,
+  policyRequest: null,
+  get policyInput() {
+    if (this.tab !== "policy" || !this.config || !this.policySample.trim() || this.policyProblem) return null;
+    const body = { text: this.policySample };
+    for (const { key } of POLICY_LISTS) body[key] = this.config[key] || "";
+    return body;
+  },
+  cancelPreview() {
+    clearTimeout(this.policyTimer);
+    this.policyRequest?.abort();
+    this.policyPending = false;
+    this.policyPreview = "";
+  },
+  previewPolicy(body) {
+    this.cancelPreview();
+    if (!body) return;
+    const request = new AbortController();
+    this.policyRequest = request;
+    this.policyPending = true;
+    this.policyTimer = setTimeout(async () => {
+      try {
+        const result = await api("/api/settings/policy/preview", { method: "POST", body, signal: request.signal });
+        if (request.signal.aborted) return;
+        const match = result.excluded ? "命中排除词「" + result.excluded + "」，跳过自定义拦截"
+          : result.source ? "命中" + result.source
+          : result.ignored ? "仅命中" + result.ignored + "，不作为拦截依据"
+          : "未命中自定义规则";
+        this.policyPreview = match + "\n回复分类 · " + result.classification;
+      } catch (error) {
+        if (!request.signal.aborted) toast(error.message, "error");
+      } finally {
+        if (!request.signal.aborted) this.policyPending = false;
+      }
+    }, 300);
   },
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
@@ -4115,11 +4137,16 @@ Alpine.data("settings", () => ({
   ],
 
   init() {
+    this.$watch("policyInput", body => this.previewPolicy(body));
     if (this.$store.app.openImageSettings) {
       this.tab = "image";
       this.$store.app.openImageSettings = false;
     }
     this.load();
+  },
+
+  destroy() {
+    this.cancelPreview();
   },
 
   async load() {

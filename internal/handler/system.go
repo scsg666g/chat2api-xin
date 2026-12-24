@@ -24,8 +24,32 @@ func (h *SystemHandler) RegisterVersion(router *gin.Engine) { router.GET("/versi
 func (h *SystemHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/settings", h.settings)
 	router.POST("/settings", h.updateSettings)
+	router.POST("/settings/policy/preview", h.previewPolicy)
 	router.POST("/proxy/test", h.testProxy)
 	router.POST("/proxy/clearance/test", h.testClearance)
+}
+
+func (h *SystemHandler) previewPolicy(c *gin.Context) {
+	var body struct {
+		Text       string `json:"text"`
+		Keywords   string `json:"image_policy_keywords"`
+		Groups     string `json:"image_policy_groups"`
+		Exclusions string `json:"image_policy_exclusions"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	draft := config.ImageSettings{
+		PolicyKeywords: body.Keywords, PolicyGroups: body.Groups, PolicyExclusions: body.Exclusions,
+	}
+	result, err := service.PreviewImagePolicy(body.Text, draft)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *SystemHandler) testProxy(c *gin.Context) {

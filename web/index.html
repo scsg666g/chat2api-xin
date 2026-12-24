@@ -2303,10 +2303,11 @@
               <div class="setting-row setting-row-block">
                 <div class="setting-text">
                   <label for="policy-sample" class="setting-name">试匹配</label>
-                  <p class="setting-desc">同时检查三类自定义规则，包含未保存的修改。测试内容不保存，实际分类优先采用已识别的原因。</p>
+                  <p class="setting-desc">提交到本服务试算，包含未保存的规则。按未出图的最终回复分类，不含原提示词、参考图和工具错误。测试内容不保存。</p>
                 </div>
                 <textarea id="policy-sample" class="textarea textarea-sm" rows="4" x-model="policySample" placeholder="粘贴一段模型回复，实时查看命中的词语"></textarea>
-                <div class="row" aria-live="polite" x-show="policyPreview">
+                <div class="row" aria-live="polite" x-show="policySample">
+                  <span class="loading loading-spinner loading-xs" x-show="policyPending" aria-label="正在试匹配"></span>
                   <span class="text-sm pre-wrap" x-text="policyPreview"></span>
                   <button type="button" class="btn btn-ghost btn-sm" @click="policySample = ''">清空测试</button>
                 </div>
