@@ -134,6 +134,19 @@ func RequestsImageUpload(text string) bool {
 	return requestImageUpload.MatchString(strings.TrimSpace(text))
 }
 
+// Require both a direct request for named input images and an explicit
+// statement that the originals are missing. A ZIP mention alone is not enough.
+const sourceImageName = `\x60?[\p{Han}a-zA-Z0-9_-]{1,64}\.(?:png|jpe?g|webp)\x60?`
+
+var missingSourceImages = regexp.MustCompile(`(?i)^请(?:先)?上传(?:包含)?\s*` + sourceImageName +
+	`(?:\s*(?:和|、|及)\s*` + sourceImageName + `){0,3}\s*` +
+	`(?:的(?:原始)?提取文件或(?:\s*zip\s*压缩包|原始素材包)|（或包含它们的\s*extraction\s*文件包）)?[。！]\s*` +
+	`目前(?:没有检测到可供编辑的源文件|无法(?:访问|定位)这两个(?:原始|具体)(?:裁切|裁剪)文件)(?:[。！]|$)`)
+
+func RequestsSourceImages(text string) bool {
+	return missingSourceImages.MatchString(strings.TrimSpace(text))
+}
+
 // Match a standalone decision, not a caption, conditional or search widget.
 // This is only for the assistant's completed answer, never the user prompt.
 var deferredImageLine = regexp.MustCompile(`(?m)^[ \t]*(?:\*\*)?(?:我(?:先进行[^，。！？\r\n]{1,32}研究[，,]\s*)?)?(?:暂时|目前|本轮|本次)不(?:会)?生成(?:图片|图像)[。！!]?(?:\*\*)?[ \t\r]*$`)
@@ -145,6 +158,9 @@ func ImageGenerationDeferred(text string) bool {
 // ImageProbe belongs to a single attempt. Each single-shot check uses one GET
 // on the endpoint that worked, without transport retries or endpoint fallback.
 type ImageProbe struct {
+	// Opt in only for a request submitted without reference images.
+	ConfirmMissingSources bool
+
 	reply         ImageReplyText
 	finalReply    bool
 	diagnostics   imageDiagnostics
@@ -210,7 +226,14 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	// An edit recheck must still point to the same message, even if its
 	// replacement has identical text. Keep diagnostic history independent.
 	deferred := out.deferred && !p.sawImageTask
-	allowText := out.textKey != ([32]byte{}) && (!p.sawTask || out.task && (deferred || RequestsImageUpload(out.reply.Text)))
+	missing := p.ConfirmMissingSources && !p.sawImageTask && out.task && out.info.tool == "finished_successfully" &&
+		out.waitKey != ([32]byte{}) && p.reply.ToolError == "" && RequestsSourceImages(out.reply.Text)
+	if missing {
+		// Reuse the normal two-read confirmation, including message identity
+		// and the grace period for a late result after a helper tool.
+		out.textKey = out.waitKey
+	}
+	allowText := out.textKey != ([32]byte{}) && (!p.sawTask || out.task && (deferred || missing || RequestsImageUpload(out.reply.Text)))
 	// The helper message may disappear from later snapshots. Continue to
 	// observe the same final text only while the existing poller would wait.
 	if allowText || p.sawImageTask || out.waitKey == ([32]byte{}) {

@@ -156,6 +156,8 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 		}
 	case "invalid_image_reference":
 		switch requestedMaterial(text) {
+		case sourceImages:
+			return "未收到需要编辑的源图片。请将原图作为参考图片上传后重试。", "智能分类 · 缺少源图片"
 		case secondPhoto:
 			return "请同时上传两张参考图片，并说明各自的用途。", "智能分类 · 缺少第二张参考图"
 		case videoFrame:

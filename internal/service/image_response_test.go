@@ -88,6 +88,7 @@ func TestSmartImageHints(t *testing.T) {
 		{upstream.ErrImageNotGenerated, "我可以按两张参考图融合成 3:4 电影级写实画面。请问希望呈现怎样的场景？", "场景追问"},
 		{upstream.ErrImageReference, "抱歉，请上传图一和图二，我就可以继续。", "缺少第二张参考图"},
 		{upstream.ErrImageReference, "请上传参考图片。", "缺少参考图"},
+		{upstream.ErrImageReference, "请上传 a.png 和 b.png。目前没有检测到可供编辑的源文件。", "缺少源图片"},
 		{upstream.ErrImageReference, "请再上传第二张目标人脸照片。", "缺少第二张参考图"},
 		{upstream.ErrImageReference, "请再上传视频，或提供视频中人物的清晰截图。", "缺少视频截图"},
 		{upstream.ErrImagePrompt, "请上传第一份文档。", "缺少文档"},

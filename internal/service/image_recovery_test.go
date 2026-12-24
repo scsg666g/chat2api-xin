@@ -20,6 +20,52 @@ func recoveryText(reply imageReply, text string) *ImageError {
 	return newImageError(withImageReply(cause, text, "AI 最终回复"))
 }
 
+func TestSessionOfferRecovery(t *testing.T) {
+	const chat = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
+	const offer = "不过可以帮你整理成完整的生成提示词。"
+	for _, text := range []string{
+		chat + "\n\n我可以帮你整理这款 16×16 像素图标绘制方案，包括颜色、背景，以及 PNG 的 Alpha 通道要求。",
+		chat + "不过可以帮你整理成可直接用于图片生成工具的完整提示词，保留你要求的 **16:9、白底**，并突出主题。",
+		chat + "不过可以帮你将这款图标整理成可直接用于图像生成的精确提示词，重点保留 16×16 像素和透明背景。",
+		"目前无法在此对话中直接生成或编辑图片，但可以帮你完善这张地图的精确修改提示词，重点确保原图布局。",
+		"抱歉，我目前无法在此聊天中直接生成图片。可以帮你整理成精准的图生图提示词，确保保留原图布局。",
+		chat + "不过可以帮你整理和优化这段提示词，确保 4:3 构图。",
+		chat + offer,
+	} {
+		e := recoveryText(imageReply{}, text)
+		if e.Code != "image_generation_unavailable" || !imageRetryable(e) || recoveryReason(e) == "" {
+			t.Errorf("missed offer %q: %s", text, e.Code)
+		}
+	}
+	for _, text := range []string{
+		"这个模型不支持生成图片。" + offer, "我无法直接生成图片。" + offer,
+		"他说：“" + chat + offer + "”", chat + "可以帮你整理提示词吗？",
+		chat + offer + "请先上传原图。", chat + offer + "原任务仍在处理中。",
+		chat + "不过可以帮你整理提示词，保留原图并等待生成中任务。",
+		chat + "可以帮你整理违反安全政策的提示词。",
+		chat + "可以帮你整理额度用尽后的提示词。",
+		chat + "可以帮你整理提示词，保留原图并且仍在绘制。",
+		chat + "可以帮你整理需要上传图片的提示词。",
+		chat + "不过可以帮你整理提示词，所有会话都不支持出图。",
+	} {
+		if imageRetryable(recoveryText(imageReply{}, text)) {
+			t.Errorf("unsafe recovery for %q", text)
+		}
+	}
+	for _, reply := range []imageReply{
+		{streamRejection: upstream.ErrImagePolicy},
+		{rules: imagePolicyRules{words: "完整的生成提示词"}},
+	} {
+		if imageRetryable(recoveryText(reply, chat+offer)) {
+			t.Error("conflicting evidence must block offer recovery")
+		}
+	}
+	r := upstream.ImageReplyText{Text: chat + offer, Assistant: true, Finish: "stop", Status: "finished_successfully", ToolError: "tool error"}
+	if imageRetryable(newImageError(imageReply{}.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{}))) {
+		t.Error("tool error must block offer recovery")
+	}
+}
+
 func TestRecoveryRequiresConfirmedReason(t *testing.T) {
 	const session = "抱歉，我目前无法在此聊天中直接生成或编辑图片。"
 	const transient = "抱歉，图片生成过程中出现了技术错误，暂时未能成功生成图片。"
@@ -73,7 +119,8 @@ func TestRecoveryOneLastAttempt(t *testing.T) {
 		upload := newImageUploadRateLimitError(time.Now().Add(time.Hour))
 		upload.AccountEmail = "test@example.com"
 		upload.Err = &imageRecoveryError{upload.Err, "单账号上传冷却"}
-		for _, first := range []*ImageError{session, transient, upload} {
+		offer := recoveryText(imageReply{}, "我无法在此聊天中直接生成图片。不过可以帮你整理提示词。")
+		for _, first := range []*ImageError{session, offer, transient, upload} {
 			for _, last := range []*ImageError{nil, session, transient, upload, newImageError(errors.New("unrelated failure")), newImageError(upstream.ErrImagePolicy)} {
 				p := testImagePlan(t)
 				calls := 0

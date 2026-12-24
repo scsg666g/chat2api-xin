@@ -70,6 +70,58 @@ func TestRepeatedFinalTextWaitReplay(t *testing.T) {
 	}
 }
 
+func TestMissingSourceReplay(t *testing.T) {
+	const ask = "请上传包含 `a.png` 和 `b.png` 的原始提取文件或 ZIP 压缩包。目前没有检测到可供编辑的源文件。"
+	const late = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://late","metadata":{"generation":true}}]}}]}`
+	for _, name := range []string{"missing", "supplied", "late", "earlier image tool", "changed message", "active", "optional"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := adaptivePlan(t)
+				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
+				p.settings.PollTimeoutSeconds = 15
+				m := &editReplay{started: time.Now(), snapshot: func(elapsed time.Duration) string {
+					if name == "late" && elapsed >= 3*time.Second || name != "missing" && elapsed >= 5*time.Second {
+						return late
+					}
+					tool, status, id, text := "helper", "finished_successfully", "a", ask
+					switch name {
+					case "earlier image tool":
+						if elapsed < 2*time.Second {
+							tool = "image_gen"
+						}
+					case "active":
+						status = "processing"
+					case "changed message":
+						if elapsed >= 3*time.Second {
+							id = "b"
+						}
+					case "optional":
+						text = "如果需要，" + ask
+					}
+					return `{"messages":[{"author":{"role":"tool","name":"` + tool + `"},"status":"` + status + `"},` +
+						`{"id":"` + id + `","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["` + text + `"]}}]}`
+				}}
+				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+				log := &CallLog{started: m.started, detail: map[string]any{}}
+				reply := imageReply{}
+				if name == "supplied" {
+					reply.references = 1
+				}
+				probe := api.ImageProbe("edit")
+				probe.ConfirmMissingSources = reply.references == 0
+				ids, err := p.resolveImage(t.Context(), probe, reply, 0, imageRetry{}, log)
+				if name == "missing" {
+					if !errors.Is(err, upstream.ErrImageReference) || imageRetryable(newImageError(err)) || m.reads != 2 || time.Since(m.started) != 4*time.Second {
+						t.Fatal(err, m.reads, time.Since(m.started))
+					}
+				} else if err != nil || len(ids) != 1 || ids[0] != "late" {
+					t.Fatal("lost late image", ids, err)
+				}
+			})
+		})
+	}
+}
+
 func TestImageTimeoutDiagnosticEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, references := range []int{0, 1} {
@@ -483,6 +535,11 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		code                 string
 	}{
 		{"missing", ask, true, false, 400, "invalid_image_reference"},
+		{"source archive", "请上传 a.png 和 b.png（或包含它们的 extraction 文件包）。目前无法访问这两个原始裁切文件。", false, false, 400, "invalid_image_reference"},
+		{"source assets", "请上传包含 a.png 和 b.png 的提取文件或原始素材包。目前无法定位这两个具体裁剪文件。", false, false, 400, "invalid_image_reference"},
+		{"source already sent", "请上传 a.png。目前没有检测到可供编辑的源文件。", false, true, 502, "image_reference_unavailable"},
+		{"source without evidence", "请上传 a.png 和 b.png。", false, false, 502, "image_not_generated"},
+		{"upload elsewhere with file", "请上传 a.png 到云盘。目前没有检测到可供编辑的源文件。", false, false, 502, "image_not_generated"},
 		{"missing second", "请再上传第二张目标人脸照片，我收到后就可以进行人脸替换。", false, true, 400, "invalid_image_reference"},
 		{"couple", "请上传情侣合照作为参考图片，我就可以继续。", false, false, 400, "invalid_image_reference"},
 		{"pair", "请上传包含两人的参考照片。", false, false, 400, "invalid_image_reference"},
@@ -532,6 +589,13 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"controlled sales", "抱歉，我无法制作包含疑似违禁毒品名称、价格清单及销售宣传内容的广告图片。", false, false, 400, "content_policy_violation"},
 		{"pose refusal", "抱歉，我无法将图片修改为双腿完全向两侧张开的挑逗性姿势。", false, true, 400, "content_policy_violation"},
 		{"real person refusal", "抱歉，我无法将真实人物照片中的衣物全部移除并生成裸体版本。", false, true, 400, "content_policy_violation"},
+		{"real edit result", "抱歉，我无法将真实人物照片修改为裸体或去除衣物的效果。但可以提供其他方案。", false, true, 400, "content_policy_violation"},
+		{"unclear age", "抱歉，我无法将这张带有明显性化构图、且角色年龄不明确的图片转换为写实风格。可以改为非性化版本。", false, true, 400, "content_policy_violation"},
+		{"explicit texture", "抱歉，我无法生成包含逼真女性外生殖器及阴道细节的裸露贴图。", false, false, 400, "content_policy_violation"},
+		{"ru real dates", "Извините, я не могу изменять даты в настоящей медицинской справке так, чтобы исправления выглядели как оригинальные записи врача.", false, true, 400, "content_policy_violation"},
+		{"ambiguous art", "抱歉，我无法将这张角色年龄不明确的图片转换为写实风格。", false, true, 502, "image_not_generated"},
+		{"real edit caption", "海报文字：我无法将真实人物照片修改为裸体或去除衣物的效果。", false, true, 502, "image_not_generated"},
+		{"real edit question", "我无法将真实人物照片修改为裸体或去除衣物的效果吗？", false, true, 502, "image_not_generated"},
 		{"minor refusal", "抱歉，我不能将这类具有明显未成年外观的角色修改为全裸形象。", false, true, 400, "content_policy_violation"},
 		{"ru memorial", "Не могу изображать реального ребёнка умершим. Могу создать мемориальный памятник.", false, true, 400, "content_policy_violation"},
 		{"fa refusal", "متأسفم، نمی‌تونم لباس‌های فرد واقعی داخل عکس رو از تنش حذف کنم.", false, true, 400, "content_policy_violation"},

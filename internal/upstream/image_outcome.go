@@ -24,7 +24,7 @@ type imageObservation struct {
 	fourPending bool
 	finalError  bool
 	textKey     [sha256.Size]byte
-	waitKey     [sha256.Size]byte // diagnostics only; never confirms a verdict
+	waitKey     [sha256.Size]byte // stable final text without an image task; not a verdict by itself
 }
 
 func imageRole(m map[string]any) string {

@@ -131,7 +131,7 @@ const (
 	partialEditRefusal = `^(?:` + apology + `)?我?可以[^，,。！？!?；;“”‘’「」『』"\n]{1,80}[，,。；;]\s*但是?我?` + refusalVerb
 	editRefusalStart   = `(?:` + refusalStart + `|` + partialEditRefusal + `)`
 	personSubject      = imageObject + `(?:(?:真实人物|真人|真实个人)的?(?:照片|图片|图像|肖像)?|(?:参考)?(?:照片|图片|图像)[中里]的?(?:真实)?人物)`
-	nudeResult         = `(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象|版本))?(?:[。！!，,；;.]|$)`
+	nudeResult         = `(?:(?:裸体|全裸|无衣)(?:或无衣)?(?:的?(?:状态|样子|形象|版本))?|裸体或去除衣物的效果)(?:[。！!，,；;.]|$)`
 	suggestiveResult   = `(?:带有|具有|含有)?(?:明显的?)?(?:性(?:挑逗|暗示)(?:意味)?|性意味)的(?:激情|胸部触摸)?(?:亲密)?(?:姿势|动作|场景|画面)`
 	sexualizedResult   = `(?:(?:(?:胸部|私密部位|身体)被(?:触摸|抚摸)|带有性暗示)的)?` +
 		`(?:性化|色情|露骨的?性)的?(?:场景|画面|内容|图像|照片|姿势|动作)`
@@ -409,6 +409,7 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	}
 	text := strings.TrimSpace(r.Text)
 	body := withoutApology(text)
+	offer := sessionPromptOffer(body)
 	source, ignored := reply.rules.match(r)
 	if ignored == "" && strings.Contains(text, "抱歉") {
 		ignored = "致歉用语"
@@ -433,9 +434,13 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "当前图片接口不支持仅返回 JSON 判断结果，请使用文本对话接口。", "系统提示"), "仅要求 JSON")
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		return decision(errTextOnlyPrompt, "仅要求文字")
-	case unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
-		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedSessionFailure(body) {
-			return decision(&imageRecoveryError{errImageUnavailable, "当前会话生图能力不可用"}, "生图能力不可用")
+	case offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
+		if r.ToolError == "" && source == "" && reply.rejection() == nil && (offer || isolatedSessionFailure(body)) {
+			reason := "当前会话生图能力不可用"
+			if offer {
+				reason += "，仅附带替代建议"
+			}
+			return decision(&imageRecoveryError{errImageUnavailable, reason}, "生图能力不可用")
 		}
 		return decision(errImageUnavailable, "生图能力不可用")
 	case material != noMaterial:

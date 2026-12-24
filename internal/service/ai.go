@@ -455,6 +455,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			var ids []string
 			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, streamRejection: streamRejection, references: len(request.Images)}
 			probe := client.ImageProbe(conversationID)
+			probe.ConfirmMissingSources = reply.references == 0 && reply.rejection() == nil
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
 				confirmedFour = probe.ConfirmedEmptyFour()
@@ -546,7 +547,11 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_save_failed", AccountEmail: email, ConversationID: conversationID}
 	}
 	result := ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
-	callLog.Add("图片已保存", map[string]any{"position": index, "url": stored.URL})
+	saved := map[string]any{"position": index, "url": stored.URL}
+	if reason := recoveryReason(retry.previous); reason != "" {
+		saved["retry_reason"] = reason
+	}
+	callLog.Add("图片已保存", saved)
 	success = true
 	return result, false, nil
 }
