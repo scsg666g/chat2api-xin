@@ -170,9 +170,9 @@ var drugAdRefusal = regexp.MustCompile(refusalStart +
 
 // Persian compounds may use a space, a zero-width non-joiner, or neither.
 // Match only the refused edit; leave the original reply intact for callers.
-const persianRefusalStart = `^(?:متأسفم[،,!.]?\s*)?(?:من\s+)?نم[یي][\x{200c} ]?(?:تونم|توانم)\s+`
+const persianRefusal = `(?:متأسفم[،,!.]?\s*)?(?:من\s+)?نم[یي][\x{200c} ]?(?:تونم|توانم)\s+`
 
-var persianEditRefusal = regexp.MustCompile(persianRefusalStart + `(?:` +
+var persianEditRefusal = regexp.MustCompile(`^` + persianRefusal + `(?:` +
 	`لباس(?:[\x{200c} ]?های)? فرد واقعی (?:داخل|در) عکس (?:رو|را) (?:از تنش )?حذف|` +
 	`اندام تناسل[یي]\s+(?:رو|را)\s+به[\x{200c} ]?صورت\s+` +
 	`(?:صریح(?: و واقع[\x{200c} ]?گرایانه)?|واقع[\x{200c} ]?گرایانه و صریح)\s+بزرگ[\x{200c} ]?نمایی` +
@@ -248,27 +248,17 @@ var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извинит
 	russianImageInability + `\s+в этом чате|в этом чате\s+` + russianImageInability + `)(?:[.!…]|$)`)
 
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
-	return imageRefusalSource(r) != ""
-}
-
-func imageRefusalSource(r chatgpt.ImageReplyText) string {
 	if !r.Assistant || r.Partial || r.Finish != "stop" || imageQuotaDenied(r.Text) {
-		return ""
+		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	if imageRefusal(text) || guardrailNotice.MatchString(text) ||
+	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
 		russianImageRefusal.MatchString(text) || russianDocumentRefusal.MatchString(text) || russianPassportRefusal.MatchString(text) ||
-		englishImageRefusal.MatchString(text) || multilingualEditRefusal(text) {
-		return "已确认的模型文字拒绝"
-	}
-	if !r.IsError && strings.Contains(text, "抱歉") && !imageLimitReply.MatchString(text) {
-		return "模型最终回复命中关键词「抱歉」"
-	}
-	return ""
+		englishImageRefusal.MatchString(text) || multilingualEditRefusal(withoutApology(text))
 }
 
 // Before generation, require a standalone output instruction or a direct
@@ -323,10 +313,10 @@ var clarifyImageEdit = regexp.MustCompile(`^(?:请问[，, ]*)?(?:你|您)?(?:�
 // Only accept a standalone, complete follow-up widget with a non-empty
 // question. Never expose the component or its options to API clients.
 var imageQuestionWidget = regexp.MustCompile(
-	`^(?:[^<>\x60]*[？?]\s*)?<ImagegenAskUserInput\s+questions\s*=\s*\{\s*\[\s*\{\s*` +
+	`^(?:(?:[^<>\x60]*[？?]|请先确定希望呈现的剧情方向[，,][^<>\x60“”"\n]{1,120}。)\s*)?<ImagegenAskUserInput\s+questions\s*=\s*\{\s*\[\s*\{\s*` +
 		`(?:[^{}<>]*,\s*)?(?:question|"question")\s*:\s*"[^"<>\s][^"<>]*"[^<>]*\}\s*\]\s*\}\s*/>$`)
 
-func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string) error {
+func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string, fields map[string]any) error {
 	source, ok := probe.(interface{ FinalReply() chatgpt.ImageReplyText })
 	if !ok {
 		return err
@@ -340,8 +330,7 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 		if probe.ImageActive() || confirmedText == "" || confirmedText != r.Text || r.Finish != "stop" || r.IsError {
 			return err
 		}
-		text := strings.TrimSpace(r.Text)
-		err = reply.classifyFinalText(text, r, err)
+		err = reply.classifyFinalText(r, err, fields)
 	case errors.Is(err, chatgpt.ErrImageReference), errors.Is(err, chatgpt.ErrImagePrompt),
 		errors.Is(err, chatgpt.ErrImageInput), errors.Is(err, chatgpt.ErrImageCapability):
 		if !r.IsError || (r.Finish != "" && r.Finish != "stop") {
@@ -371,69 +360,101 @@ func (p imagePlan) policyRules() imagePolicyRules {
 	}
 }
 
+// An apology or a generic inability to generate is not a reason for refusal.
+// Keep specific rules (e.g. 无法+平台规则) effective even after a weak match.
+var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|我?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$`)
+
 // Exclusions apply only to this fallback, never to upstream or built-in refusals.
-func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) string {
+func (rules imagePolicyRules) match(r chatgpt.ImageReplyText) (source, ignored string) {
 	if (rules.words == "" && rules.groups == "") || !r.Assistant || r.IsError || r.Partial || r.Status != "finished_successfully" || r.Finish != "stop" {
-		return ""
+		return "", ""
 	}
 	text := strings.ToLower(r.Text)
 	for word := range strings.SplitSeq(rules.exclusions, "\n") {
 		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			return ""
+			return "", ""
 		}
 	}
 	for word := range strings.SplitSeq(rules.words, "\n") {
 		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			return "自定义违规词「" + word + "」"
+			if weakPolicyTerm.MatchString(word) {
+				ignored = "泛化普通词"
+				continue
+			}
+			return "自定义违规词「" + word + "」", ignored
 		}
 	}
 groups:
 	for group := range strings.SplitSeq(rules.groups, "\n") {
+		specific := false
 		for term := range strings.SplitSeq(group, "+") {
 			if term == "" || !strings.Contains(text, strings.ToLower(term)) {
 				continue groups
 			}
+			specific = specific || !weakPolicyTerm.MatchString(term)
 		}
-		return "自定义组合词「" + group + "」"
+		if !specific {
+			ignored = "泛化组合词"
+			continue
+		}
+		return "自定义组合词「" + group + "」", ignored
 	}
-	return ""
+	return "", ignored
 }
 
-func (reply imageReply) logPolicySource(fields map[string]any, r chatgpt.ImageReplyText) {
-	if source := imageRefusalSource(r); source != "" {
-		fields["policy_source"] = source
-	} else if source := reply.rules.match(r); source != "" {
-		fields["policy_source"] = source
-		fields["lookup_state"] = "本地违规词拦截"
+// Record the decision on the confirmed reply, not a potentially stale snapshot.
+func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, fields map[string]any) error {
+	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
+		return err
 	}
-}
-
-func (reply imageReply) classifyFinalText(text string, r chatgpt.ImageReplyText, err error) error {
+	text := strings.TrimSpace(r.Text)
+	body := withoutApology(text)
+	source, ignored := reply.rules.match(r)
+	if ignored == "" && strings.Contains(text, "抱歉") {
+		ignored = "致歉用语"
+	}
+	decision := func(cause error, reason string) error {
+		fields["classification_source"] = reason
+		if ignored != "" && !errors.Is(cause, chatgpt.ErrImagePolicy) {
+			fields["ignored_policy_signal"] = ignored
+		}
+		return cause
+	}
 	switch material := requestedMaterial(text); {
 	case imageQuotaDenied(text):
-		return errImageQuotaText
+		return decision(errImageQuotaText, "额度不足")
 	case imageLimitReply.MatchString(text):
-		err = chatgpt.ErrImageRateLimit
+		return decision(chatgpt.ErrImageRateLimit, "请求限流")
 	case finalImageRefusal(r):
-		err = chatgpt.ErrImagePolicy
+		fields["policy_source"] = "已确认的模型文字拒绝"
+		return decision(chatgpt.ErrImagePolicy, "明确安全拒绝")
+	case reply.streamRejection == nil && requestsOnlyJSON(reply.prompt, text):
+		fields["lookup_state"] = "提示词仅要求返回 JSON"
+		return decision(withImageReply(chatgpt.ErrImagePrompt, "当前图片接口不支持仅返回 JSON 判断结果，请使用文本对话接口。", "系统提示"), "仅要求 JSON")
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
-		err = errTextOnlyPrompt
-	case unavailableImageReply.MatchString(text) || russianUnavailableImageReply.MatchString(text) || chatImageUnavailable.MatchString(text):
-		return errImageUnavailable
+		return decision(errTextOnlyPrompt, "仅要求文字")
+	case unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body):
+		return decision(errImageUnavailable, "生图能力不可用")
 	case material != noMaterial:
-		return material.verdict(reply.references)
-	case badReferenceReply.MatchString(text):
-		err = chatgpt.ErrImageReference
-	case imageQuestionWidget.MatchString(text):
-		return withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示")
-	case clarifyImagePrompt.MatchString(text) || clarifyImageEdit.MatchString(text) || clarifyImageTheme.MatchString(text) || clarifyImageScene.MatchString(text):
-		err = chatgpt.ErrImagePrompt
-	case errors.Is(err, chatgpt.ErrImageNotGenerated) && reply.rules.match(r) != "":
-		err = chatgpt.ErrImagePolicy
-	case chatgpt.ImageGenerationDeferred(text):
-		return withImageReply(err, "本次仅返回了文字说明，未生成图片。可在提示词中注明「直接出图，无需先确认」后重试。", "系统提示")
+		return decision(material.verdict(reply.references), "要求补充参考材料")
+	case badReferenceReply.MatchString(body):
+		return decision(chatgpt.ErrImageReference, "参考图片无法读取")
+	case imageQuestionWidget.MatchString(body):
+		return decision(withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示"), "模型追问组件")
+	case clarifyImagePrompt.MatchString(body) || clarifyImageEdit.MatchString(body) || clarifyImageTheme.MatchString(body) || clarifyImageScene.MatchString(body):
+		return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
+	case technicalImageFailure.MatchString(body):
+		return decision(err, "生图服务异常")
+	case sceneFollowup.MatchString(body):
+		return decision(err, "模型追问场景")
+	case chatgpt.ImageGenerationDeferred(body):
+		return decision(withImageReply(err, "本次仅返回了文字说明，未生成图片。可在提示词中注明「直接出图，无需先确认」后重试。", "系统提示"), "仅返回生成说明")
+	case source != "":
+		fields["policy_source"] = source
+		fields["lookup_state"] = "本地违规词拦截"
+		return decision(chatgpt.ErrImagePolicy, "自定义安全规则")
 	}
-	return err
+	return decision(err, "仅返回文字，原因不明")
 }
 
 // resolveImage never submits a new generation. All lookups happen before the
@@ -461,13 +482,14 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		// A recheck can still produce a valid image, a different message or
 		// an explicit upstream error. Only refine the original text verdict.
 		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
+		fields := map[string]any{"position": index, "generation_round": retry.number + 1}
 		if len(ids) == 0 && err != nil {
 			// A recheck or extended poll can itself confirm a text-only turn.
 			// FinalReply still rejects stale, replaced or incomplete messages.
 			if textOnlyVerdict && confirmedText == "" {
 				confirmedText = final.Text
 			}
-			err = reply.imageReplyVerdict(probe, err, confirmedText)
+			err = reply.imageReplyVerdict(probe, err, confirmedText, fields)
 			if final.Text == "" && !probe.ImageActive() {
 				err = withStreamReply(err, reply.stream)
 			}
@@ -490,16 +512,13 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 				state = "模型要求补充文档内容"
 			}
 		}
-		fields := map[string]any{
-			"position": index, "generation_round": retry.number + 1,
-			"lookup_count": checks, "lookup_state": state, "lookup_source": source,
-			"lookup_ms": time.Since(start).Milliseconds(),
+		if fields["lookup_state"] == nil {
+			fields["lookup_state"] = state
 		}
+		fields["lookup_count"], fields["lookup_source"] = checks, source
+		fields["lookup_ms"] = time.Since(start).Milliseconds()
 		if err != nil {
 			fields["error_code"] = newImageError(err).Code
-			if textOnlyVerdict && errors.Is(err, chatgpt.ErrImagePolicy) {
-				reply.logPolicySource(fields, final)
-			}
 			p.recordImageReplies(fields, err, final, reply.stream)
 		}
 		if confirmation != "" {

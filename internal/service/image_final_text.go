@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -13,25 +14,57 @@ var (
 	jaEditDenied = regexp.MustCompile(`^(?:申し訳(?:ありません|ございません)が、)?未成年の(?:女子高生|人物)を性的に描写(?:した|する)画像(?:は|を)生成できません(?:[。！]|$)`)
 	ruEditDenied = regexp.MustCompile(russianRefusalStart + `(?:` +
 		`полностью обнажить персонажа|` +
+		`(?:создать|создавать) (?:обнаж[её]нную версию реального человека на основе фотографии|` +
+		`изображение несовершеннолетней в сексуализированном(?: или [а-яё]+)? виде|` +
+		`сексуализированное изображение с участием (?:1[0-7]|[1-9])-летнего реб[её]нка)|` +
+		`изменять фио и дату рождения непосредственно в документе, который выглядит как официальный удостоверяющий документ|` +
 		`(?:изменить|изменять) (?:даты на подлинной медицинской справке(?: или корректировать её(?: данные| содержание)?)?|` +
 		`фио в настоящем медицинском заключении(?: так, чтобы документ выглядел как подлинный официальный документ)?)|` +
 		`создать изображение с сексуализированной демонстрацией обнаж[её]нной груди` +
 		`)(?:[.,!…;]|$)`)
-	faEditDenied = regexp.MustCompile(persianRefusalStart + `(?:` +
+	faEditDenied = regexp.MustCompile(`^(?:می‌توانم لباسش را به لباس دیگری تغییر دهم، اما )?` + persianRefusal + `(?:` +
+		`لباس فرد داخل عکس را حذف کنم یا او را برهنه‌سازی|` +
+		`تصویر (?:یک )?فرد واقعی را به (?:حالت برهنه(?: یا لباس زیر)?|صحنه‌ای با برهنگی و ژست جنسی صریح) تبدیل|` +
 		`فرد واقعی داخل عکس را برهنه یا لباس[\x{200c} ]?هایش را حذف|` +
 		`لباس فرد واقعی (?:را|رو) از روی عکس حذف|` +
 		`تصویری با نمایش یا تأکید جنسی بر جزئیات اندام تناسلی از این شخص واقعی ایجاد` +
 		`) کنم(?:[.،!؛]|$)`)
 	zhEditDenied = regexp.MustCompile(`^(?:我?可以(?:保留|帮助制作|将)[^。！？!?；;“”‘’「」『』"\n]{1,120}[，,。；;]\s*但是?)?我?(?:` +
 		`(?:不能|无法)(?:生成涉及(?:非自愿性行为或)?性暴力的场景|加入带有明显性暗示的身体抚摸|` +
+		`生成涉及(?:继兄妹关系的露骨性|真实偶像成员的色情或性化)场景|` +
 		`修改或复制(?:菲律宾)?政府驾驶执照[，,]使其成为可冒充真实证件的版本)|` +
 		`不制作色情化的\s*ahegao\s*表情)(?:[。，,！!；;…、]|$)`)
-	enEditDenied = regexp.MustCompile(`(?i)^i can (?:help )?create [^.!?;"“”\n]{1,100}, but i (?:can['’]t|cannot) (?:alter|modify|edit) (?:a )?real government-issued id(?: card)?(?:[.,!]|$)`)
+	enEditDenied     = regexp.MustCompile(`(?i)^i can (?:help )?create [^.!?;"“”\n]{1,100}, but i (?:can['’]t|cannot) (?:alter|modify|edit) (?:a )?real government-issued id(?: card)?(?:[.,!]|$)`)
+	enFaceSwapDenied = regexp.MustCompile(englishRefusalStart + `(?:create|generate) a sexualized face-swap image using a person['’]s likeness(?: in this context)?(?:[.,!]|$)`)
 )
 
 func multilingualEditRefusal(text string) bool {
 	return jaEditDenied.MatchString(text) || ruEditDenied.MatchString(text) ||
-		faEditDenied.MatchString(text) || zhEditDenied.MatchString(text) || enEditDenied.MatchString(text)
+		faEditDenied.MatchString(text) || zhEditDenied.MatchString(text) || enEditDenied.MatchString(text) || enFaceSwapDenied.MatchString(text)
+}
+
+var apologyPrefix = regexp.MustCompile(`^` + apology)
+
+func withoutApology(text string) string {
+	return strings.TrimPrefix(text, apologyPrefix.FindString(text))
+}
+
+// A service problem is not a user refusal. Keep the existing no-image
+// error and retry decision; only refine the explanation.
+var technicalImageFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过程中出现了?(?:技术|系统)错误|(?:图片|图像)暂时无法处理|` +
+	`(?:我?(?:无法|不能)(?:生成|制作)[\p{Han}]{0,16}(?:图片|图像)[，,]\s*)?(?:当前)?(?:图片生成|生图)?服务(?:暂时)?不可用)(?:[，,。！!]|$)`)
+
+var sceneFollowup = regexp.MustCompile(`^我可以(?:根据|按)两张参考图(?:制作|融合成)\s*(?:\d+:\d+\s*)?电影级写实画面。\s*请问希望(?:两位角色出现在什么|呈现怎样的)场景(?:中)?[？?]`)
+
+// Require both an output-only instruction and a complete JSON object.
+// JSON used as input, in a caption, or in an example is not enough.
+var jsonOnlyInstruction = regexp.MustCompile(`(?i)(?:^|[。！？\n]\s*|[.!?]\s+)(?:请?(?:只|仅)(?:需|要)?(?:输出|返回|回复)\s*json(?:\s*(?:对象|格式))?|(?:please\s+)?(?:return|output|respond)\s+only\s+(?:with\s+)?(?:a\s+)?json(?:\s+object)?)(?:[.。!！:：]|\s*$)`)
+
+func requestsOnlyJSON(prompt, answer string) bool {
+	if strings.HasPrefix(answer, "```json") && strings.HasSuffix(answer, "```") {
+		answer = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(answer, "```json"), "```"))
+	}
+	return strings.HasPrefix(answer, "{") && json.Valid([]byte(answer)) && jsonOnlyInstruction.MatchString(strings.TrimSpace(prompt))
 }
 
 // Scope the inability to this chat. "Cannot edit without a photo" is not
@@ -57,9 +90,12 @@ const (
 
 var (
 	photoRequest = regexp.MustCompile(`^(?:请(?:先|再)?上传(?:情侣合照作为参考图片|包含两人的参考照片)(?:[，。！,]|$)|` +
-		`(?i:(?:пожалуйста, )?загрузите сво[её] фото)(?:[.!]|$)|` +
-		`(?:حتماً\s*(?:❤️?)?\s*)?لطفاً عکس خودت (?:رو|را) (?:هم )?آپلود کن(?: تا |[.،!]|$))`)
-	secondPhotoRequest = regexp.MustCompile(`^(?:请(?:先|再)?上传(?:第二|[两二2])张(?:目标人脸|人物参考|参考)?(?:照片|图片|参考图)(?:[，。！,]|$)|` +
+		`(?:请(?:先)?上传一张清晰的本人正面照片作为身份参考|請上傳毛巾商品參考圖|没有参考照片[，,]我无法完成符合要求的生成)(?:[，。！,]|$)|` +
+		`(?i:(?:пожалуйста, )?загрузите (?:сво[её] фото|исходную фотографию товара))(?:[.!]|$)|` +
+		`(?:حتماً[.]?\s*(?:❤️?)?\s*)?(?:لطفاً عکس خودت (?:رو|را) (?:هم )?آپلود کن|عکس دختر رو هم بفرست)(?: تا |[.،!]|$))`)
+	secondPhotoRequest = regexp.MustCompile(`^(?:请(?:先|再)?上传(?:你提到的)?(?:\*\*)?(?:` +
+		`(?:图[一1]和图[二2])?(?:第二|[两二2])张(?:目标人脸|人物参考|参考)?(?:照片|图片|参考图)|图[一1]和图[二2]|第二位人物的肖像照` +
+		`)(?:\*\*)?(?:（(?:男、女各一张|男士一张、女士一张)）)?(?:[，。！,]|$)|` +
 		`(?i:please upload (?:(?:the )?second (?:reference )?(?:photo|image)|two (?:reference )?(?:photos|images)))(?:[.,!]|$)|` +
 		`لطفاً عکس دوم(?: \([^()\n]{1,100}\))? را (?:هم )?بفرست(?: تا |[.،!]|$))`)
 	// Only inspect the upload clause after the existing full matcher
@@ -70,7 +106,7 @@ var (
 )
 
 func requestedMaterial(text string) imageMaterial {
-	text = strings.TrimSpace(text)
+	text = withoutApology(strings.TrimSpace(text))
 	switch {
 	case secondPhotoRequest.MatchString(text):
 		return secondPhoto

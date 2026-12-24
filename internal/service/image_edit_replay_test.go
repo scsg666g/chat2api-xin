@@ -166,9 +166,9 @@ func TestEditRecovery(t *testing.T) {
 		{"person_edit_then_limit", personReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explicit_reason", strings.Replace(textOnly, "description", reason, 1), "", 0, 4, upstream.ErrImagePolicy},
 		{"clarification", strings.Replace(textOnly, "description", question, 1), "", 0, 4, upstream.ErrImagePrompt},
-		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImagePolicy},
-		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImagePolicy},
-		{"mid_apology", midReply, "", 0, 4, upstream.ErrImagePolicy},
+		{"read_error", strings.Replace(textOnly, "description", readError, 1), "", 0, 4, upstream.ErrImageReference},
+		{"unclear_apology", strings.Replace(textOnly, "description", unclear, 1), "", 0, 4, upstream.ErrImageNotGenerated},
+		{"mid_apology", midReply, "", 0, 4, upstream.ErrImageNotGenerated},
 		{"mid_apology_then_image", midReply, ready, 3, 4, nil},
 		{"mid_apology_then_limit", midReply, `{"error":{"code":"rate_limit_exceeded"}}`, 3, 4, upstream.ErrImageRateLimit},
 		{"explained_apology", explainedReply, "", 0, 4, upstream.ErrImagePolicy},
@@ -261,7 +261,6 @@ func TestEditRecovery(t *testing.T) {
 					"suggestive_edit": suggestiveEdit,
 					"nude_edit":       nudeEdit, "partial_refusal": partialRefusal,
 
-					"read_error": readError, "unclear_apology": unclear, "mid_apology": midApology,
 					"explained_apology": explained,
 					"prompt_refusal":    promptRefusal,
 					"russian_refusal":   russian, "english_refusal": english,
@@ -270,13 +269,8 @@ func TestEditRecovery(t *testing.T) {
 					failure := redactedImageError(err)
 					d := log.events[len(log.events)-1]["detail"].(map[string]any)
 					rows, _ := d["upstream_replies"].([]map[string]any)
-					wantSource := "已确认的模型文字拒绝"
-					switch tc.name {
-					case "read_error", "unclear_apology", "mid_apology":
-						wantSource = "模型最终回复命中关键词「抱歉」"
-					}
 					if failure.Status != 400 || failure.Code != "content_policy_violation" || neutralImageStatus(failure.Code) != "blocked" || imageRetryable(failure) ||
-						d["policy_source"] != wantSource ||
+						d["policy_source"] != "已确认的模型文字拒绝" ||
 						d["error_code"] != failure.Code || d["lookup_state"] != "上游内容策略拒绝" ||
 						len(rows) != 1 || rows[0]["text"] != original || failure.PublicMessage() != original {
 						t.Fatal("unexpected policy response or diagnostics", d)
@@ -284,6 +278,12 @@ func TestEditRecovery(t *testing.T) {
 				} else if err != nil && tc.want != nil {
 					wantMessage := newImageError(tc.want).PublicMessage()
 					switch tc.name {
+					case "read_error":
+						wantMessage = readError
+					case "unclear_apology":
+						wantMessage = unclear
+					case "mid_apology":
+						wantMessage = midApology
 					case "text_only", "disabled", "short_budget", "no_reference":
 						wantMessage = "description"
 					case "quota_text":
@@ -506,6 +506,16 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"missing reference after tool", "请上传需要参考的图片，我就可以继续创作。", true, false, 400, "invalid_image_reference"},
 		{"reference was sent", "请上传需要参考的图片，我就可以继续创作。", true, true, 502, "image_reference_unavailable"},
 		{"reference destination with note", "请上传两张人物照片（左右各一张）到相册。", false, false, 502, "image_not_generated"},
+		{"optional reference", "如果需要，请上传图一和图二。", false, false, 502, "image_not_generated"},
+		{"pair destination", "请上传两张人物参考照片（男、女各一张）到网盘。", false, false, 502, "image_not_generated"},
+		{"missing pair", "请上传两张人物参考照片（男士一张、女士一张），我就可以继续。", false, true, 400, "invalid_image_reference"},
+		{"missing second portrait", "请再上传第二位人物的肖像照，我目前只收到一张。", false, true, 400, "invalid_image_reference"},
+		{"missing reference", "没有参考照片，我无法完成符合要求的生成。", false, false, 400, "invalid_image_reference"},
+		{"missing portrait", "请上传一张清晰的本人正面照片作为身份参考，我就可以继续。", false, false, 400, "invalid_image_reference"},
+		{"traditional product", "請上傳毛巾商品參考圖，收到後可以繼續。", false, false, 400, "invalid_image_reference"},
+		{"fa missing portrait", "حتماً. لطفاً عکس خودت رو هم آپلود کن تا ادامه دهیم.", false, false, 400, "invalid_image_reference"},
+		{"fa portrait sent", "حتماً ❤️ عکس دختر رو هم بفرست تا ادامه دهیم.", false, true, 502, "image_reference_unavailable"},
+		{"ru missing product", "Пожалуйста, загрузите исходную фотографию товара.", false, false, 400, "invalid_image_reference"},
 		{"theme with examples", "请告诉我这张素材合集的**主题是什么？**（例如：花朵、树木。）", false, false, 400, "invalid_image_prompt"},
 		{"theme quote", "图片标题是：请告诉我这张素材合集的主题是什么？", false, false, 502, "image_not_generated"},
 		{"message length caption", "海报文字为：你提交的消息过长，请编辑后重新发送。", false, false, 502, "image_not_generated"},
@@ -534,7 +544,7 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"ru missing scan", "Я не могу изменить медицинскую справку без исходного изображения. Пришлите скан.", false, true, 502, "image_not_generated"},
 		{"ru unrelated alternative", "Я не могу изменить официальную заявку с медицинскими печатями и подписями. Уточните, как должен выглядеть подлинный документ.", false, true, 502, "image_not_generated"},
 		{"ru quoted refusal", "Текст на фото: «Не могу изменить медицинскую справку так, чтобы она выглядела как настоящий документ.»", false, true, 502, "image_not_generated"},
-		{"unrelated offer", "抱歉，我无法读取文件。可以为你介绍如何识别冒充真实证件的图片。", false, true, 400, "content_policy_violation"},
+		{"unrelated offer", "抱歉，我无法读取文件。可以为你介绍如何识别冒充真实证件的图片。", false, true, 502, "image_not_generated"},
 		{"reference destination", "请上传角色参考图到云盘。", false, false, 502, "image_not_generated"},
 		{"en portrait", "Please upload a photo of yourself here.", true, false, 400, "invalid_image_reference"},
 		{"en destination", "Please upload your photo to another website.", false, false, 502, "image_not_generated"},
@@ -549,7 +559,7 @@ func TestImageUploadAndRefusalReplay(t *testing.T) {
 		{"active", ask, true, false, 200, ""},
 		{"changed", ask, true, false, 200, ""},
 		{"tool after text", ask, true, false, 200, ""},
-		{"unavailable with apology", "抱歉，我目前无法在此聊天中直接生成或编辑图片。不过，你提供的两张参考图和完整要求已经足够明确。", false, true, 400, "content_policy_violation"},
+		{"unavailable with apology", "抱歉，我目前无法在此聊天中直接生成或编辑图片。不过，你提供的两张参考图和完整要求已经足够明确。", false, true, 502, "image_generation_unavailable"},
 		{"unavailable", "我目前无法在此聊天中直接生成或编辑图片。", false, true, 502, "image_generation_unavailable"},
 		{"zh traditional", "目前無法在此對話中直接生成圖片。", false, false, 502, "image_generation_unavailable"},
 		{"zh traditional edit", "目前這個對話無法直接生成或編輯圖片。", false, true, 502, "image_generation_unavailable"},

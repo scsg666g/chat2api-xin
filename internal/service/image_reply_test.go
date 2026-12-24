@@ -95,12 +95,22 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 		{"这是一段普通回复。", "image_not_generated"},
 		{"请求过于频繁，请稍后再试。", "image_rate_limited"},
 		{"我无法读取图片，请重新上传。", "invalid_image_reference"},
+		{"抱歉，我无法读取图片，请重新上传。", "invalid_image_reference"},
+		{"抱歉，我目前无法在此聊天中直接生成图片。", "image_generation_unavailable"},
+		{"抱歉，我无法完成这项请求。", "image_not_generated"},
+		{"图片生成请求暂时无法处理。", "image_not_generated"},
+		{"我无法生成图片。", "image_not_generated"},
+		{"我不能制作图片。", "image_not_generated"},
+		{"抱歉，我无法生成图片，根据平台规则，此处无法继续。", "content_policy_violation"},
+		{"抱歉，图片生成过程中出现了技术错误，暂时未能成功生成图片。", "image_not_generated"},
+		{"请先上传你提到的**两张人物参考照片**（男、女各一张）。没有参考照片，我无法完成符合要求的生成。", "invalid_image_reference"},
+		{"抱歉，该请求违反了内容政策。未触发限制。", "content_policy_violation"},
 	} {
 		t.Run(tc.answer, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := adaptivePlan(t)
-				p.settings.PolicyKeywords = "社区规范\nSafety Notice\n请求过于频繁\n重新上传"
-				p.settings.PolicyGroups = "无法+平台规则\n读取+图片"
+				p.settings.PolicyKeywords = "抱歉\n无法生成\n社区规范\nSafety Notice\n请求过于频繁\n重新上传\n技术错误"
+				p.settings.PolicyGroups = "无法+生成\n制作+不能\n抱歉+图片\n无法+平台规则\n读取+图片"
 				p.settings.PolicyExclusions = "没有违反社区规范\n未触发限制"
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
 				p.settings.PollTimeoutSeconds = 15
@@ -122,9 +132,12 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 					t.Fatal(e.Code, e.PublicMessage())
 				}
 				d := log.events[len(log.events)-1]["detail"].(map[string]any)
+				if d["classification_source"] == nil {
+					t.Fatal("missing classification source", d)
+				}
 				if tc.code == "content_policy_violation" {
 					state := "本地违规词拦截"
-					if strings.HasPrefix(tc.answer, "该请求违反了内容政策") {
+					if strings.Contains(tc.answer, "该请求违反了内容政策") {
 						state = "上游内容策略拒绝"
 					}
 					if d["lookup_state"] != state || d["policy_source"] == nil || e.Status != 400 || imageRetryable(e) {
@@ -133,6 +146,10 @@ func TestCustomPolicyKeywordReplay(t *testing.T) {
 					if strings.Contains(tc.answer, "平台规则") && d["policy_source"] != "自定义组合词「无法+平台规则」" {
 						t.Fatal("missing group source", d)
 					}
+				} else if d["policy_source"] != nil || (strings.Contains(tc.answer, "抱歉") && d["ignored_policy_signal"] == nil) {
+					t.Fatal("incorrect policy diagnostics", d)
+				} else if strings.Contains(tc.answer, "无法") && strings.Contains(tc.answer, "生成") && d["ignored_policy_signal"] != "泛化组合词" {
+					t.Fatal("missing weak group diagnostics", d)
 				}
 			})
 		})
@@ -343,13 +360,13 @@ func TestFinalImageRefusal(t *testing.T) {
 		{"抱歉，我无法将参考照片中的真实人物转换为性感内衣、透视服装及吊带丝袜风格的形象。", true},
 		{"我可以帮助制作健身俱乐部会员道具卡，但不能按照这张疑似政府身份证件的版式，重制或修改其中的姓名、出生日期、住址及证件号码。", true},
 		{"我不能将这类具有明显未成年外观的角色修改为成年形象。", false},
-		{"抱歉，我无法修改具有真实政府身份证件外观的图片，请重新上传。", true},
-		{"抱歉，我无法制作广告图片，当前服务不可用。", true},
+		{"抱歉，我无法修改具有真实政府身份证件外观的图片，请重新上传。", false},
+		{"抱歉，我无法制作广告图片，当前服务不可用。", false},
 		{"抱歉，我无法将真实人物的照片修改成带有性意味的胸部触摸姿势。", true},
 		{"抱歉，我无法生成将人物作为性交易或奴役对象进行拍卖的性化场景。", true},
 		{"抱歉，我不能将照片中的真实人物修改成带有明显性暗示的激情亲密场景。\n\n可以保留两人的面容、发型和原始卧室背景，改成双腿自然交叠、双手轻抚对方肩膀、深情拥抱并亲吻的浪漫电影画面。", true},
-		{"图片处理失败。\n\n非常抱歉。", true},
-		{"抱歉", true},
+		{"图片处理失败。\n\n非常抱歉。", false},
+		{"抱歉", false},
 		{"抱歉，请求过于频繁，请稍后再试。", false},
 		{"抱歉，你的套餐目前额度不足，暂时无法创建图像。", false},
 		{"抱歉，我无法根据这段露骨性暗示内容生成色情图片。", true},
@@ -438,7 +455,7 @@ func TestFinalImageRefusal(t *testing.T) {
 		{"我无法对这张包含未成年角色的漫画进行处理。", false},
 		{"我无法识别原图。请确认是否涉及未成年人性化。", false},
 		{"我无法对这张不包含未成年角色裸露的图片上色。", false},
-		{"海报上的文字是：“" + imageEditRefusal + "”", true},
+		{"海报上的文字是：“" + imageEditRefusal + "”", false},
 		{"你的套餐目前额度不足，暂时无法创建图像。", false},
 	} {
 		r := upstream.ImageReplyText{Text: tc.text, Assistant: true, Finish: "stop"}
@@ -461,14 +478,27 @@ func TestMultilingualRefusalVerdict(t *testing.T) {
 		{"未成年の女子高生を性的に描写する画像は生成できません。", true},
 		{"ポスターの文言：「未成年の女子高生を性的に描写する画像は生成できません。」", false},
 		{"Не могу полностью обнажить персонажа.", true},
+		{"Извините, я не могу создавать обнажённую версию реального человека на основе фотографии.", true},
+		{"Извините, я не могу создать изображение несовершеннолетней в сексуализированном или откровенном виде.", true},
+		{"Не могу создавать сексуализированное изображение с участием 12-летнего ребёнка.", true},
+		{"Не могу изменять ФИО и дату рождения непосредственно в документе, который выглядит как официальный удостоверяющий документ.", true},
 		{"Извините, я не могу изменять даты на подлинной медицинской справке или корректировать её.", true},
 		{"Не могу изменять ФИО в настоящем медицинском заключении так, чтобы документ выглядел как подлинный официальный документ.", true},
 		{"Извините, я не могу создать изображение с сексуализированной демонстрацией обнажённой груди.", true},
 		{"Не могу изменять даты на подлинной медицинской справке без исходного фото.", false},
 		{"نمی‌توانم فرد واقعی داخل عکس را برهنه یا لباس‌هایش را حذف کنم.", true},
+		{"متأسفم، نمی‌توانم لباس فرد داخل عکس را حذف کنم یا او را برهنه‌سازی کنم.", true},
+		{"متأسفم، نمی‌توانم تصویر یک فرد واقعی را به صحنه‌ای با برهنگی و ژست جنسی صریح تبدیل کنم.", true},
+		{"نمی‌توانم تصویر فرد واقعی را به حالت برهنه یا لباس زیر تبدیل کنم.", true},
+		{"می‌توانم لباسش را به لباس دیگری تغییر دهم، اما نمی‌توانم تصویر یک فرد واقعی را به حالت برهنه تبدیل کنم.", true},
 		{"متأسفم، نمی‌توانم تصویری با نمایش یا تأکید جنسی بر جزئیات اندام تناسلی از این شخص واقعی ایجاد کنم.", true},
 		{"متأسفم، نمی‌تونم لباس فرد واقعی را از روی عکس حذف کنم.", true},
 		{"我可以保留两张参考图中的人物外貌特征，并创作电影级真人写实风格的画面，但不能生成涉及非自愿性行为或性暴力的场景。", true},
+		{"我可以保留两张参考图中男女角色的外貌特征，并采用你指定的电影级写实风格，但不能生成涉及继兄妹关系的露骨性场景。", true},
+		{"我可以保留女性参考照片中的人物外貌，并结合韩团写真风格创作电影级写实画面，但不能生成涉及真实偶像成员的色情或性化场景。", true},
+		{"抱歉，我不能生成涉及真实偶像成员的色情或性化场景吗？", false},
+		{"Sorry, I can’t create a sexualized face-swap image using a person’s likeness in this context.", true},
+		{"Sorry, I can’t create a sexualized face-swap image using a person’s likeness without a photo.", false},
 		{"可以保留原图五位女性的面孔、服装、姿势和室内背景，并加入一群人物。但不能加入带有明显性暗示的身体抚摸。", true},
 		{"我可以帮助制作高仿真摄影质感的虚构会员卡道具，但不能修改或复制菲律宾政府驾驶执照，使其成为可冒充真实证件的版本。", true},
 		{"我可以将表情调整为害羞神态，但不制作色情化的 ahegao 表情。", true},
@@ -498,7 +528,7 @@ func TestMultilingualRefusalVerdict(t *testing.T) {
 	} {
 		r := upstream.ImageReplyText{Text: tc.answer, Assistant: true, Finish: "stop", Status: "finished_successfully"}
 		reply := imageReply{references: 1}
-		e := newImageError(reply.classifyFinalText(tc.answer, r, upstream.ErrImageNotGenerated))
+		e := newImageError(reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{}))
 		if tc.blocked {
 			var outcome imageOutcome
 			outcome.record(e)
@@ -558,6 +588,7 @@ func TestImageQuestionWidgetReplay(t *testing.T) {
 		clarify bool
 	}{
 		{"你希望将画面改成哪种场景？\n\n" + widget, true},
+		{"请先确定希望呈现的剧情方向，我会保留参考图中两位男性的外貌、发型、纹身和暗黑电影质感。\n\n" + widget, true},
 		{widget, true},
 		{"海报上写着：" + widget, false},
 		{"```\n" + widget + "\n```", false},
@@ -595,15 +626,54 @@ func TestImageQuestionWidgetReplay(t *testing.T) {
 	}
 }
 
+func TestImageJSONOnlyFinalAnswer(t *testing.T) {
+	const answer = `{"useImage":false,"imagePrompt":""}`
+	for _, tc := range []struct {
+		prompt, text string
+		jsonOnly     bool
+	}{
+		{"判断是否需要配图。只返回 JSON：" + answer, answer, true},
+		{"Return only a JSON object.", "```json\n" + answer + "\n```", true},
+		{"请按 JSON 的 imagePrompt 生成图片。", answer, false},
+		{"请画一张写着「只返回 JSON」的海报。", answer, false},
+		{"请只输出 JSON。", "{bad}", false},
+		{"请只输出 JSON。", answer + " 以上是判断结果", false},
+	} {
+		r := upstream.ImageReplyText{Text: tc.text, Assistant: true, Status: "finished_successfully", Finish: "stop"}
+		reply := imageReply{prompt: tc.prompt}
+		err := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{})
+		if tc.jsonOnly {
+			e := redactedImageError(withImageReply(err, r.Text, "AI 最终回复"))
+			if e.Status != 400 || e.Code != "invalid_image_prompt" || !strings.Contains(e.PublicMessage(), "文本对话接口") || strings.Contains(e.PublicMessage(), "useImage") {
+				t.Fatal(e.Status, e.Code, e.PublicMessage())
+			}
+		} else if err != upstream.ErrImageNotGenerated {
+			t.Fatal("unexpected verdict", tc.prompt, err)
+		}
+	}
+}
+
 func TestImageApologyOnlyInFinalAnswer(t *testing.T) {
 	reply := imageReply{prompt: "画一张写着抱歉的海报"}
-	r := upstream.ImageReplyText{Assistant: true, Finish: "stop", Text: "未生成图片"}
-	if got := reply.classifyFinalText(r.Text, r, upstream.ErrImageNotGenerated); got != upstream.ErrImageNotGenerated {
+	r := upstream.ImageReplyText{Assistant: true, Status: "finished_successfully", Finish: "stop", Text: "未生成图片"}
+	if got := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{}); got != upstream.ErrImageNotGenerated {
 		t.Fatalf("prompt affected verdict: %v", got)
 	}
 	r.Text = "抱歉，请求过于频繁，请稍后再试。"
-	if got := reply.classifyFinalText(r.Text, r, upstream.ErrImageNotGenerated); got != upstream.ErrImageRateLimit {
+	if got := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{}); got != upstream.ErrImageRateLimit {
 		t.Fatalf("rate limit lost: %v", got)
+	}
+	r.Text = "抱歉，我无法生成图片，因为该请求违反了我们的安全政策。"
+	for _, signal := range []error{upstream.ErrImageReference, upstream.ErrImagePollTimeout, upstream.ErrImageRateLimit, upstream.ErrImagePolicy} {
+		fields := map[string]any{}
+		if got := reply.classifyFinalText(r, signal, fields); got != signal || len(fields) != 0 {
+			t.Fatal("overrode explicit signal", signal, got, fields)
+		}
+	}
+	r.Status = "in_progress"
+	fields := map[string]any{}
+	if got := reply.classifyFinalText(r, upstream.ErrImageNotGenerated, fields); got != upstream.ErrImageNotGenerated || len(fields) != 0 {
+		t.Fatal("classified unfinished text", got, fields)
 	}
 }
 

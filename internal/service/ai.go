@@ -354,20 +354,17 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		} else {
 			var stream chatgpt.ImageReplyText
 			var failure *chatgpt.CodexImageError
+			fields := map[string]any{"position": index, "generation_round": retry.number + 1}
 			reply := imageReply{prompt: request.Prompt, references: len(request.Images), rules: p.policyRules()}
 			if errors.As(err, &failure) {
 				stream = chatgpt.ImageReplyText{Text: failure.Message, IsError: !failure.Assistant, Assistant: failure.Assistant}
 				if failure.Assistant {
 					stream.Finish, stream.Status = "stop", "finished_successfully"
-					signal := reply.classifyFinalText(failure.Message, stream, failure.Signal)
+					signal := reply.classifyFinalText(stream, failure.Signal, fields)
 					err = withImageReply(signal, failure.Message, "AI 最终回复")
 				} else {
 					err = withBusinessReply(failure.Signal, failure.Message)
 				}
-			}
-			fields := map[string]any{"position": index, "generation_round": retry.number + 1}
-			if stream.Assistant && errors.Is(err, chatgpt.ErrImagePolicy) {
-				reply.logPolicySource(fields, stream)
 			}
 			p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
 			err = classifyImageFileLimit(err, len(request.Images), fields)

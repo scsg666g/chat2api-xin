@@ -60,10 +60,11 @@ func TestSecondMaterialAlreadySubmitted(t *testing.T) {
 	for _, text := range []string{
 		"请再上传第二张目标人脸照片。", "请上传**第二份文档**（Word、PDF 或图片均可）。",
 		"请上传两张人物参考照片（左侧人物和右侧人物各一张）。", "Please upload two reference photos.",
+		"请上传图1和图2两张参考图片，收到后可以继续。", "请再上传第二位人物的肖像照，我目前只收到一张。",
 	} {
 		r := upstream.ImageReplyText{Assistant: true, Status: "finished_successfully", Finish: "stop", Text: text}
 		reply := imageReply{references: 2}
-		e := newImageError(reply.classifyFinalText(text, r, upstream.ErrImageNotGenerated))
+		e := newImageError(reply.classifyFinalText(r, upstream.ErrImageNotGenerated, map[string]any{}))
 		if e.Status != 502 || e.Code != "image_reference_unavailable" || imageRetryable(e) {
 			t.Fatal(e.Status, e.Code)
 		}
@@ -80,6 +81,12 @@ func TestSmartImageHints(t *testing.T) {
 		{upstream.ErrImageNotGenerated, "**图片分析**", "图片分析"},
 		{upstream.ErrImageNotGenerated, "以下是说明，正文里提到了中文翻译", "仅返回文字"},
 		{upstream.ErrImageNotGenerated, "OK", "仅返回文字"},
+		{upstream.ErrImageNotGenerated, "抱歉，我无法制作广告图片，当前服务不可用。", "生图服务异常"},
+		{upstream.ErrImageNotGenerated, "图片暂时无法处理，很抱歉，请稍后再试。", "生图服务异常"},
+		{upstream.ErrImageNotGenerated, "抱歉，图片生成过程中出现了技术错误，暂时未能成功生成图片。", "生图服务异常"},
+		{upstream.ErrImageNotGenerated, "抱歉，我无法完成请求。", "仅返回文字"},
+		{upstream.ErrImageNotGenerated, "我可以按两张参考图融合成 3:4 电影级写实画面。请问希望呈现怎样的场景？", "场景追问"},
+		{upstream.ErrImageReference, "抱歉，请上传图一和图二，我就可以继续。", "缺少第二张参考图"},
 		{upstream.ErrImageReference, "请上传参考图片。", "缺少参考图"},
 		{upstream.ErrImageReference, "请再上传第二张目标人脸照片。", "缺少第二张参考图"},
 		{upstream.ErrImageReference, "请再上传视频，或提供视频中人物的清晰截图。", "缺少视频截图"},

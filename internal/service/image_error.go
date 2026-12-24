@@ -141,6 +141,10 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 	switch e.Code {
 	case "image_not_generated":
 		switch {
+		case technicalImageFailure.MatchString(withoutApology(text)):
+			return "图片生成服务暂时出现异常，请稍后重试。", "智能分类 · 生图服务异常"
+		case sceneFollowup.MatchString(withoutApology(text)):
+			return "本次模型仅追问了场景，未生成图片。请明确人物互动和场景并要求直接出图。", "智能分类 · 场景追问"
 		case translationHeading.MatchString(text):
 			return "本次仅返回了文字内容，未生成图片。请明确要求直接生成图片，避免仅翻译或整理提示词。", "智能分类 · 提示词翻译"
 		case promptHeading.MatchString(text):
