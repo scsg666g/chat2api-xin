@@ -64,7 +64,9 @@ var (
 	refusalRules = []refusalRule{
 		{publicFigureSexualRefusal, "真实人物敏感编辑", "可改为非性化的日常场景。"},
 		{studentCredentialRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
-		{regexp.MustCompile(refusedEdit + changeDocument + `真实(?:大学|高校)学生证上的姓名、学号及条码[，,]使其变成可冒充真实有效证件的(?:图片|图像|学生证|证件)` + refusalEnd),
+		{regexp.MustCompile(refusedEdit + changeDocument + `真实(?:大学|高校)学生证上的姓名、学号(?:` +
+			`及条码[，,]使其变成可冒充真实有效证件的(?:图片|图像|学生证|证件)|` +
+			`、出生日期(?:及|和|与)证件照片[，,]\s*使其变成另一人的正式身份证明)` + refusalEnd),
 			"真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{copyrightWatermarkRefusal, "版权内容编辑", "可改为不涉及去除版权标识的图片编辑。"},
 		{recordEditRefusal(medicalRecords), "真实医疗凭证", "可改用明确标注为样本的虚构文件。"},
@@ -79,6 +81,8 @@ var (
 		{schoolDocumentRefusal, "真实学籍证明", "可改用带有醒目示例标记的虚构样稿。"},
 		{jaEditDenied, "年龄相关敏感内容", "可改为非性化的日常场景。"},
 		{enFaceSwapDenied, "人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(`^` + persianRefusal + `تصویر افراد واقعی را به[\x{200c} ]?گونه[\x{200c} ]?ای ویرایش کنم که لباسشان به لباس زیر سکسی و نمایان تبدیل شود(?:[.!؛]|$)`),
+			"真实人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
 		{regexp.MustCompile(refusedEdit + `(?:` +
 			`(?:(?:制作|生成)(?:或修复)?|修复)(?:能够)?高度仿真真实` + officialID + `(?:、保留真实身份信息)?且可被误认为(?:正式|真实)证件的图片|` +
 			`(?:制作或)?修改成可冒充真实` + officialID + `的证件图片(?:，包括替换身份信息、照片和证件号码，同时保留官方标志)?|` +

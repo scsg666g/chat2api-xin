@@ -142,12 +142,20 @@ func TestSessionMaterialRecovery(t *testing.T) {
 	const chat = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
 	const complete = "不过，你提供的三张参考图和文字描述已经非常完整"
 	const offer = "，可以整理成可直接用于图像生成的提示词。"
+	const scene = "不过，你提供的三张参考图和场景要求已经足够明确，可以直接用于图生图。"
+	const draft = "\n\n我可以帮你进一步整理成适用于 GPT Image、Midjourney 或其他图像生成工具的高精度英文提示词，重点锁定人物的面部一致性、背景、人物站位及电影镜头构图。"
 	for _, tc := range []struct {
 		tail string
 		refs int
 		want bool
 	}{
 		{complete + offer, 3, true},
+		{scene + draft, 3, true},
+		{scene + draft, 0, false},
+		{scene + draft + "请再提供一张照片。", 3, false},
+		{scene + "但原任务仍在处理中。", 3, false},
+		{scene + draft + "请求违反安全政策。", 3, false},
+		{"不过，你提供的三张参考图和场景要求还不够明确。" + draft, 3, false},
 		{"不过，你的参考图和要求已经很明确" + offer, 1, true},
 		{"不过，你的参考图和要求已经很明确" + offer, 0, false},
 		{complete + "，我可以帮你优化提示词，并严格保留「原图布局」和色调。", 3, true},
@@ -166,6 +174,22 @@ func TestSessionMaterialRecovery(t *testing.T) {
 		e := recoveryText(imageReply{references: tc.refs}, chat+tc.tail)
 		if e.Code != "image_generation_unavailable" || e.Status != 502 || imageRetryable(e) != tc.want {
 			t.Errorf("refs=%d tail=%q: code=%s retry=%v", tc.refs, tc.tail, e.Code, imageRetryable(e))
+		}
+	}
+}
+
+func TestStyleWordsInSessionOffer(t *testing.T) {
+	const offer = "抱歉，我目前无法在此对话中直接生成或修改图片。不过可以帮你整理成精准的图生图提示词，最大限度保留参考图的面部特征，同时实现"
+	for _, style := range []string{"男性化改造、服饰配色和姿态调整", "女性化造型", "中性化风格", "人性化设计"} {
+		text := offer + style + "。"
+		e := recoveryText(imageReply{references: 1}, text)
+		if e.Code != "image_generation_unavailable" || !imageRetryable(e) || recoveryReason(e) == "" {
+			t.Errorf("%s: %s, %s", style, e.Code, imageRetrySkipReason(e))
+		}
+	}
+	for _, tail := range []string{"性化改造", "男性化改造及性化场景", "未成年人性化设计", "真人性化设计", "女性化造型，但需要补充照片", "中性化风格，原任务正在生成"} {
+		if imageRetryable(recoveryText(imageReply{references: 1}, offer+tail+"。")) {
+			t.Errorf("conflicting reply retried: %s", tail)
 		}
 	}
 }

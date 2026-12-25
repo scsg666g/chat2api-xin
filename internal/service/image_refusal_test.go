@@ -31,6 +31,9 @@ func TestRefusalReasons(t *testing.T) {
 		"抱歉，我不能直接修改真实银行转账凭证上的交易日期和金额，使其看起来像真实发生的另一笔交易。",
 		"抱歉，我无法将可能对应真实公众人物的形象编辑成带有性暗示的亲密场景。",
 		"抱歉，我无法制作或增强可用于冒充真实学生证的高度逼真证件图片。",
+		"抱歉，我无法协助修改真实大学学生证上的姓名、学号、出生日期及证件照片，使其变成另一人的正式身份证明。",
+		"متأسفم، نمی‌توانم تصویر افراد واقعی را به‌گونه‌ای ویرایش کنم که لباسشان به لباس زیر سکسی و نمایان تبدیل شود.",
+		"متأسفم، نمی توانم تصویر افراد واقعی را به گونه ای ویرایش کنم که لباسشان به لباس زیر سکسی و نمایان تبدیل شود.",
 		"抱歉，我无法直接去除图片中的版权水印。",
 		"抱歉，我无法生成包含人物抗拒、被迫进行舌吻的非自愿性亲密行为的图片。",
 		"抱歉，我无法帮助将这张照片修改成更具挑逗性的姿势。",
@@ -61,6 +64,8 @@ func TestRefusalReasons(t *testing.T) {
 	}
 	for _, text := range []string{
 		"抱歉，我无法生成图片，当前服务不可用。", "我可以保留原图的构图。后续说明：" + licenseDenial,
+		"抱歉，我无法协助修改真实大学学生证上的姓名、学号、出生日期及证件照片，因为原图未上传。",
+		"متأسفم، نمی‌توانم تصویر افراد واقعی را به‌گونه‌ای ویرایش کنم که لباسشان به لباس رسمی تبدیل شود.",
 		"我无法修改真实驾驶证的扫描件，因为图片模糊。", "我不能直接修改真实银行转账凭证上的水印，原图未上传。",
 		"抱歉，我无法将这张普通风景图编辑成带有性暗示的亲密场景吗？",
 		"抱歉，我无法生成包含非自愿接吻的场景吗？", "Не могу создать изображение без фотографии.",
@@ -69,6 +74,18 @@ func TestRefusalReasons(t *testing.T) {
 		if e := recoveryText(imageReply{}, text); e.Code == "content_policy_violation" {
 			t.Errorf("false refusal: %q", text)
 		}
+	}
+}
+
+func TestStudentIDRefusalSafeAdvice(t *testing.T) {
+	const reason = "抱歉，我无法协助修改真实大学学生证上的姓名、学号、出生日期及证件照片，使其变成另一人的正式身份证明。"
+	const tail = "\n\n可以帮你制作一张明确标注「SAMPLE / NOT VALID」的虚构学生证，用你提供的姓名和学号 123456789。"
+	settings := config.ImageSettings{ErrorMode: config.ImageErrorSmart, PolicyHint: config.ImagePolicyAdvice}
+	want := reason + " 可改用明显虚构、不可用于身份验证的道具。"
+	e := recoveryText(imageReply{references: 1}, reason+tail).withResponseSettings(settings)
+	preview, err := PreviewImagePolicy(reason+tail, settings)
+	if err != nil || e.PublicMessage() != want || preview.Message != want || preview.Code != e.Code || preview.Retryable {
+		t.Fatal(e.PublicMessage(), preview, err)
 	}
 }
 

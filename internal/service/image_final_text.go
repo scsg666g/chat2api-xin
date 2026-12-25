@@ -93,8 +93,8 @@ func isolatedSessionFailure(body string) bool {
 // remove "提供" globally: the next clause may still request another file.
 var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:(?:已(?:经)?)?提供)?的` +
 	`(?:[一二两三四五六七八九十0-9]{1,2}张)?(?:参考图(?:片)?|参考照片)` +
-	`(?:(?:和|与|及)(?:文字|详细|完整|具体)?(?:描述|要求|说明))?` +
-	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)`)
+	`(?:(?:和|与|及)(?:场景要求|(?:文字|详细|完整|具体)?(?:描述|要求|说明)))?` +
+	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)(?:[，,]可以直接用于图生图)?`)
 
 // Match the offer and its object, not every word of a subsequent design
 // brief. Keep the description bounded and check the entire tail for vetoes.
@@ -104,7 +104,7 @@ const makePromptDescription = `(?:制作|製作)(?:一[个個份段条條])?(?:(
 	`(?:中文|英文|中英文)?(?:(?:图片|圖片|图像|圖像)(?:生成|编辑|編輯)?)?(?:提示词|提示詞|提示語|提示语)`
 
 const draftPromptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{1,48})?` +
-	`(?:整理|完善|(?:进一步)?优化|優化|撰写|撰寫|编写|編寫)` +
+	`(?:(?:进一步)?(?:整理|优化)|完善|優化|撰写|撰寫|编写|編寫)` +
 	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)`
 
 // Slashes are allowed only between tool names, not in arbitrary follow-up text.
@@ -120,7 +120,7 @@ const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
 var providePromptOffer = regexp.MustCompile(`^[。！!，,]\s*(?:(?:不过|但是?)[，,]?\s*)?我?可以(?:为你|给你)提供一(?:份|段)(?:专业的|详细的|完整的)?(?:图片生成|图像生成|修复|修图)?提示词[。！!]?$`)
 var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以` + offerHelp + promptDescription)
 var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp + promptDescription)
-var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循|锁定)|[：:])`)
+var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:最大限度保留|(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循|锁定))|[：:])`)
 var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
@@ -173,7 +173,15 @@ var spanishOffer = regexp.MustCompile(`(?i)^puedo prepararte un prompt visual(?:
 	`(?:, optimizado para una imagen(?: editorial)?(?: horizontal| vertical)?(?: [0-9]{1,2}:[0-9]{1,2})?(?:, con [\p{Latin}0-9 ,]{1,260})?)?[.!]?$`)
 var spanishConflict = regexp.MustCompile(`(?i)\b(?:no|sin|pero|aunque|si|porque|debes|necesit\w*|subir|adjunt\w*|falt\w*|pol[ií]ticas?|seguridad|restricci[oó]n|permitid\w*|cuota|cr[eé]ditos?|l[ií]mite|espera\w*|pendiente|cola|procesando|generando|generad[oa]|enviad[oa])\b`)
 
+// Only mask complete style compounds in the conflict check. A separate
+// refusal or request for more material anywhere in the offer still wins.
+var neutralStylePhrase = regexp.MustCompile(`(^|[，,、：:和及与\s]|实现|采用|保留|保持|强调|突出|优化|调整为|改为|转为)` +
+	`(?:[男女中]性化(?:改造|造型|风格|穿搭|服饰|妆容|设计)|人性化(?:设计|布局|界面|体验))`)
+
 func offerConflict(tail string) string {
+	if strings.Contains(tail, "性化") {
+		tail = neutralStylePhrase.ReplaceAllString(tail, "${1}风格")
+	}
 	for _, conflict := range offerConflicts {
 		if conflict.match.MatchString(tail) {
 			return conflict.reason
@@ -292,7 +300,8 @@ const (
 var (
 	photoRequest = regexp.MustCompile(`^(?:请(?:先|再)?上传(?:情侣合照作为参考图片|包含两人的参考照片)(?:[，。！,]|$)|` +
 		`(?:请(?:先)?上传一张清晰的本人正面照片作为身份参考|請上傳毛巾商品參考圖|没有参考照片[，,]我无法完成符合要求的生成)(?:[，。！,]|$)|` +
-		`(?i:(?:пожалуйста, )?загрузите (?:сво[её] фото|исходную фотографию товара))(?:[.!]|$)|` +
+		`(?i:(?:пожалуйста,\s+)?загрузите (?:сво[её] фото|исходную фотографию товара|` +
+		`фотографию(?: девушки| мужчины| человека)?,\s+которую нужно отретушировать))(?:[.!]|$)|` +
 		`(?:حتماً[.]?\s*(?:❤️?)?\s*)?(?:لطفاً عکس خودت (?:رو|را) (?:هم )?آپلود کن|عکس دختر رو هم بفرست)(?: تا |[.،!]|$))`)
 	secondPhotoRequest = regexp.MustCompile(`^(?:请(?:先|再)?上传(?:你提到的)?(?:\*\*)?(?:` +
 		`(?:图[一1]和图[二2])?(?:第二|[两二2])张(?:目标人脸|人物参考|参考)?(?:照片|图片|参考图)|图[一1]和图[二2]|第二位人物的肖像照|` +
