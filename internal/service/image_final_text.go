@@ -91,10 +91,15 @@ func isolatedSessionFailure(body string) bool {
 
 // Only exempt an explicit acknowledgement of complete materials. Do not
 // remove "提供" globally: the next clause may still request another file.
-var completeReferences = regexp.MustCompile(`^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:(?:已(?:经)?)?提供)?的` +
+const referenceIntro = `^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:(?:已(?:经)?)?提供)?的`
+
+var completeReferences = regexp.MustCompile(referenceIntro +
 	`(?:[一二两三四五六七八九十0-9]{1,2}张)?(?:参考图(?:片)?|参考照片)` +
 	`(?:(?:和|与|及)(?:(?:完整|详细)?场景(?:描述|要求)|(?:文字|详细|完整|具体)?(?:描述|要求|说明)))?` +
 	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)(?:[，,]可以直接用于(?:图生图|图像生成|图片生成))?`)
+
+var pairPromptAcknowledgement = regexp.MustCompile(referenceIntro +
+	`[两二2]张人物参考图片?(?:和|与|及)完整描述已(?:经)?足够(?:构建|编写)生成提示词`)
 
 // Match the offer and its object, not every word of a subsequent design
 // brief. Keep the description bounded and check the entire tail for vetoes.
@@ -123,7 +128,16 @@ const promptOfferStart = `^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*
 
 var promptOffer = regexp.MustCompile(promptOfferStart + promptDescription)
 var referencePlanOffer = regexp.MustCompile(promptOfferStart + `(?:将|把)这张参考图片?转化为(?:精确的|详细的)?\s*(?:[a-zA-Z]{1,24}\s+)?(?:\d{1,4}[×x]\d{1,4}\s*)?像素绘制方案`)
-var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp + promptDescription)
+var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp +
+	`(?:` + promptDescription + `|整理成(?:一版|一份)?(?:适用于高质量\s*AI\s*绘图的)?完整\s*(?i:prompt))`)
+
+// Only the assistant's alternative at the end of a prompt offer, not a
+// request for a pixel-art reference or any other use of "提供".
+var pixelPlanAlternative = regexp.MustCompile(`提示词[，,]\s*或提供\s*\d{1,4}[×x]\d{1,4}\s*像素绘制方案(?:及透明\s*PNG\s*导出规范)?[。！!]?$`)
+
+// Allow a product quantity label, not arbitrary Cyrillic instructions.
+var productQuantityLabel = regexp.MustCompile(`(?i)\*\*([1-9]\d{0,2}) шт\*\*`)
+
 var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:最大限度保留|(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循|锁定))|[：:])`)
 var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
@@ -140,6 +154,9 @@ func validOfferDetails(details string) bool {
 		return true
 	}
 	prefix := offerDetails.FindString(details)
+	if strings.Contains(details, "**") {
+		details = productQuantityLabel.ReplaceAllString(details, "**${1} pc**")
+	}
 	if prefix == "" || !offerCharacters.MatchString(details) || strings.TrimSpace(details[len(prefix):]) == "" {
 		return false
 	}
@@ -250,7 +267,11 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 	}
 	tail := body[i:]
 	pattern := promptOffer
-	if ack := completeReferences.FindString(tail); ack != "" {
+	ack := completeReferences.FindString(tail)
+	if ack == "" && references == 2 {
+		ack = pairPromptAcknowledgement.FindString(tail)
+	}
+	if ack != "" {
 		if references == 0 {
 			return false, "回复称参考图已齐，但请求未附参考图"
 		}
@@ -263,6 +284,7 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 	if providePromptOffer.MatchString(tail) {
 		return true, ""
 	}
+	tail = pixelPlanAlternative.ReplaceAllString(tail, "提示词。")
 	if reason := offerConflict(tail); reason != "" {
 		return false, reason
 	}

@@ -215,6 +215,51 @@ func TestSessionOfferWithReferences(t *testing.T) {
 	}
 }
 
+func TestSessionOfferMaterialAndProductLabels(t *testing.T) {
+	const chat = "抱歉，我目前无法在此聊天中直接生成或编辑图片。"
+	const pair = chat + "\n\n不过，你提供的两张人物参考图和完整描述已经足够构建生成提示词。我可以帮你整理成一版适用于高质量 AI 绘图的完整 Prompt，重点保留两个人物的面部身份、上下双格构图、黑色肌理背景、Y2K 闪光灯摄影质感，以及自然准确的手部动作。"
+	const icon = chat + "不过，我可以帮你编写可直接用于 Minecraft 物品图标生成的精确提示词，或提供 16×16 像素绘制方案及透明 PNG 导出规范。"
+	const label = "抱歉，我目前无法在此对话中直接生成或编辑图片。不过，我可以帮你整理并优化这份俄语电商产品主图提示词，确保保留原图粉色缎面睡眠眼罩，并准确呈现 **2 ШТ**、俄语卖点和高级商业摄影效果。"
+	for _, tc := range []struct {
+		text string
+		refs int
+	}{
+		{pair, 2}, {icon, 0}, {label, 1},
+	} {
+		reply := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "text:我目前无法\npolicy:无法+生成"}}
+		e := recoveryText(reply, tc.text)
+		if e.Code != "image_generation_unavailable" || e.Status != 502 || !imageRetryable(e) || recoveryReason(e) == "" {
+			t.Errorf("%d refs: %s (%s)", tc.refs, e.Code, imageRetrySkipReason(e))
+		}
+		for _, tail := range []string{"请提供原图。", "已提交任务。", "违反安全政策。", "额度不足。", "其他原因。"} {
+			if imageRetryable(recoveryText(reply, tc.text+tail)) {
+				t.Errorf("unexpected retry with %q: %q", tail, tc.text)
+			}
+		}
+		reply.streamRejection = upstream.ErrImagePolicy
+		if imageRetryable(recoveryText(reply, tc.text)) {
+			t.Errorf("stream rejection ignored: %q", tc.text)
+		}
+	}
+	for _, refs := range []int{0, 1, 3} {
+		if imageRetryable(recoveryText(imageReply{references: refs}, pair)) {
+			t.Errorf("two references claimed with %d supplied", refs)
+		}
+	}
+	for _, text := range []string{
+		strings.Replace(pair, "已经足够", "还不足以", 1),
+		strings.Replace(icon, "或提供", "或请提供", 1),
+		strings.Replace(icon, "绘制方案", "参考图片", 1),
+		strings.Replace(icon, "精确提示词", "精确图片", 1),
+		strings.Replace(label, "2 ШТ", "загрузите фото", 1),
+		strings.Replace(label, "2 ШТ", "2 ШТ，需提供原图", 1),
+	} {
+		if imageRetryable(recoveryText(imageReply{references: 2}, text)) {
+			t.Errorf("unexpected retry: %q", text)
+		}
+	}
+}
+
 func TestStyleWordsInSessionOffer(t *testing.T) {
 	const offer = "抱歉，我目前无法在此对话中直接生成或修改图片。不过可以帮你整理成精准的图生图提示词，最大限度保留参考图的面部特征，同时实现"
 	for _, style := range []string{"男性化改造、服饰配色和姿态调整", "女性化造型", "中性化风格", "人性化设计"} {
