@@ -76,6 +76,7 @@ type ImageError struct {
 	responseMode    string
 	responseLimit   int
 	policyHint      string
+	modelReply      bool
 	inputHint       string // Only set by local validation, never from a remote response.
 	Err             error
 	Status          int

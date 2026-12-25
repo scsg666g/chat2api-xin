@@ -79,7 +79,8 @@ func (e *ImageError) PublicMessage() string {
 }
 
 func (e ImageError) withResponseSettings(s config.ImageSettings) *ImageError {
-	e.responseMode, e.responseLimit, e.policyHint = s.ErrorMode, s.ErrorMaxChars, s.PolicyHint
+	e.responseMode, e.responseLimit = s.ErrorMode, s.ErrorMaxChars
+	e.policyHint, e.modelReply = s.PolicyHint, s.ModelExplanation
 	return &e
 }
 
@@ -129,13 +130,15 @@ func (e *ImageError) responseHint() (string, string) {
 	if e.responseMode == config.ImageErrorRedacted {
 		return reply.message, reply.source
 	}
-	if e.Code == "content_policy_violation" && (e.policyHint == config.ImagePolicyReason || e.policyHint == config.ImagePolicyAdvice) &&
-		(reply.source == "AI 最终回复" || reply.source == "AI 流式回复") {
-		if sentence, _, advice := matchImageRefusal(reply.message); sentence != "" {
-			if e.policyHint == config.ImagePolicyAdvice {
-				return sentence + " " + advice, reply.source + " · 拒绝原因与建议"
+	if reply.source == "AI 最终回复" || reply.source == "AI 流式回复" {
+		if e.Code == "content_policy_violation" {
+			if message, label := policyExplanation(reply.message, e.policyHint); message != "" {
+				return message, reply.source + " · " + label
 			}
-			return sentence, reply.source + " · 拒绝原因"
+		} else if e.modelReply {
+			if message := modelFailureExplanation(e, reply.message); message != "" {
+				return message, reply.source + " · 失败说明"
+			}
 		}
 	}
 	return e.classifiedHint(reply.message)
@@ -170,7 +173,7 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 		case analysisHeading.MatchString(text):
 			return "本次仅返回了图片分析结果，未生成新图片。请明确说明需要生成或修改的内容。", "智能分类 · 图片分析"
 		default:
-			return "模型仅返回了文字，未生成图片，也未提供明确的失败原因。", "智能分类 · 仅返回文字"
+			return "模型只返回了文字，未生成图片。", "智能分类 · 仅返回文字"
 		}
 	case "invalid_image_reference":
 		switch requestedMaterial(text) {

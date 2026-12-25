@@ -143,7 +143,7 @@ const (
 	ImagePolicyStandard       = "standard"
 	ImagePolicyReason         = "reason"
 	ImagePolicyAdvice         = "advice"
-	DefaultImageErrorMaxChars = 150
+	DefaultImageErrorMaxChars = 300
 )
 
 type ImageSettings struct {
@@ -181,6 +181,7 @@ type ImageSettings struct {
 	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
 	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
 	ErrorMode              string       `yaml:"error_mode" json:"error_mode"`
+	ModelExplanation       bool         `yaml:"model_explanation" json:"model_explanation"`
 	PolicyHint             string       `yaml:"policy_hint" json:"policy_hint"`
 	ErrorMaxChars          int          `yaml:"error_max_chars" json:"error_max_chars"`
 	LogReplies             bool         `yaml:"log_replies" json:"log_replies"`
@@ -235,7 +236,8 @@ func Load(path string) (*Config, error) {
 		DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{},
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
-			ErrorMode: ImageErrorSmart, PolicyHint: ImagePolicyReason, ErrorMaxChars: DefaultImageErrorMaxChars, LogReplies: true,
+			ErrorMode: ImageErrorSmart, PolicyHint: ImagePolicyAdvice, ModelExplanation: true,
+			ErrorMaxChars: DefaultImageErrorMaxChars, LogReplies: true,
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
 			AdaptivePoll: true, ActivePollExtend: 15, Async4QuickConfirm: true,
 			PollRecheck: true, RecheckWait: 3, SharedRetries: true,
@@ -505,6 +507,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_policy_keywords":         "policy_keywords",
 		"image_policy_groups":           "policy_groups",
 		"image_policy_exclusions":       "policy_exclusions",
+		"image_model_explanation":       "model_explanation",
 		"image_policy_hint":             "policy_hint",
 		"image_error_mode":              "error_mode",
 		"image_error_max_chars":         "error_max_chars",
@@ -530,9 +533,9 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：调用者提示长度须为整数", ErrImageSchedule)
 				}
-			case "log_replies":
+			case "log_replies", "model_explanation":
 				if _, ok := value.(bool); !ok {
-					return nil, fmt.Errorf("%w：请选择是否保留模型回复", ErrImageSchedule)
+					return nil, fmt.Errorf("%w：模型回复开关必须为布尔值", ErrImageSchedule)
 				}
 			case "policy_keywords", "policy_groups", "policy_exclusions":
 				rawWords, ok := value.(string)
@@ -701,6 +704,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_keywords"] = c.Image.PolicyKeywords
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
+	result["image_model_explanation"] = c.Image.ModelExplanation
 	result["image_policy_hint"] = c.Image.PolicyHint
 	result["image_error_mode"] = c.Image.ErrorMode
 	result["image_error_max_chars"] = c.Image.ErrorMaxChars

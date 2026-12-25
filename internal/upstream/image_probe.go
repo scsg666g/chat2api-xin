@@ -15,7 +15,7 @@ import (
 // an unfinished tool message or an unknown status as proof of rejection.
 var (
 	ErrImagePolicy         = errors.New("图片请求被上游内容策略拒绝，请调整提示词或参考图片")
-	ErrImageNotGenerated   = errors.New("上游仅返回文字，未生成图片，请明确描述需要生成的图片")
+	ErrImageNotGenerated   = errors.New("上游仅返回文字，未生成图片")
 	ErrImageReference      = errors.New("参考图片无效，请检查格式或重新上传")
 	ErrImagePrompt         = errors.New("图片提示词无效，请检查描述")
 	ErrImageCapability     = errors.New("当前模型不支持请求的图片能力")

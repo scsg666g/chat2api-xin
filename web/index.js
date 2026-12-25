@@ -4011,7 +4011,7 @@ Alpine.data("logs", () => {
       const replies = sameFailure ? attempt.upstream_replies || [] : [];
       const model = replies.find(r => r.role === "assistant" && !r.partial && r.status === "finished_successfully" &&
         (!r.finish || ["stop", "content_filter"].includes(r.finish)) &&
-        (d.message_source !== "AI 流式回复" || r.source === "流式回复"));
+        (!d.message_source?.startsWith("AI 流式回复") || r.source === "流式回复"));
       return {
         reason: d.error || imageReasons[d.error_code] || d.error_code,
         source: d.message_source, message: d.public_message, loggingDisabled: sameFailure && attempt.reply_logging_disabled,
@@ -4081,7 +4081,7 @@ const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt", "image_generation_prompt", "image_edit_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
   { key: "image", label: "图片生成", fields: IMAGE_SECTIONS.flatMap(section => section.fields) },
-  { key: "errors", label: "错误响应", fields: ["image_error_mode", "image_policy_hint", "image_error_max_chars", "image_log_replies"] },
+  { key: "errors", label: "错误响应", fields: ["image_error_mode", "image_model_explanation", "image_policy_hint", "image_error_max_chars", "image_log_replies"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },

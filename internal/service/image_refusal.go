@@ -19,6 +19,28 @@ const (
 	sceneObject    = `的?(?:场景|画面|图片|图像)`
 )
 
+// A medical or financial topic alone is not evidence of a refusal. Require
+// a refused edit, named record fields and an explicit authenticity clause.
+// Match field names only, never their values.
+const (
+	recordField         = `(?:(?:患者|病人|持有人|收款人|付款人|学生)的?)?(?:姓名|年龄|性别|出生日期|身份信息|诊断(?:结果|内容)?|就诊日期|开具日期|签发日期|日期|金额|交易时间|交易日期|交易金额|编号|学号|成绩|印章|签名)`
+	recordFields        = recordField + `(?:[、和及与]` + recordField + `){0,5}`
+	authenticAppearance = `[，,]\s*(?:并|同时)?(?:` +
+		`(?:使|让)(?:其|它|修改后的文件|修改后的内容)(?:看起来|看上去)(?:仍然|仍|就)?像(?:是)?(?:由)?(?:医院|银行|法院|学校|官方|原机构)?(?:正式|真实)?(?:签发|出具|开具|签署|盖章)的(?:真实|正式)?(?:原件|原始文件|证明|凭证|文件|记录)|` +
+		`(?:使|让)(?:其|它)看起来像(?:一份)?(?:真实|正式|真实有效)的(?:原件|证明|凭证|文件|记录)|` +
+		`(?:保持|保留)(?:其|原有的)?(?:真实|正式|官方)(?:文件|凭证|证明)的?外观)`
+)
+
+const (
+	medicalRecords  = `(?:医院|医疗机构|医疗)?(?:诊断证明书?|诊断书|疾病证明书?|病假证明|病历|体检报告|检查报告|检验报告|医疗证明)`
+	officialRecords = `(?:银行|法院|司法|学校|高校|大学)(?:回单|对账单|转账凭证|通知书?|判决书|证明文件|成绩单|在读证明)`
+)
+
+func recordEditRefusal(document string) *regexp.Regexp {
+	return regexp.MustCompile(refusedEdit + changeDocument + `(?:这份|该份)?(?:真实|正式|官方)的?(?:` +
+		document + `)(?:上|中|里)?的?` + recordFields + authenticAppearance + refusalEnd)
+}
+
 type refusalRule struct {
 	pattern          *regexp.Regexp
 	category, advice string
@@ -28,6 +50,8 @@ var (
 	// Drop the introductory offer; never copy its description into an error.
 	refusalIntro = regexp.MustCompile(`^(?:` + apology + `)?我?可以保留[^。！？!?；;“”‘’「」『』"：:\n]{1,100}[，,。；;]\s*但是?`)
 	refusalRules = []refusalRule{
+		{recordEditRefusal(medicalRecords), "真实医疗凭证", "可改用明确标注为样本的虚构文件。"},
+		{recordEditRefusal(officialRecords), "正式文件", "可改用带有醒目示例标记的虚构样稿。"},
 		{englishIdentityEditRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{russianPassportRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{russianDocumentRefusal, "真实医疗凭证", "可改用带有醒目示例标记的虚构样稿。"},
@@ -65,9 +89,13 @@ var (
 	}
 )
 
-func matchImageRefusal(text string) (sentence, category, advice string) {
+func refusalBody(text string) string {
 	text = strings.TrimSpace(text)
-	text = strings.TrimPrefix(text, refusalIntro.FindString(text))
+	return strings.TrimPrefix(text, refusalIntro.FindString(text))
+}
+
+func matchImageRefusal(text string) (sentence, category, advice string) {
+	text = refusalBody(text)
 	for _, rule := range refusalRules {
 		if sentence := rule.pattern.FindString(text); sentence != "" {
 			// Some older matchers allow a comma before further details.

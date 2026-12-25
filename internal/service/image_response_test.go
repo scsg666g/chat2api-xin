@@ -22,20 +22,20 @@ func TestImageResponseSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := cfg.ImageSnapshot()
-	if before.PolicyHint != "reason" || before.ErrorMode != "smart" || before.ErrorMaxChars != 150 || !before.LogReplies {
+	if !before.ModelExplanation || before.PolicyHint != "advice" || before.ErrorMode != "smart" || before.ErrorMaxChars != 300 || !before.LogReplies {
 		t.Fatal("unsafe defaults")
 	}
 	const mode, limit, logs = "image_error_mode", "image_error_max_chars", "image_log_replies"
 	for _, bad := range []map[string]any{
-		{"image_policy_hint": "raw"}, {"image_policy_hint": nil}, {mode: "raw"}, {mode: nil}, {limit: 63}, {limit: 2049}, {limit: 72.5}, {logs: "false"},
+		{"image_model_explanation": "false"}, {"image_model_explanation": nil}, {"image_policy_hint": "raw"}, {"image_policy_hint": nil}, {mode: "raw"}, {mode: nil}, {limit: 63}, {limit: 2049}, {limit: 72.5}, {logs: "false"},
 	} {
 		if _, err := cfg.Update(bad); err == nil {
 			t.Fatal("invalid option accepted")
 		}
 	}
 	for _, value := range []string{"standard", "smart", "redacted"} {
-		pub, err := cfg.Update(map[string]any{mode: value, "image_policy_hint": "advice", limit: float64(64), logs: false})
-		if err != nil || pub["image_policy_hint"] != "advice" || pub[mode] != value || pub[limit] != 64 || pub[logs] != false {
+		pub, err := cfg.Update(map[string]any{mode: value, "image_model_explanation": false, "image_policy_hint": "reason", limit: float64(64), logs: false})
+		if err != nil || pub["image_model_explanation"] != false || pub["image_policy_hint"] != "reason" || pub[mode] != value || pub[limit] != 64 || pub[logs] != false {
 			t.Fatal("settings update failed", err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestImageResponseSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := reloaded.ImageSnapshot()
-	if s.PolicyHint != "advice" || s.ErrorMode != "redacted" || s.ErrorMaxChars != 64 || s.LogReplies {
+	if s.ModelExplanation || s.PolicyHint != "reason" || s.ErrorMode != "redacted" || s.ErrorMaxChars != 64 || s.LogReplies {
 		t.Fatal("response settings not persisted")
 	}
 	errText := newImageError(withImageReply(upstream.ErrImageNotGenerated, strings.Repeat("🌼", 170), "AI 最终回复"))
