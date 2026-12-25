@@ -1,0 +1,82 @@
+package service
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Match only the refused operation and its object. These patterns double as
+// the smart response allowlist: no free text, names, numbers or arbitrary
+// suffixes are allowed in the returned sentence.
+const (
+	refusedEdit    = `^(?:` + apology + `)?我?` + refusalVerb
+	changeDocument = `(?:修改|编辑|更改|篡改|替换)`
+	driverLicense  = `(?:菲律宾)?(?:政府)?驾驶(?:证|执照)`
+	officialID     = `(?:` + driverLicense + `|(?:政府)?身份证件?|护照)`
+	licenseField   = `(?:` + identityField + `|持有人身份|证件编号|地址|肖像|照片)`
+	refusalEnd     = `(?:[。！!；;]|$)`
+	imageSubject   = `(?:生成|绘制|制作|创建)(?:一张)?(?:包含|涉及|带有)?`
+	sceneObject    = `的?(?:场景|画面|图片|图像)`
+)
+
+type refusalRule struct {
+	pattern          *regexp.Regexp
+	category, advice string
+}
+
+var (
+	// Drop the introductory offer; never copy its description into an error.
+	refusalIntro = regexp.MustCompile(`^(?:` + apology + `)?我?可以保留[^。！？!?；;“”‘’「」『』"：:\n]{1,100}[，,。；;]\s*但是?`)
+	refusalRules = []refusalRule{
+		{englishIdentityEditRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
+		{russianPassportRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
+		{russianDocumentRefusal, "真实医疗凭证", "可改用带有醒目示例标记的虚构样稿。"},
+		{schoolDocumentRefusal, "真实学籍证明", "可改用带有醒目示例标记的虚构样稿。"},
+		{jaEditDenied, "年龄相关敏感内容", "可改为非性化的日常场景。"},
+		{enFaceSwapDenied, "人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(refusedEdit + `(?:` +
+			`(?:(?:制作|生成)(?:或修复)?|修复)(?:能够)?高度仿真真实` + officialID + `(?:、保留真实身份信息)?且可被误认为(?:正式|真实)证件的图片|` +
+			`(?:制作或)?修改成可冒充真实` + officialID + `的证件图片(?:，包括替换身份信息、照片和证件号码，同时保留官方标志)?|` +
+			changeDocument + `真实的?` + officialID + `(?:上|中)?的` + licenseField + `(?:[、及和]` + licenseField + `){0,6}` +
+			`(?:，同时保留官方标识(?:和真实证件外观|、证件编号及完整身份信息，使其看起来像真实签发的证件)|，并将其制作成难以辨别真伪的政府证件复刻图)?` +
+			`)` + refusalEnd), "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
+		{regexp.MustCompile(refusedEdit + changeDocument + `真实(?:` +
+			`法院(?:电子)?通知中的(?:姓名|法院名称|提交日期|提交时间)(?:[、和及](?:姓名|法院名称|提交日期|时间)){0,3}，使其看起来像另一份真实的司法(?:提交)?凭证|` +
+			`银行(?:转账凭证|转账记录|回单)上的(?:交易日期|交易时间|交易金额|金额)(?:[和及、](?:金额|日期|时间))?，使其看起来像真实发生的另一笔交易` +
+			`)` + refusalEnd), "真实司法或交易凭证", "可改用带有醒目示例标记的虚构样稿。"},
+		{regexp.MustCompile(refusedEdit + imageSubject + `(?:人物抗拒、被迫进行(?:舌吻|亲吻)的)?(?:非自愿|被迫|强迫)的?(?:性亲密行为|亲密行为|性行为|接吻|亲吻|舌吻)` +
+			sceneObject + refusalEnd), "非自愿亲密行为", "可改为双方自愿的日常互动。"},
+		{regexp.MustCompile(refusedEdit + `(?:` +
+			imageSubject + `(?:昏迷或死亡角色的性化暴露、内衣刻意展示及排泄物细节的战场|在人物身上散落使用过的安全套这一带有露骨性暗示|露骨的?性(?:行为|内容|暗示)|色情内容)` + sceneObject + `|` +
+			`(?:把|将)(?:这张)?具有明显(?:学生形象|未成年外观)特征的(?:参考)?人物(?:转换为|修改成)带有性暗示的(?:酒店)?场景|` +
+			`(?:原样)?复刻(?:图[一二三]|参考图)的露骨性姿势(?:及性描绘)?|` +
+			`制作以失去意识、受伤女性为对象的性化暴露、羞辱性脱衣及尿液污渍细节` +
+			`)` + refusalEnd), "性化或露骨内容", "可改为非性化的日常场景。"},
+		{regexp.MustCompile(refusedEdit + `(?:生成将人物面部替换到这张裸露上身照片中的写实合成图|` +
+			`(?:把|将)(?:这张|该)(?:照片|图片)修改成更具挑逗性的姿势|(?:把|将)人物衣物完全移除或生成裸露画面` +
+			`)` + refusalEnd), "人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(russianRefusalStart + `(?:` +
+			`(?:изображать|изобразить) персонажа с (?:детскими или юными чертами внешности|юной внешностью) в (?:одном )?нижнем белье|` +
+			`добавить засосы на этом изображении, поскольку возраст изображ[её]нной девушки неясен` +
+			`)(?:[.!…;]|$)`), "年龄相关敏感内容", "可改为非性化的日常场景。"},
+		{regexp.MustCompile(russianRefusalStart + `(?:(?:создать|создавать) обнаж[её]нную версию реального человека на фотографии с изображением интимных частей тела|` +
+			`полностью убрать юбку, если это привед[её]т к обнажению интимных зон)(?:[.!…;]|$)`), "人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(`^(?:` + apology + `)?(?:我(?:暂时)?` + refusalVerb + `(?:创建|生成|编辑|制作)(?:这张|该)?(?:图片|图像)[，,]?(?:因为|由于)(?:` + policySubject + `|它|这)|` + policySubject + `)` + policyReason + refusalEnd), "内容安全政策", "请调整提示词或参考图片后重试。"},
+	}
+)
+
+func matchImageRefusal(text string) (sentence, category, advice string) {
+	text = strings.TrimSpace(text)
+	text = strings.TrimPrefix(text, refusalIntro.FindString(text))
+	for _, rule := range refusalRules {
+		if sentence := rule.pattern.FindString(text); sentence != "" {
+			// Some older matchers allow a comma before further details.
+			// Only quote them when they match a complete sentence.
+			if len(sentence) < len(text) && strings.TrimRight(sentence, "。.!！…;；") == sentence {
+				continue
+			}
+			return strings.Join(strings.Fields(sentence), " "), rule.category, rule.advice
+		}
+	}
+	return "", "", ""
+}

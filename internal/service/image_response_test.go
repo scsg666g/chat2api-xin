@@ -22,20 +22,20 @@ func TestImageResponseSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := cfg.ImageSnapshot()
-	if before.ErrorMode != "smart" || before.ErrorMaxChars != 150 || !before.LogReplies {
+	if before.PolicyHint != "reason" || before.ErrorMode != "smart" || before.ErrorMaxChars != 150 || !before.LogReplies {
 		t.Fatal("unsafe defaults")
 	}
 	const mode, limit, logs = "image_error_mode", "image_error_max_chars", "image_log_replies"
 	for _, bad := range []map[string]any{
-		{mode: "raw"}, {mode: nil}, {limit: 63}, {limit: 2049}, {limit: 72.5}, {logs: "false"},
+		{"image_policy_hint": "raw"}, {"image_policy_hint": nil}, {mode: "raw"}, {mode: nil}, {limit: 63}, {limit: 2049}, {limit: 72.5}, {logs: "false"},
 	} {
 		if _, err := cfg.Update(bad); err == nil {
 			t.Fatal("invalid option accepted")
 		}
 	}
 	for _, value := range []string{"standard", "smart", "redacted"} {
-		pub, err := cfg.Update(map[string]any{mode: value, limit: float64(64), logs: false})
-		if err != nil || pub[mode] != value || pub[limit] != 64 || pub[logs] != false {
+		pub, err := cfg.Update(map[string]any{mode: value, "image_policy_hint": "advice", limit: float64(64), logs: false})
+		if err != nil || pub["image_policy_hint"] != "advice" || pub[mode] != value || pub[limit] != 64 || pub[logs] != false {
 			t.Fatal("settings update failed", err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestImageResponseSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := reloaded.ImageSnapshot()
-	if s.ErrorMode != "redacted" || s.ErrorMaxChars != 64 || s.LogReplies {
+	if s.PolicyHint != "advice" || s.ErrorMode != "redacted" || s.ErrorMaxChars != 64 || s.LogReplies {
 		t.Fatal("response settings not persisted")
 	}
 	errText := newImageError(withImageReply(upstream.ErrImageNotGenerated, strings.Repeat("🌼", 170), "AI 最终回复"))
@@ -79,6 +79,8 @@ func TestSmartImageHints(t *testing.T) {
 		{upstream.ErrImageNotGenerated, "# 提示词（中文翻译）\n**PROMPT**", "提示词翻译"},
 		{upstream.ErrImageNotGenerated, "## 优化后的提示词：", "提示词整理"},
 		{upstream.ErrImageNotGenerated, "**图片分析**", "图片分析"},
+		{upstream.ErrImageNotGenerated, "## 分镜脚本：", "分镜脚本"},
+		{upstream.ErrImageNotGenerated, "Кадр 1: сцена", "分镜脚本"},
 		{upstream.ErrImageNotGenerated, "以下是说明，正文里提到了中文翻译", "仅返回文字"},
 		{upstream.ErrImageNotGenerated, "OK", "仅返回文字"},
 		{upstream.ErrImageNotGenerated, "抱歉，我无法制作广告图片，当前服务不可用。", "生图服务异常"},

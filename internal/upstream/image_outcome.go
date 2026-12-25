@@ -2,8 +2,12 @@ package upstream
 
 import (
 	"crypto/sha256"
+	"regexp"
 	"strings"
 )
+
+// Evidence only. Never resolve, fetch or store the path as an asset.
+var imageFileLink = regexp.MustCompile(`(?i)\[[^\]\r\n]{1,128}\]\(sandbox:/mnt/data/[^/\\()\r\n]{1,190}\.(?:png|webp|jpe?g)\)`)
 
 // One snapshot of the current user turn. A final text answer needs a second
 // matching read unless the assistant itself reports a terminal error.
@@ -25,6 +29,8 @@ type imageObservation struct {
 	finalError  bool
 	textKey     [sha256.Size]byte
 	waitKey     [sha256.Size]byte // stable final text without an image task; not a verdict by itself
+
+	fileLinkOnly bool
 }
 
 func imageRole(m map[string]any) string {
@@ -327,6 +333,8 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 		if text != "" {
 			id, _ := last["id"].(string)
 			key := sha256.Sum256([]byte(id + "\x00" + text))
+			out.fileLinkOnly = !uncertain && !out.info.pointer && !reply.Partial && !reply.IsError &&
+				(!out.task || out.info.tool == "finished_successfully") && imageFileLink.MatchString(text)
 			if !uncertain && !out.imageTask {
 				out.waitKey = key
 			}

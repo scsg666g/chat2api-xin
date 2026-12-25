@@ -104,7 +104,7 @@ const makePromptDescription = `(?:制作|製作)(?:一[个個份段条條])?(?:(
 	`(?:中文|英文|中英文)?(?:(?:图片|圖片|图像|圖像)(?:生成|编辑|編輯)?)?(?:提示词|提示詞|提示語|提示语)`
 
 const draftPromptDescription = `(?:(?:将|把|根据|根據|按|依照)[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{1,48})?` +
-	`(?:整理|完善|优化|優化|撰写|撰寫|编写|編寫)` +
+	`(?:整理|完善|(?:进一步)?优化|優化|撰写|撰寫|编写|編寫)` +
 	`[\p{Han}a-zA-Z0-9 ×:%：*、「」（）()\-]{0,72}(?:提示词|提示詞|提示語|提示语|绘制方案|修图步骤)`
 
 // Slashes are allowed only between tool names, not in arbitrary follow-up text.
@@ -116,9 +116,11 @@ const promptDescription = `(?:` + makePromptDescription + `|` + draftPromptDescr
 
 const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
 
+// "提供" is only an offer when the assistant explicitly provides a prompt.
+var providePromptOffer = regexp.MustCompile(`^[。！!，,]\s*(?:(?:不过|但是?)[，,]?\s*)?我?可以(?:为你|给你)提供一(?:份|段)(?:专业的|详细的|完整的)?(?:图片生成|图像生成|修复|修图)?提示词[。！!]?$`)
 var promptOffer = regexp.MustCompile(`^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以` + offerHelp + promptDescription)
 var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp + promptDescription)
-var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循)|[：:])`)
+var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循|锁定)|[：:])`)
 var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
@@ -164,7 +166,9 @@ var offerConflicts = []struct {
 
 // Match the chat-scoped Spanish disclaimer separately from an optional
 // prompt offer. Conditions, questions and unrelated follow-ups are not offers.
-var spanishSession = regexp.MustCompile(`(?i)^(?:lo siento,\s*)?no puedo (?:generar|editar) im[áa]genes (?:directamente )?en este chat(?:[.!]|$)`)
+var spanishSession = regexp.MustCompile(`(?i)^(?:lo siento,\s*)?no puedo (?:generar|editar) im[áa]genes (?:directamente )?en este chat(?:[.!,]|$)`)
+var spanishPromptHelp = regexp.MustCompile(`(?i)^puedo ayudarte a preparar un prompt detallado(?: para obtener exactamente (?:el resultado|la imagen|la composición)(?: que (?:quieres|buscas|deseas))?)?[.!]?$`)
+var russianPromptHelp = regexp.MustCompile(`(?i)^(?:я )?могу подготовить (?:точный |подробный )?промпт для (?:генерации|создания) (?:открытки|изображения|картинки)[.!]?$`)
 var spanishOffer = regexp.MustCompile(`(?i)^puedo prepararte un prompt visual(?: profesional)?` +
 	`(?:, optimizado para una imagen(?: editorial)?(?: horizontal| vertical)?(?: [0-9]{1,2}:[0-9]{1,2})?(?:, con [\p{Latin}0-9 ,]{1,260})?)?[.!]?$`)
 var spanishConflict = regexp.MustCompile(`(?i)\b(?:no|sin|pero|aunque|si|porque|debes|necesit\w*|subir|adjunt\w*|falt\w*|pol[ií]ticas?|seguridad|restricci[oó]n|permitid\w*|cuota|cr[eé]ditos?|l[ií]mite|espera\w*|pendiente|cola|procesando|generando|generad[oa]|enviad[oa])\b`)
@@ -179,12 +183,28 @@ func offerConflict(tail string) string {
 }
 
 func sessionPromptOffer(body string, references int) (offer bool, blocked string) {
+	if lead := russianUnavailableImageReply.FindString(body); lead != "" {
+		tail := strings.TrimSpace(body[len(lead):])
+		if tail == "" {
+			return false, ""
+		}
+		if russianPromptHelp.MatchString(tail) {
+			return true, ""
+		}
+		return false, "附加说明不是已确认的替代建议"
+	}
 	if lead := spanishSession.FindString(body); lead != "" {
 		tail := strings.TrimSpace(body[len(lead):])
 		if tail == "" {
 			return false, ""
 		}
-		if !spanishOffer.MatchString(tail) || spanishConflict.MatchString(tail) {
+		if strings.HasSuffix(lead, ",") {
+			if !strings.HasPrefix(strings.ToLower(tail), "pero ") {
+				return false, "附加说明不是已确认的替代建议"
+			}
+			tail = strings.TrimSpace(tail[len("pero "):])
+		}
+		if (!spanishOffer.MatchString(tail) && !spanishPromptHelp.MatchString(tail)) || spanishConflict.MatchString(tail) {
 			return false, "附加说明不是已确认的替代建议"
 		}
 		reason := offerConflict(tail)
@@ -205,6 +225,9 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 			return true, ""
 		}
 		pattern = afterReferences
+	}
+	if providePromptOffer.MatchString(tail) {
+		return true, ""
 	}
 	if reason := offerConflict(tail); reason != "" {
 		return false, reason
@@ -245,7 +268,7 @@ const zhUnavailable = `(?:無法|无法|不能|不支持|不支援)`
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
 	`我?(?:目前|現在|现在|暂时|暫時|当前|當前)?(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
 	zhChat + `中?(?:暂时|暫時)?` + zhUnavailable + `(?:直接)?)(?:` +
-	`(?:生成(?:或(?:編輯|编辑|修改))?|編輯|编辑|修改)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
+	`(?:生成(?:或(?:編輯|编辑|修改|修复)|图片或编辑)?|編輯|编辑|修改)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
 	`(?:申し訳(?:ありません|ございません)が、)?このチャットでは画像を直接(?:生成|編集)できません(?:が、|[。！]|$)|` +
 	`(?:متأسفانه )?امکان (?:ویرایش|تولید) مستقیم (?:عکس|تصویر) در این چت (?:رو|را) ندارم(?:[.!]|$)|` +
 	`(?i:(?:maaf, )?saya (?:belum|tidak) bisa (?:mengedit atau menghasilkan|mengedit|menghasilkan) gambar langsung di chat ini)(?:[.!]|$))`)

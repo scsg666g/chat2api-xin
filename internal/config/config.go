@@ -140,6 +140,9 @@ const (
 	ImageErrorSmart           = "smart"
 	ImageErrorStandard        = "standard"
 	ImageErrorRedacted        = "redacted"
+	ImagePolicyStandard       = "standard"
+	ImagePolicyReason         = "reason"
+	ImagePolicyAdvice         = "advice"
 	DefaultImageErrorMaxChars = 150
 )
 
@@ -178,6 +181,7 @@ type ImageSettings struct {
 	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
 	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
 	ErrorMode              string       `yaml:"error_mode" json:"error_mode"`
+	PolicyHint             string       `yaml:"policy_hint" json:"policy_hint"`
 	ErrorMaxChars          int          `yaml:"error_max_chars" json:"error_max_chars"`
 	LogReplies             bool         `yaml:"log_replies" json:"log_replies"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
@@ -231,7 +235,7 @@ func Load(path string) (*Config, error) {
 		DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{},
 		Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true},
 		Image: ImageSettings{
-			ErrorMode: ImageErrorSmart, ErrorMaxChars: DefaultImageErrorMaxChars, LogReplies: true,
+			ErrorMode: ImageErrorSmart, PolicyHint: ImagePolicyReason, ErrorMaxChars: DefaultImageErrorMaxChars, LogReplies: true,
 			APIBudget: 240, TaskBudget: 360, ResultReserve: 10,
 			AdaptivePoll: true, ActivePollExtend: 15, Async4QuickConfirm: true,
 			PollRecheck: true, RecheckWait: 3, SharedRetries: true,
@@ -369,6 +373,11 @@ func (s *ImageSettings) validateSchedule() error {
 	default:
 		return fmt.Errorf("%w：请选择有效的错误响应模式", ErrImageSchedule)
 	}
+	switch s.PolicyHint {
+	case ImagePolicyStandard, ImagePolicyReason, ImagePolicyAdvice:
+	default:
+		return fmt.Errorf("%w：请选择有效的安全拒绝提示", ErrImageSchedule)
+	}
 	switch {
 	case s.ErrorMaxChars < 64 || s.ErrorMaxChars > 2048:
 		return fmt.Errorf("%w：调用者提示长度须为 64 至 2048 个字符", ErrImageSchedule)
@@ -496,6 +505,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_policy_keywords":         "policy_keywords",
 		"image_policy_groups":           "policy_groups",
 		"image_policy_exclusions":       "policy_exclusions",
+		"image_policy_hint":             "policy_hint",
 		"image_error_mode":              "error_mode",
 		"image_error_max_chars":         "error_max_chars",
 		"image_log_replies":             "log_replies",
@@ -512,7 +522,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
 			switch key {
-			case "error_mode":
+			case "error_mode", "policy_hint":
 				if _, ok := value.(string); !ok {
 					return nil, fmt.Errorf("%w：请选择有效的错误响应模式", ErrImageSchedule)
 				}
@@ -691,6 +701,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_keywords"] = c.Image.PolicyKeywords
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
+	result["image_policy_hint"] = c.Image.PolicyHint
 	result["image_error_mode"] = c.Image.ErrorMode
 	result["image_error_max_chars"] = c.Image.ErrorMaxChars
 	result["image_log_replies"] = c.Image.LogReplies

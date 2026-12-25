@@ -163,6 +163,7 @@ type ImageProbe struct {
 
 	reply         ImageReplyText
 	finalReply    bool
+	fileLinkOnly  bool
 	diagnostics   imageDiagnostics
 	client        *OpenAIBackendAPI
 	id            string
@@ -193,7 +194,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		p.diagnostics.trace.start = time.Now()
 	}
 	p.checks++
-	p.finalReply = false
+	p.finalReply, p.fileLinkOnly = false, false
 	previous, checkAt := p.textKey, p.textCheckAt
 	p.textKey, p.textCheckAt = [32]byte{}, time.Time{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
@@ -209,6 +210,7 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		return nil, err
 	}
 	out := inspectImageTurn(data)
+	p.fileLinkOnly = out.fileLinkOnly
 	if out.reply.ToolError != "" {
 		p.reply.ToolError = out.reply.ToolError
 	}
@@ -412,6 +414,9 @@ func (p *ImageProbe) Stats() (int, string) { return p.checks, p.state }
 
 // LastReply belongs to this attempt and is never part of monitor snapshots.
 func (p *ImageProbe) LastReply() ImageReplyText { return p.reply }
+
+// FinalImageLinkOnly reports evidence from the last successful read only.
+func (p *ImageProbe) FinalImageLinkOnly() bool { return p.fileLinkOnly }
 
 // FinalReply only exposes the latest snapshot. LastReply can retain older
 // diagnostic text across empty or failed reads.

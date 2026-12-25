@@ -71,9 +71,11 @@ type ImageError struct {
 	accountID       int64
 	originalAccount string
 	accountSwitched bool
+	preSubmitAuth   bool
 	confirmedFour   string
 	responseMode    string
 	responseLimit   int
+	policyHint      string
 	inputHint       string // Only set by local validation, never from a remote response.
 	Err             error
 	Status          int
@@ -393,6 +395,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		}
 		e := newImageError(submitErr)
 		e.accountSwitched = invalid
+		e.preSubmitAuth = true
 		return e
 	}
 	prompt := p.upstreamPrompt(request)
@@ -692,6 +695,11 @@ func newImageError(err error) *ImageError {
 	if errors.As(err, &imageErr) {
 		return imageErr
 	}
+	// Never turn an upstream authentication failure into a client 401.
+	// Only trust typed errors, not text echoed by an assistant.
+	if invalidTokenError(err) {
+		return &ImageError{Err: err, Status: 502, Type: "server_error", Code: "upstream_auth_failed"}
+	}
 	// 上游 prepare 接口对会话准备参数返回 400/422 时与账号无关，换号重试没有意义。
 	var upstreamErr *chatgpt.UpstreamHTTPError
 	if errors.As(err, &upstreamErr) && upstreamErr.StatusCode == http.StatusTooManyRequests &&
@@ -760,6 +768,9 @@ func imageRetryable(err *ImageError) bool {
 		return err.AccountEmail != "" && !err.RetryAt.IsZero()
 	case "image_upload_rate_limited", "image_generation_unavailable", "image_not_generated":
 		return recoveryReason(err) != ""
+	case "upstream_auth_failed":
+		// Preserve pre-submission recovery, never replay a submitted image.
+		return err.preSubmitAuth && err.ConversationID == ""
 	case "request_context_cancelled", "admin_cancelled", "request_budget_exceeded", "request_deadline_exceeded",
 		"insufficient_retry_budget", "image_download_failed", "image_save_failed",
 		"image_reference_unavailable", "image_file_limit_mismatch",

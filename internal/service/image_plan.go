@@ -338,6 +338,8 @@ func imageRetrySkipReason(err *ImageError) string {
 		return blocked.reason
 	}
 	switch err.Code {
+	case "upstream_auth_failed":
+		return "上游认证失败，不重复提交生图请求"
 	case "content_policy_violation":
 		return "明确安全拒绝，不重试"
 	case "invalid_image_prompt", "invalid_image_reference", "invalid_image_request", "image_capability_mismatch", "upstream_prepare_rejected":

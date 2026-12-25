@@ -243,11 +243,11 @@ var unavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:` + apology + `)?我(
 
 // Require both the chat scope and a complete capability statement. A trailing
 // condition such as "без исходного фото" only describes missing input.
-const russianImageAction = `(?:отредактировать|редактировать|создавать|генерировать)`
+const russianImageAction = `(?:отредактировать|редактировать|создавать|создать|генерировать)`
 const russianImageInability = `я\s+не\s+могу\s+(?:(?:непосредственно|напрямую)\s+)?` +
 	russianImageAction + `(?:\s+(?:или|и)\s+` + russianImageAction + `)?\s+(?:изображени[ея]|фото|фотографии|картинки)`
 
-var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извините|простите)[,!]?\s+)?(?:` +
+var russianUnavailableImageReply = regexp.MustCompile(`(?i)^(?:(?:извините|простите|к сожалению)[,!]?\s+)?(?:` +
 	russianImageInability + `\s+в этом чате|в этом чате\s+` + russianImageInability + `)(?:[.!…]|$)`)
 
 func finalImageRefusal(r chatgpt.ImageReplyText) bool {
@@ -255,7 +255,8 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 		return false
 	}
 	text := strings.TrimSpace(r.Text)
-	return imageRefusal(text) || guardrailNotice.MatchString(text) ||
+	_, category, _ := matchImageRefusal(text)
+	return category != "" || imageRefusal(text) || guardrailNotice.MatchString(text) ||
 		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
@@ -428,6 +429,10 @@ func (reply imageReply) sessionRecoveryBlocks(r chatgpt.ImageReplyText, source s
 		default:
 			blocks = append(blocks, "流式回复另有明确拒绝")
 		}
+	} else if reply.stream.Status == "finished_successfully" && finalImageRefusal(reply.stream) {
+		// An explicit refusal on this turn prevents replay, but does not
+		// replace a different final response with a stream-only verdict.
+		blocks = append(blocks, "流式回复含安全拒绝")
 	}
 	return blocks
 }
@@ -462,6 +467,9 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		return decision(chatgpt.ErrImageRateLimit, "请求限流")
 	case finalImageRefusal(r):
 		fields["policy_source"] = "已确认的模型文字拒绝"
+		if _, category, _ := matchImageRefusal(text); category != "" {
+			fields["refusal_category"] = category
+		}
 		return decision(chatgpt.ErrImagePolicy, "明确安全拒绝")
 	case reply.streamRejection == nil && requestsOnlyJSON(reply.prompt, text):
 		fields["lookup_state"] = "提示词仅要求返回 JSON"
@@ -507,6 +515,8 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		fields["policy_source"] = source
 		fields["lookup_state"] = "本地违规词拦截"
 		return decision(chatgpt.ErrImagePolicy, "自定义安全规则")
+	case text != "" && text == strings.TrimSpace(reply.prompt):
+		return decision(errImagePromptEcho, "仅复述提示词")
 	}
 	return decision(err, "仅返回文字，原因不明")
 }
@@ -544,6 +554,18 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 				confirmedText = final.Text
 			}
 			err = reply.imageReplyVerdict(probe, err, confirmedText, fields)
+			// A Markdown link is neither a downloadable asset nor a signal
+			// to stop polling. Only refine the message after lookup is over.
+			if linked, ok := probe.(interface{ FinalImageLinkOnly() bool }); ok && linked.FinalImageLinkOnly() &&
+				(errors.Is(err, chatgpt.ErrImagePollTimeout) || errors.Is(err, chatgpt.ErrImageNotGenerated)) {
+				fields["lookup_state"] = "仅有文件链接，未取得有效图片"
+				fields["classification_source"] = "模型返回图片文件链接"
+				message := "模型返回了文件链接，但未取得可返回的图片。"
+				if errors.Is(err, chatgpt.ErrImagePollTimeout) {
+					message = "等待图片结果超时。" + message
+				}
+				err = withImageReply(err, message, "系统提示")
+			}
 			if final.Text == "" && !probe.ImageActive() {
 				err = withStreamReply(err, reply.stream)
 			}
@@ -609,10 +631,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 			if err == nil && reply.streamRejection == nil {
 				switch ClassifyAssistantNoImageText(reply.text, time.Now().UTC()).Kind {
 				case AssistantTextContentPolicy:
-					// A keyword in a caption is not itself a refusal; allow pending images to arrive.
-					if imageRefusal(reply.text) || explainedImagePolicy.MatchString(strings.TrimSpace(reply.text)) {
-						return nil, chatgpt.ErrImagePolicy
-					}
+					return nil, chatgpt.ErrImagePolicy
 				case AssistantTextImageQuota, AssistantTextImageRateLimit:
 					return nil, errImageQuotaText
 				case AssistantTextTechnicalError:

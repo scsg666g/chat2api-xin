@@ -89,6 +89,11 @@ func ClassifyAssistantNoImageText(text string, now time.Time) AssistantTextDecis
 
 	// 1. 合规拒绝前置否决
 	if rePolicyRefusal.MatchString(trimmed) {
+		// A topic in a caption can veto automatic recovery, but cannot on
+		// its own turn a completed text reply into a policy violation.
+		if !imageRefusal(trimmed) && !explainedImagePolicy.MatchString(trimmed) {
+			return AssistantTextDecision{Kind: AssistantTextUnknown}
+		}
 		return AssistantTextDecision{Kind: AssistantTextContentPolicy, Reason: "内容政策拒绝"}
 	}
 

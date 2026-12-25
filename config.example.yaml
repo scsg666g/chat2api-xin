@@ -79,6 +79,7 @@ request_queue_timeout_secs: 30
 image:
   # 调用者错误提示：smart 智能分类（默认），standard 标准提示，redacted 脱敏原文。
   error_mode: smart
+  policy_hint: reason # 智能分类下的安全拒绝提示：standard 标准提示 / reason 拒绝原因 / advice 原因与安全建议
   error_max_chars: 150 # 64 至 2048 个字符
   # 在后台记录脱敏后的上游回复。关闭不影响调用者提示及其日志。
   log_replies: true

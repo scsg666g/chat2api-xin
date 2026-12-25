@@ -34,8 +34,15 @@ const spanishPromptOffer = "Lo siento, no puedo generar imágenes directamente e
 
 const toolOffer = "抱歉，我目前无法在此对话中直接生成图片。不过可以帮你整理成适用于 MiniMax / Midjourney / Stable Diffusion 的图像生成提示词，保留配色、光线和构图。"
 
+const zhRepairOffer = "抱歉，我目前无法在此聊天中直接生成或修复图片。可以帮你整理专业的修复提示词，重点包括：老照片高清放大、去除划痕与噪点。"
+const zhEditOffer = "抱歉，我目前无法在此聊天中直接生成图片或编辑图片。不过，我可以帮你进一步优化这段提示词，确保生成结果严格符合构图要求。"
+const ruCardOffer = "К сожалению, я не могу непосредственно создать или отредактировать изображение в этом чате. Могу подготовить точный промпт для генерации открытки."
+const esDetailOffer = "No puedo generar imágenes en este chat, pero puedo ayudarte a preparar un prompt detallado para obtener exactamente la imagen que buscas."
+
 func TestSessionBriefRetryReplay(t *testing.T) {
-	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt, toolOffer} {
+	for _, text := range []string{sceneOffer, spanishPromptOffer, includesBrief, makePrompt, toolOffer, zhRepairOffer, zhEditOffer, ruCardOffer, esDetailOffer,
+		"我目前无法在此聊天中直接生成图片。但可以为你提供一份专业的图片生成提示词。",
+		"我目前无法在此聊天中直接生成图片。可以帮你将这段分镜整理成更精准的图像生成提示词，重点锁定主体和风格。"} {
 		for _, recoverOnSecond := range []bool{true, false} {
 			synctest.Test(t, func(t *testing.T) {
 				p := testImagePlan(t)
@@ -73,6 +80,11 @@ func TestSessionBriefRetryReplay(t *testing.T) {
 
 func TestSessionBriefVetoes(t *testing.T) {
 	for _, text := range []string{
+		zhRepairOffer + "先提供原图。", zhEditOffer + "已经提交任务。",
+		ruCardOffer + " Загрузите фото.", esDetailOffer + " Necesito otra foto.",
+		"No puedo generar imágenes en este chat, pero necesitas subir una foto.",
+		"Я не могу создать изображение в этом чате без исходного фото.",
+		"我目前无法在此聊天中直接生成图片。可以为你提供一份提示词，但请上传图片。",
 		toolOffer + "请先上传图片。",
 		toolOffer + "任务已提交。",
 		strings.Replace(toolOffer, "光线", "安全政策", 1),
@@ -177,6 +189,7 @@ func TestSessionRecoveryDiagnostics(t *testing.T) {
 			rules: imagePolicyRules{groups: "无法+原始构图"}, streamRejection: upstream.ErrImagePolicy,
 		}},
 		{"stream", offer, "", "流式", imageReply{streamRejection: upstream.ErrImagePolicy}},
+		{"stream final refusal", offer, "", "流式", imageReply{stream: upstream.ImageReplyText{Assistant: true, Status: "finished_successfully", Finish: "stop", Text: licenseDenial}}},
 		{"quota", offer, "", "额度", imageReply{text: "当前额度不足。"}},
 		{"input", "请提供原图。", "", "材料", imageReply{}},
 		{"busy", "图片正在生成。", "", "任务", imageReply{}},

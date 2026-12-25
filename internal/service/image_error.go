@@ -15,6 +15,8 @@ import (
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
 
+var errImagePromptEcho = fmt.Errorf("仅复述提示词：%w", upstream.ErrImageNotGenerated)
+
 var fileLimitMessage = regexp.MustCompile(`(?i)^(?:value error,\s*)?too many files,\s*a maximum of ([1-9][0-9]{0,5}) is allowed[.!]?$`)
 
 // Only a submission error can establish a file limit. Do not infer one
@@ -77,7 +79,7 @@ func (e *ImageError) PublicMessage() string {
 }
 
 func (e ImageError) withResponseSettings(s config.ImageSettings) *ImageError {
-	e.responseMode, e.responseLimit = s.ErrorMode, s.ErrorMaxChars
+	e.responseMode, e.responseLimit, e.policyHint = s.ErrorMode, s.ErrorMaxChars, s.PolicyHint
 	return &e
 }
 
@@ -105,7 +107,11 @@ func (e *ImageError) responseHint() (string, string) {
 		return e.defaultMessage(), "系统提示"
 	}
 	var reply *imageReplyError
-	if !errors.As(e.Err, &reply) {
+	hasReply := errors.As(e.Err, &reply)
+	if errors.Is(e.Err, errImagePromptEcho) && (e.responseMode != config.ImageErrorRedacted || !hasReply) {
+		return "模型仅复述了原提示词，未返回图片。", "智能分类 · 提示词复述"
+	}
+	if !hasReply {
 		return e.defaultMessage(), "系统提示"
 	}
 	// These messages were already replaced by fixed templates at the
@@ -123,6 +129,15 @@ func (e *ImageError) responseHint() (string, string) {
 	if e.responseMode == config.ImageErrorRedacted {
 		return reply.message, reply.source
 	}
+	if e.Code == "content_policy_violation" && (e.policyHint == config.ImagePolicyReason || e.policyHint == config.ImagePolicyAdvice) &&
+		(reply.source == "AI 最终回复" || reply.source == "AI 流式回复") {
+		if sentence, _, advice := matchImageRefusal(reply.message); sentence != "" {
+			if e.policyHint == config.ImagePolicyAdvice {
+				return sentence + " " + advice, reply.source + " · 拒绝原因与建议"
+			}
+			return sentence, reply.source + " · 拒绝原因"
+		}
+	}
 	return e.classifiedHint(reply.message)
 }
 
@@ -131,6 +146,7 @@ func (e *ImageError) responseHint() (string, string) {
 var (
 	translationHeading = regexp.MustCompile(`(?i)^[#* \t]*(?:提示词[ \t]*[（(](?:中文|英文)?翻译[）)]|(?:以下是|这是)?(?:提示词的?)?(?:中文翻译|英文翻译|翻译结果|翻译后的提示词)|translated prompt\b|prompt translation\b)`)
 	promptHeading      = regexp.MustCompile(`(?i)^[#* \t]*(?:(?:以下是|这是)?(?:优化后|改写后|润色后)的提示词|(?:正向|优化)?提示词[：:]|(?:optimized |revised |positive )?prompt[：:]|正向提示词[（(])`)
+	storyboardHeading  = regexp.MustCompile(`(?i)^[#* \t]*(?:分镜(?:脚本|设计|表)?|镜头[一1]|storyboard|shot 1|раскадровка|кадр 1)(?:[：: \t*\r\n]|$)`)
 	analysisHeading    = regexp.MustCompile(`(?i)^[#* \t]*(?:(?:图片|图像|画面)分析|image analysis\b)(?:[：: \t*\r\n]|$)`)
 	editAreaHint       = regexp.MustCompile(`(?i)修改(?:的)?区域|标明位置|修改哪个区域|(?:area|region) to (?:edit|modify)`)
 )
@@ -149,10 +165,12 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 			return "本次仅返回了文字内容，未生成图片。请明确要求直接生成图片，避免仅翻译或整理提示词。", "智能分类 · 提示词翻译"
 		case promptHeading.MatchString(text):
 			return "本次仅返回了提示词，未生成图片。请直接描述需要生成的画面。", "智能分类 · 提示词整理"
+		case storyboardHeading.MatchString(text):
+			return "模型只返回了分镜文字，没有生成图片。可指定其中一个镜头并要求直接出图。", "智能分类 · 分镜脚本"
 		case analysisHeading.MatchString(text):
 			return "本次仅返回了图片分析结果，未生成新图片。请明确说明需要生成或修改的内容。", "智能分类 · 图片分析"
 		default:
-			return "本次仅返回了文字，未生成图片。请明确描述需要生成的画面后重试。", "智能分类 · 仅返回文字"
+			return "模型仅返回了文字，未生成图片，也未提供明确的失败原因。", "智能分类 · 仅返回文字"
 		}
 	case "invalid_image_reference":
 		switch requestedMaterial(text) {
@@ -243,6 +261,10 @@ func (e *ImageError) defaultMessage() string {
 		return "当前图片生成额度暂时不足，请稍后重试"
 	case "upstream_image_poll_rate_limited":
 		return "图片结果查询暂时受限，请稍后重试"
+	case "upstream_auth_failed":
+		return "图片服务上游认证失败，请稍后重试或联系服务提供方"
+	case "image_file_limit_mismatch":
+		return "图片服务报告文件数量超限，但已提交的参考图数量未超限，请联系服务提供方"
 	case "image_stream_error":
 		return "图片生成连接中断，暂时无法确认生成结果"
 	case "image_poll_timeout":
