@@ -414,6 +414,15 @@ func (s *ImageSettings) NormalizePolicyRules() error {
 		return err
 	}
 	s.ReplyRules = rules
+	count := 0
+	for _, list := range []string{s.ReplyRules, s.PolicyKeywords, s.PolicyGroups} {
+		if list != "" {
+			count += strings.Count(list, "\n") + 1
+		}
+	}
+	if count > 600 {
+		return fmt.Errorf("%w：最多保存 600 条回复分类规则", ErrImageSchedule)
+	}
 	return nil
 }
 

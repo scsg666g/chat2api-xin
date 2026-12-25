@@ -2958,6 +2958,12 @@ button.nav-item {
 
 .settings-body .section-switch { margin-block: var(--space-2) var(--space-3); border: none; }
 .settings-body { min-width: 0; }
+.reply-rule-row {
+  padding-bottom: var(--space-3);
+  border-bottom: thin solid var(--color-border);
+}
+.reply-rule-condition { flex: 1 1 calc(var(--space-12) * 5); min-width: 0; }
+.reply-rule-preview { overflow-wrap: anywhere; }
 .setting-row .input, .setting-row .textarea { max-width: 100%; }
 .settings-alert {
   margin: var(--space-2) 0;

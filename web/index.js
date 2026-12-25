@@ -4041,59 +4041,87 @@ Alpine.data("logs", () => {
 
 /* ---------- 页面：settings ---------- */
 /** 左侧分组：保存时只提交改动字段，服务端按字段合并。 */
-const POLICY_LISTS = [
-  { key: "image_policy_keywords", label: "普通词", hint: "每行一个词或短语，2 至 128 个字符，忽略大小写，自动去重。「抱歉」「无法生成」等泛化词不单独拦截。", example: "不符合社区规范\nThis request conflicts with our safety guidelines" },
-  { key: "image_policy_groups", label: "组合词", hint: "每组 2 至 128 个字符，至少两个不同的词，顺序不限。「抱歉+无法」「抱歉+不能」可匹配开头的直接拒绝。「无法+生成」等泛化组合不单独拦截。", example: "抱歉 + 不能\n抱歉 + 无法\n无法生成 + 社区规范" },
-  { key: "image_policy_exclusions", label: "排除词", hint: "每行一个短语，2 至 128 个字符。命中后跳过分类规则、普通词和组合词。上游和内置安全规则仍生效。", example: "没有违反安全政策\n未违反社区规范" },
-];
+const REPLY_KINDS = {
+  unavailable: "生图能力不可用", policy: "安全策略拦截", technical: "生图服务异常",
+  reference: "参考图片无效", missing_image: "缺少参考图片", missing_document: "缺少参考文档",
+  prompt: "提示词不完整", question: "模型追问", text: "仅返回文字",
+};
+const REPLY_LIMIT = 600;
 
-function readReplyRules(raw) {
-  if (!raw) return [];
-  return raw.split("\n").map(line => {
+// Merge on read only. The first list edit saves the new list and clears
+// both old fields atomically. Saving unrelated settings never migrates data.
+function readReplyRules(config) {
+  const rows = [];
+  for (const line of (config.image_reply_rules || "").split("\n").filter(Boolean)) {
     const split = line.indexOf(":");
-    return { kind: line.slice(0, split), pattern: line.slice(split + 1) };
-  });
+    const enabled = !line.startsWith("!");
+    rows.push({ kind: line.slice(enabled ? 0 : 1, split), pattern: line.slice(split + 1), enabled });
+  }
+  for (const [kind, raw] of [["legacy_word", config.image_policy_keywords], ["legacy_group", config.image_policy_groups]]) {
+    for (const pattern of (raw || "").split("\n").filter(Boolean)) rows.push({ kind, pattern, enabled: true });
+  }
+  return rows;
 }
 
 function writeReplyRules(rows) {
-  return rows.map(row => row.kind + ":" + row.pattern).join("\n");
+  return rows.map(row => (row.enabled ? "" : "!") + row.kind + ":" + row.pattern).join("\n");
+}
+
+function replyTerms(rule) {
+  const text = rule.pattern.trim();
+  return rule.kind === "legacy_word" ? [text] : text.split(/[+＋]/).map(word => word.trim());
 }
 
 function replyRuleProblem(rows) {
+  if (rows.length > REPLY_LIMIT) return "分类规则最多保存 " + REPLY_LIMIT + " 条";
   const seen = new Map();
   for (const [index, rule] of rows.entries()) {
-    const terms = rule.pattern.split(/[+＋]/).map(word => word.trim().toLowerCase());
+    const terms = replyTerms(rule);
     const size = [...terms.join("+")].length;
     const where = "第 " + (index + 1) + " 条命中词";
-    if (terms.includes("") || new Set(terms).size !== terms.length) return where + "不能留空或含重复词";
+    if (rule.kind === "legacy_group" && terms.length < 2) return where + "须用 + 连接至少两个词";
+    const folded = terms.map(term => term.toLowerCase());
+    if (terms.includes("") || new Set(folded).size !== terms.length) return where + "不能留空或含重复词";
     if (size < 2 || size > 128 || /[\r\n\0]/.test(rule.pattern)) return where + "须为 2 至 128 个字符";
-    const key = terms.sort().join("+");
-    if (seen.has(key)) return where + "与第 " + seen.get(key) + " 条重复";
+    if (rule.kind.startsWith("legacy_")) continue;
+    const key = folded.sort().join("+");
+    if (seen.has(key)) return where + "与第 " + seen.get(key) + " 条重复，请合并或删除";
     seen.set(key, index + 1);
   }
   return "";
 }
 
-function policyList(raw, list) {
-  const words = new Map();
-  let problem = "";
-  for (const [index, line] of (raw || "").split("\n").entries()) {
-    let word = line.trim();
+function replyExclusions(raw) {
+  const words = new Set();
+  for (const line of (raw || "").split("\n")) {
+    const word = line.trim();
     if (!word) continue;
-    const where = list.label + "第 " + (index + 1) + " 行";
-    if (list.key === "image_policy_groups") {
-      const parts = word.split(/[+＋]/).map(term => term.trim());
-      if (parts.length < 2 || parts.includes("") || new Set(parts.map(term => term.toLowerCase())).size !== parts.length) {
-        problem ||= where + "请用 + 连接至少两个不同的词，不能留空";
-      }
-      word = parts.join("+");
-    }
-    const length = [...word].length;
-    if (length < 2 || length > 128 || /[\r\0]/.test(word)) problem ||= where + "须为 2 至 128 个字符，不能包含控制符";
-    if (!words.has(word.toLowerCase())) words.set(word.toLowerCase(), word);
+    if ([...word].length < 2 || [...word].length > 128 || /[\r\0]/.test(word)) return { problem: "排除词须为 2 至 128 个字符" };
+    words.add(word.toLowerCase());
   }
-  if (words.size > 200) problem ||= list.label + "最多保存 200 条";
-  return { words: [...words.values()], problem };
+  return { count: words.size, problem: words.size > 200 ? "排除规则最多保存 200 条" : "" };
+}
+
+// Every term of the earlier rule must be implied by a term of the later
+// rule. Sharing a single word is not enough to prove shadowing.
+function replyRuleWarnings(rows) {
+  const terms = rows.map(row => replyTerms(row).map(word => word.toLowerCase()));
+  const active = [];
+  const broad = /^(?:(?:非常|很)?抱歉|对不起|我?(?:目前|现在|暂时|当前)?(?:无法|不能|没法)(?:直接)?(?:生成|创建|制作|编辑|修改)?(?:图片|图像)?|生成|图片|图像|生图)$/;
+  return rows.map((rule, index) => {
+    const words = terms[index];
+    if (!rule.enabled || words.includes("")) return {};
+    const legacy = rule.kind.startsWith("legacy_");
+    const cover = active.find(i => terms[i].every(term => words.some(word => word.includes(term))));
+    if (!legacy) active.push(index);
+    if (cover !== undefined) {
+      const same = words.every(term => terms[cover].some(word => word.includes(term)));
+      const conflict = rows[cover].kind !== rule.kind && !legacy ? "，分类不同" : "";
+      return { cover: same ? null : cover, message: "被第 " + (cover + 1) + " 条" + (same ? "重复匹配，建议合并" : "完全覆盖") + conflict };
+    }
+    if (!legacy && words.every(word => broad.test(word))) return { message: "用词宽泛，可能误判。建议补充会话或故障特征。" };
+    return {};
+  });
 }
 
 const IMAGE_SECTIONS = [
@@ -4112,7 +4140,7 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
-  { key: "policy", label: "违规词管理", fields: [...POLICY_LISTS.map(list => list.key), "image_reply_rules"] },
+  { key: "policy", label: "回复规则管理", fields: ["image_reply_rules", "image_policy_exclusions"] },
   { key: "mapping", label: "模型映射", fields: ["model_aliases"] },
 ];
 
@@ -4166,46 +4194,78 @@ Alpine.data("settings", () => ({
     delete this.config.model_aliases[alias];
   },
   policySample: "",
-  replyKinds: {
-    unavailable: "生图能力不可用", policy: "安全策略拦截", reference: "参考图片无效",
-    prompt: "要求补充画面描述", technical: "生图服务异常", text: "仅返回文字",
+  policySection: "rules",
+  replyKinds: REPLY_KINDS,
+  replyLimit: REPLY_LIMIT,
+  ruleSize: 10,
+  rulePage: 1,
+  batchOpen: false,
+  batchKind: "unavailable",
+  batchText: "",
+  get visibleReplyRules() {
+    const start = (this.rulePage - 1) * this.ruleSize;
+    return this.config.image_reply_rules.slice(start, start + this.ruleSize)
+      .map((rule, i) => ({ rule, index: start + i, warning: this.ruleWarnings[start + i] || {} }));
   },
-  moveReplyRule(index, step) {
-    const rows = this.config.image_reply_rules;
+  ruleWarnings: [],
+  get replyRows() {
+    return this.config?.image_reply_rules || [];
+  },
+  get exclusionInfo() {
+    return replyExclusions(this.config?.image_policy_exclusions);
+  },
+  get policyProblem() {
+    return replyRuleProblem(this.replyRows) || this.exclusionInfo.problem;
+  },
+  showRule(index) {
+    this.rulePage = Math.floor(Math.max(0, index) / this.ruleSize) + 1;
+    this.policySection = "rules";
+  },
+  appendRules(batch = false) {
+    const additions = batch ? this.batchText.split("\n").map(line => line.trim()).filter(Boolean) : [""];
+    if (!additions.length) return toast("请输入命中词", "error");
+    const rows = additions.map(pattern => ({ kind: batch ? this.batchKind : "unavailable", pattern, enabled: true }));
+    const first = this.replyRows.length;
+    if (first + rows.length > REPLY_LIMIT) return toast("分类规则最多保存 " + REPLY_LIMIT + " 条", "error");
+    if (batch) {
+      const problem = replyRuleProblem([...this.replyRows, ...rows]);
+      if (problem) return toast(problem, "error");
+      this.batchText = "";
+      this.batchOpen = false;
+    }
+    this.replyRows.push(...rows);
+    this.showRule(first);
+    this.$nextTick(() => this.$root.querySelector('[data-rule-index="' + first + '"]')?.focus());
+  },
+  moveReplyRule(index, target) {
+    const rows = this.replyRows;
+    if (target < 0 || target >= rows.length) return;
     const [row] = rows.splice(index, 1);
-    rows.splice(index + step, 0, row);
+    rows.splice(target, 0, row);
+    this.showRule(target);
   },
   async removeReplyRule(index) {
     if (await confirmDialog({ title: "删除分类规则", text: "保存后将移除第 " + (index + 1) + " 条规则。", ok: "删除" })) {
-      this.config.image_reply_rules.splice(index, 1);
+      this.replyRows.splice(index, 1);
+      this.showRule(Math.min(index, this.replyRows.length - 1));
     }
   },
-  policyLists: POLICY_LISTS,
-  policyIndex: 0,
-  get policyListInfo() {
-    return this.policyLists[this.policyIndex];
-  },
-  get policyRules() {
-    return this.policyLists.map(list => policyList(this.config?.[list.key], list));
-  },
-  get policyProblem() {
-    return replyRuleProblem(this.config?.image_reply_rules || []) || this.policyRules.find(list => list.problem)?.problem || "";
-  },
-  policyPreview: "",
+  policyPreview: null,
   policyPending: false,
   policyTimer: null,
   policyRequest: null,
   get policyInput() {
     if (this.tab !== "policy" || !this.config || !this.policySample.trim() || this.policyProblem) return null;
-    const body = { text: this.policySample, image_reply_rules: writeReplyRules(this.config.image_reply_rules) };
-    for (const { key } of POLICY_LISTS) body[key] = this.config[key] || "";
-    return body;
+    return {
+      text: this.policySample, image_reply_rules: writeReplyRules(this.replyRows),
+      image_policy_exclusions: this.config.image_policy_exclusions || "",
+    };
   },
   cancelPreview() {
     clearTimeout(this.policyTimer);
     this.policyRequest?.abort();
     this.policyPending = false;
-    this.policyPreview = "";
+    this.policyPreview = null;
   },
   previewPolicy(body) {
     this.cancelPreview();
@@ -4216,18 +4276,20 @@ Alpine.data("settings", () => ({
     this.policyTimer = setTimeout(async () => {
       try {
         const result = await api("/api/settings/policy/preview", { method: "POST", body, signal: request.signal });
-        if (request.signal.aborted) return;
-        const match = result.excluded ? "命中排除词「" + result.excluded + "」，跳过自定义规则"
-          : result.source ? "命中" + result.source
-          : result.ignored ? "仅命中" + result.ignored + "，不作为拦截依据"
-          : "未命中自定义规则";
-        this.policyPreview = match + "\n回复分类 · " + result.classification;
+        if (!request.signal.aborted) this.policyPreview = result;
       } catch (error) {
         if (!request.signal.aborted) toast(error.message, "error");
       } finally {
         if (!request.signal.aborted) this.policyPending = false;
       }
     }, 300);
+  },
+  hitReason(hit) {
+    const result = this.policyPreview;
+    if (result.excluded) return "排除词优先";
+    if (hit.ignored) return "忽略 · " + hit.ignored;
+    if (hit.index === result.selected) return "已采用";
+    return result.selected ? "优先级较低" : "内置判断优先";
   },
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
@@ -4272,6 +4334,7 @@ Alpine.data("settings", () => ({
   ],
 
   init() {
+    this.$watch("replyRows", rows => { this.ruleWarnings = replyRuleWarnings(rows); });
     this.$watch("policyInput", body => this.previewPolicy(body));
     if (this.$store.app.openImageSettings) {
       this.tab = "image";
@@ -4289,7 +4352,7 @@ Alpine.data("settings", () => ({
     try {
       const { config } = await api("/api/settings");
       config.model_aliases ??= {};
-      config.image_reply_rules = readReplyRules(config.image_reply_rules);
+      config.image_reply_rules = readReplyRules(config);
       config.image_storage ??= { mode: "local", enabled: false };
       // Minimal installations may start with only an admin key and no proxy block.
       config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
@@ -4324,6 +4387,9 @@ Alpine.data("settings", () => ({
 
   undo() {
     this.config = JSON.parse(JSON.stringify(this.saved));
+    this.rulePage = 1;
+    this.batchOpen = false;
+    this.batchText = "";
     this.results = {};
   },
 
@@ -4348,9 +4414,13 @@ Alpine.data("settings", () => ({
       throw new Error("排队超时时间必须是 1 至 3600 之间的整数秒");
     }
     const body = Object.fromEntries(fields.map(key => [key, this.config[key]]));
-    if (fields.includes("image_reply_rules")) body.image_reply_rules = writeReplyRules(body.image_reply_rules);
+    if (fields.includes("image_reply_rules")) {
+      body.image_reply_rules = writeReplyRules(body.image_reply_rules);
+      body.image_policy_keywords = "";
+      body.image_policy_groups = "";
+    }
     const { config } = await api("/api/settings", { method: "POST", body });
-    config.image_reply_rules = readReplyRules(config.image_reply_rules);
+    config.image_reply_rules = readReplyRules(config);
     // A rename also moves aliases that pointed to the previous primary.
     if (fields.includes("image_model_name") && !fields.includes("model_aliases")) fields.push("model_aliases");
     fields.forEach((key) => {

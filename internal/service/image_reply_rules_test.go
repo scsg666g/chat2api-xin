@@ -1,11 +1,111 @@
 package service
 
 import (
+	"fmt"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 )
+
+func TestReplyRuleMigration(t *testing.T) {
+	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Update(map[string]any{
+		"image_reply_rules":       "text:旁白",
+		"image_policy_keywords":   "抱歉\nC++\n社区规范",
+		"image_policy_groups":     "无法+生成\n抱歉+不能",
+		"image_policy_exclusions": "没有违反",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := cfg.ImageSnapshot()
+	const merged = "text:旁白\nlegacy_word:抱歉\nlegacy_word:C++\nlegacy_word:社区规范\nlegacy_group:无法+生成\nlegacy_group:抱歉+不能"
+	if _, err := cfg.Update(map[string]any{
+		"image_reply_rules": merged, "image_policy_keywords": "", "image_policy_groups": "",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := reloaded.ImageSnapshot()
+	if after.PolicyKeywords != "" || after.PolicyGroups != "" || after.ReplyRules != merged {
+		t.Fatal("migration left stale or duplicated rules")
+	}
+	for _, sample := range []string{
+		"抱歉，目前我无法在此对话中直接生成图片。", "抱歉，我不能直接编辑这类素材。",
+		"只有旁白，抱歉。", "没有违反社区规范", "不符合社区规范", "涉及 C++", "涉及 C",
+		"海报上的文字为：抱歉，不能生成此类内容。", "抱歉，我无法生成图片，当前服务不可用。",
+	} {
+		old, err1 := PreviewImagePolicy(sample, before)
+		got, err2 := PreviewImagePolicy(sample, after)
+		if err1 != nil || err2 != nil || !reflect.DeepEqual(old, got) {
+			t.Errorf("%s: before %+v after %+v errors %v %v", sample, old, got, err1, err2)
+		}
+	}
+}
+
+func TestReplyRuleTraceAndPrecedence(t *testing.T) {
+	const sample = "抱歉，目前我无法在此对话中直接生成图片。"
+	const specific = "unavailable:此对话+抱歉+无法"
+	const generic = "policy:抱歉+无法"
+	for _, tc := range []struct {
+		rules, exclude string
+		index, hits    int
+		code           string
+	}{
+		{generic + "\n" + specific, "", 1, 2, "content_policy_violation"},
+		{specific + "\n" + generic, "", 1, 2, "image_generation_unavailable"},
+		{"!" + generic + "\n" + specific, "", 2, 1, "image_generation_unavailable"},
+		{"legacy_word:抱歉\n" + specific, "", 2, 2, "image_generation_unavailable"},
+		{generic + "\n" + specific, "此对话", 0, 2, "image_generation_unavailable"},
+		{"!" + generic, "", 0, 0, "image_generation_unavailable"},
+	} {
+		draft := config.ImageSettings{ReplyRules: tc.rules, PolicyExclusions: tc.exclude}
+		got, err := PreviewImagePolicy(sample, draft)
+		live := recoveryText(imageReply{rules: imagePlan{settings: draft}.policyRules()}, sample)
+		if err != nil || got.Selected != tc.index || len(got.Hits) != tc.hits || got.Code != tc.code ||
+			got.Code != live.Code || got.Status != live.Status || got.Retryable != imageRetryable(live) || got.Message == "" {
+			t.Errorf("%q: trace %+v live %s err %v", tc.rules, got, live.Code, err)
+		}
+	}
+	for _, tc := range []struct{ kind, code string }{
+		{"missing_image", "invalid_image_reference"}, {"missing_document", "invalid_image_prompt"}, {"question", "invalid_image_prompt"},
+	} {
+		rules := imagePolicyRules{replies: tc.kind + ":需要资料"}
+		got := recoveryText(imageReply{rules: rules}, "需要资料")
+		if got.Code != tc.code || imageRetryable(got) {
+			t.Errorf("%s: %s", tc.kind, got.Code)
+		}
+		if tc.kind != "question" && recoveryText(imageReply{rules: rules, references: 1}, "需要资料").Code != "image_reference_unavailable" {
+			t.Errorf("%s: supplied reference not recognized", tc.kind)
+		}
+	}
+}
+
+func TestReplyRuleCombinedCapacity(t *testing.T) {
+	// All three old lists can be full at the same time.
+	var rules []string
+	for i := 0; i < 600; i++ {
+		rules = append(rules, fmt.Sprintf("!text:词条%d", i))
+	}
+	draft := config.ImageSettings{ReplyRules: strings.Join(rules, "\n")}
+	if err := draft.NormalizePolicyRules(); err != nil {
+		t.Fatal(err)
+	}
+	draft.PolicyKeywords = "多余项"
+	if err := draft.NormalizePolicyRules(); err == nil {
+		t.Fatal("accepted over 600 entries")
+	}
+}
 
 func TestReplyRuleSettings(t *testing.T) {
 	t.Setenv("CHATGPT2API_AUTH_KEY", "test-only")

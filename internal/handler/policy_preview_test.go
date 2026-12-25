@@ -12,6 +12,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestReplyRulePreviewDetails(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Image.ErrorMode = config.ImageErrorStandard
+	cfg.Image.PolicyKeywords = "已保存"
+	router := gin.New()
+	NewSystemHandler(cfg, nil, nil).RegisterRoutes(router.Group("/api"))
+	rec := httptest.NewRecorder()
+	body := `{"text":"已保存，缺失附件","image_reply_rules":"missing_image:缺失附件\ntext:已保存"}`
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings/policy/preview", strings.NewReader(body)))
+	var got service.PolicyPreviewDetails
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil ||
+		got.Status != 400 || got.Selected != 1 || got.Code != "invalid_image_reference" || len(got.Hits) != 2 ||
+		got.Retryable || got.Message == "" || strings.Contains(got.Message, "已保存") || cfg.Image.ReplyRules != "" {
+		t.Fatalf("unexpected preview: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestPolicyPreview(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Image.PolicyKeywords = "已保存的规则"

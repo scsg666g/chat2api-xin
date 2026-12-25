@@ -42,10 +42,9 @@ func (h *SystemHandler) previewPolicy(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	draft := config.ImageSettings{
-		PolicyKeywords: body.Keywords, PolicyGroups: body.Groups, PolicyExclusions: body.Exclusions,
-		ReplyRules: body.ReplyRules,
-	}
+	draft := h.config.ImageSnapshot()
+	draft.PolicyKeywords, draft.PolicyGroups = body.Keywords, body.Groups
+	draft.PolicyExclusions, draft.ReplyRules = body.Exclusions, body.ReplyRules
 	result, err := service.PreviewImagePolicy(body.Text, draft)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)

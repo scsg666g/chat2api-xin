@@ -371,24 +371,6 @@ func (p imagePlan) policyRules() imagePolicyRules {
 	}
 }
 
-func (rules imagePolicyRules) matchReply(text string) (kind, pattern string) {
-	text = strings.ToLower(text)
-nextRule:
-	for line := range strings.SplitSeq(rules.replies, "\n") {
-		kind, pattern, ok := strings.Cut(line, ":")
-		if !ok || pattern == "" {
-			continue
-		}
-		for term := range strings.SplitSeq(pattern, "+") {
-			if !strings.Contains(text, strings.ToLower(term)) {
-				continue nextRule
-			}
-		}
-		return kind, pattern
-	}
-	return "", ""
-}
-
 // A generic word alone must not hide a more specific configured rule.
 var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|` +
 	`我?(?:目前|现在|暂时|当前)?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|` +
@@ -413,44 +395,104 @@ func matchesApologyRefusal(text string) bool {
 		!strings.Contains(first, "太模糊") && !strings.Contains(first, "不清晰")
 }
 
-// Exclusions apply only to this fallback, never to upstream or built-in refusals.
-func (rules imagePolicyRules) match(text string) (source, ignored, excluded string) {
-	if rules.words == "" && rules.groups == "" && rules.exclusions == "" {
-		return "", "", ""
+type replyRuleMatch struct {
+	index                     int
+	kind, pattern             string
+	source, ignored, excluded string
+}
+
+// Old settings follow explicit rules in exactly the order shown by the editor.
+// Preview keeps scanning for diagnostics; production stops at the first
+// eligible match. An old rule remains a fallback, not an unconditional block.
+func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]ReplyRuleHit) (m replyRuleMatch) {
+	if rules == (imagePolicyRules{}) {
+		return
 	}
 	text = strings.ToLower(text)
 	for word := range strings.SplitSeq(rules.exclusions, "\n") {
 		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			return "", "", word
+			m.excluded = word
+			if trace == nil {
+				return
+			}
+			break
 		}
 	}
-	for word := range strings.SplitSeq(rules.words, "\n") {
-		if word != "" && strings.Contains(text, strings.ToLower(word)) {
-			if weakPolicyTerm.MatchString(word) {
-				ignored = "泛化普通词"
+	index := 0
+	for _, list := range []struct{ kind, raw string }{
+		{"", rules.replies}, {"legacy_word", rules.words}, {"legacy_group", rules.groups},
+	} {
+		if list.raw == "" {
+			continue
+		}
+		for line := range strings.SplitSeq(list.raw, "\n") {
+			index++
+			kind, pattern := list.kind, line
+			if kind == "" {
+				kind, pattern, _ = strings.Cut(line, ":")
+				if strings.HasPrefix(kind, "!") {
+					continue
+				}
+			}
+			matched, weak := matchReplyPattern(text, kind, pattern)
+			if !matched {
 				continue
 			}
-			return "自定义违规词「" + word + "」", ignored, ""
+			if trace != nil {
+				*trace = append(*trace, ReplyRuleHit{Index: index, Pattern: pattern, Kind: kind, Ignored: weak})
+			}
+			if m.index != 0 || m.excluded != "" {
+				continue
+			}
+			if weak != "" {
+				m.ignored = weak
+				continue
+			}
+			switch kind {
+			case "legacy_word":
+				m.source = "自定义违规词「" + pattern + "」"
+			case "legacy_group":
+				m.source = "自定义组合词「" + pattern + "」"
+			default:
+				if !allowExplicit {
+					continue
+				}
+				m.kind, m.pattern = kind, pattern
+			}
+			m.index = index
+			if trace == nil {
+				return
+			}
 		}
 	}
-groups:
-	for group := range strings.SplitSeq(rules.groups, "\n") {
-		var specific, apologizes, declines bool
-		for term := range strings.SplitSeq(group, "+") {
-			if term == "" || !strings.Contains(text, strings.ToLower(term)) {
-				continue groups
-			}
+	return
+}
+
+func matchReplyPattern(text, kind, pattern string) (bool, string) {
+	if kind == "legacy_word" {
+		if !strings.Contains(text, strings.ToLower(pattern)) {
+			return false, ""
+		}
+		if weakPolicyTerm.MatchString(pattern) {
+			return true, "泛化普通词"
+		}
+		return true, ""
+	}
+	var specific, apologizes, declines bool
+	for term := range strings.SplitSeq(pattern, "+") {
+		if term == "" || !strings.Contains(text, strings.ToLower(term)) {
+			return false, ""
+		}
+		if kind == "legacy_group" {
 			specific = specific || !weakPolicyTerm.MatchString(term)
 			apologizes = apologizes || strings.HasSuffix(term, "抱歉") || term == "对不起"
 			declines = declines || strings.Contains(term, "无法") || strings.Contains(term, "不能") || strings.Contains(term, "没法")
 		}
-		if !specific && !(apologizes && declines && matchesApologyRefusal(text)) {
-			ignored = "泛化组合词"
-			continue
-		}
-		return "自定义组合词「" + group + "」", ignored, ""
 	}
-	return "", ignored, ""
+	if kind == "legacy_group" && !specific && !(apologizes && declines && matchesApologyRefusal(text)) {
+		return true, "泛化组合词"
+	}
+	return true, ""
 }
 
 // Report all independent vetoes without copying private tool messages, rule
@@ -487,11 +529,12 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
 		return err
 	}
-	source, ignored, excluded := reply.rules.match(r.Text)
-	return reply.classifyMatchedText(r, err, fields, source, ignored, excluded)
+	allowExplicit := reply.rules.replies != "" && r.ToolError == "" && reply.rejection() == nil
+	return reply.classifyMatchedText(r, err, fields, reply.rules.match(r.Text, allowExplicit, nil))
 }
 
-func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error, fields map[string]any, source, ignored, excluded string) error {
+func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error, fields map[string]any, match replyRuleMatch) error {
+	source, ignored := match.source, match.ignored
 	text := strings.TrimSpace(r.Text)
 	body := withoutApology(text)
 	offer, offerBlock := sessionPromptOffer(body, reply.references)
@@ -527,33 +570,35 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 	}
 	// Never displace a confirmed upstream verdict, including signals checked
 	// again by the account cooldown path after lookup.
-	var kind string
-	if excluded == "" && reply.rules.replies != "" && r.ToolError == "" && reply.rejection() == nil {
-		var pattern string
-		kind, pattern = reply.rules.matchReply(text)
-		if kind != "" {
-			switch ClassifyAssistantNoImageText(text, time.Now().UTC()).Kind {
-			case AssistantTextContentPolicy:
-				return decision(chatgpt.ErrImagePolicy, "明确安全拒绝")
-			case AssistantTextImageQuota:
-				return decision(errImageQuotaText, "额度不足")
-			case AssistantTextImageRateLimit:
-				return decision(err, "请求限流")
-			}
-			source, ignored = "", ""
-			rule := "分类规则「" + pattern + "」"
-			fields["reply_rule"] = rule
-			switch kind {
-			case "policy":
-				fields["policy_source"], fields["lookup_state"] = rule, "本地违规词拦截"
-				return decision(chatgpt.ErrImagePolicy, "安全策略拦截")
-			case "reference":
-				return decision(chatgpt.ErrImageReference, "参考图片无效")
-			case "prompt":
-				return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
-			case "text":
-				return decision(err, "仅返回文字")
-			}
+	kind := match.kind
+	if kind != "" {
+		switch ClassifyAssistantNoImageText(text, time.Now().UTC()).Kind {
+		case AssistantTextContentPolicy:
+			return decision(chatgpt.ErrImagePolicy, "明确安全拒绝")
+		case AssistantTextImageQuota:
+			return decision(errImageQuotaText, "额度不足")
+		case AssistantTextImageRateLimit:
+			return decision(err, "请求限流")
+		}
+		ignored = ""
+		rule := "分类规则「" + match.pattern + "」"
+		fields["reply_rule"] = rule
+		switch kind {
+		case "policy":
+			fields["policy_source"], fields["lookup_state"] = rule, "本地违规词拦截"
+			return decision(chatgpt.ErrImagePolicy, "安全策略拦截")
+		case "reference":
+			return decision(chatgpt.ErrImageReference, "参考图片无效")
+		case "missing_image":
+			return decision(photo.verdict(reply.references), "缺少参考图片")
+		case "missing_document":
+			return decision(document.verdict(reply.references), "缺少参考文档")
+		case "prompt":
+			return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
+		case "question":
+			return decision(chatgpt.ErrImagePrompt, "模型追问")
+		case "text":
+			return decision(err, "仅返回文字")
 		}
 	}
 	// A label alone must not authorize a replay. Reuse both recovery guards.
