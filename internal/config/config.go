@@ -180,6 +180,7 @@ type ImageSettings struct {
 	PolicyKeywords         string       `yaml:"policy_keywords" json:"policy_keywords"`
 	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
 	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
+	ReplyRules             string       `yaml:"reply_rules" json:"reply_rules"`
 	ErrorMode              string       `yaml:"error_mode" json:"error_mode"`
 	ModelExplanation       bool         `yaml:"model_explanation" json:"model_explanation"`
 	PolicyHint             string       `yaml:"policy_hint" json:"policy_hint"`
@@ -408,6 +409,11 @@ func (s *ImageSettings) NormalizePolicyRules() error {
 		}
 		*field = words
 	}
+	rules, err := normalizeReplyRules(s.ReplyRules)
+	if err != nil {
+		return err
+	}
+	s.ReplyRules = rules
 	return nil
 }
 
@@ -507,6 +513,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_policy_keywords":         "policy_keywords",
 		"image_policy_groups":           "policy_groups",
 		"image_policy_exclusions":       "policy_exclusions",
+		"image_reply_rules":             "reply_rules",
 		"image_model_explanation":       "model_explanation",
 		"image_policy_hint":             "policy_hint",
 		"image_error_mode":              "error_mode",
@@ -537,6 +544,16 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 				if _, ok := value.(bool); !ok {
 					return nil, fmt.Errorf("%w：模型回复开关必须为布尔值", ErrImageSchedule)
 				}
+			case "reply_rules":
+				rawRules, ok := value.(string)
+				if !ok {
+					return nil, fmt.Errorf("%w：回复分类规则必须是文本", ErrImageSchedule)
+				}
+				rules, err := normalizeReplyRules(rawRules)
+				if err != nil {
+					return nil, err
+				}
+				value = rules
 			case "policy_keywords", "policy_groups", "policy_exclusions":
 				rawWords, ok := value.(string)
 				if !ok {
@@ -704,6 +721,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_keywords"] = c.Image.PolicyKeywords
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
+	result["image_reply_rules"] = c.Image.ReplyRules
 	result["image_model_explanation"] = c.Image.ModelExplanation
 	result["image_policy_hint"] = c.Image.PolicyHint
 	result["image_error_mode"] = c.Image.ErrorMode

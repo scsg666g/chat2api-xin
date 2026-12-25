@@ -265,8 +265,10 @@ func requestsOnlyJSON(prompt, answer string) bool {
 const zhChat = `(?:此|這個|这个|当前|當前)(?:對話|对话|聊天|会话|會話)`
 const zhUnavailable = `(?:無法|无法|不能|不支持|不支援)`
 
+const zhTime = `(?:目前|現在|现在|暂时|暫時|当前|當前)`
+
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
-	`我?(?:目前|現在|现在|暂时|暫時|当前|當前)?(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
+	`(?:我?` + zhTime + `?|` + zhTime + `我)(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
 	zhChat + `中?(?:暂时|暫時)?` + zhUnavailable + `(?:直接)?)(?:` +
 	`(?:生成(?:或(?:編輯|编辑|修改|修复)|图片或编辑)?|編輯|编辑|修改)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
 	`(?:申し訳(?:ありません|ございません)が、)?このチャットでは画像を直接(?:生成|編集)できません(?:が、|[。！]|$)|` +

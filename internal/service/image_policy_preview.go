@@ -28,7 +28,10 @@ func PreviewImagePolicy(text string, draft config.ImageSettings) (PolicyPreview,
 	r := chatgpt.ImageReplyText{Text: text, Assistant: true, Status: "finished_successfully", Finish: "stop"}
 	source, ignored, excluded := reply.rules.match(text)
 	fields := make(map[string]any)
-	reply.classifyMatchedText(r, chatgpt.ErrImageNotGenerated, fields, source, ignored)
+	reply.classifyMatchedText(r, chatgpt.ErrImageNotGenerated, fields, source, ignored, excluded)
+	if rule, ok := fields["reply_rule"].(string); ok {
+		source, ignored = rule, ""
+	}
 	classification, _ := fields["classification_source"].(string)
 	return PolicyPreview{Source: source, Ignored: ignored, Excluded: excluded, Classification: classification}, nil
 }

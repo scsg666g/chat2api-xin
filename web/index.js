@@ -3266,7 +3266,7 @@ const LOG_FIELDS = {
   image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
   error_code: "错误代码",
   error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据", reply_logging_disabled: "未记录模型回复",
-  classification_source: "分类依据", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
+  classification_source: "分类依据", reply_rule: "命中分类规则", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -4044,8 +4044,35 @@ Alpine.data("logs", () => {
 const POLICY_LISTS = [
   { key: "image_policy_keywords", label: "普通词", hint: "每行一个词或短语，2 至 128 个字符，忽略大小写，自动去重。「抱歉」「无法生成」等泛化词不单独拦截。", example: "不符合社区规范\nThis request conflicts with our safety guidelines" },
   { key: "image_policy_groups", label: "组合词", hint: "每组 2 至 128 个字符，至少两个不同的词，顺序不限。「抱歉+无法」「抱歉+不能」可匹配开头的直接拒绝。「无法+生成」等泛化组合不单独拦截。", example: "抱歉 + 不能\n抱歉 + 无法\n无法生成 + 社区规范" },
-  { key: "image_policy_exclusions", label: "排除词", hint: "每行一个短语，2 至 128 个字符。回复包含任意一条时，跳过整条回复的普通词和组合词。上游和内置安全规则仍生效。", example: "没有违反安全政策\n未违反社区规范" },
+  { key: "image_policy_exclusions", label: "排除词", hint: "每行一个短语，2 至 128 个字符。命中后跳过分类规则、普通词和组合词。上游和内置安全规则仍生效。", example: "没有违反安全政策\n未违反社区规范" },
 ];
+
+function readReplyRules(raw) {
+  if (!raw) return [];
+  return raw.split("\n").map(line => {
+    const split = line.indexOf(":");
+    return { kind: line.slice(0, split), pattern: line.slice(split + 1) };
+  });
+}
+
+function writeReplyRules(rows) {
+  return rows.map(row => row.kind + ":" + row.pattern).join("\n");
+}
+
+function replyRuleProblem(rows) {
+  const seen = new Map();
+  for (const [index, rule] of rows.entries()) {
+    const terms = rule.pattern.split(/[+＋]/).map(word => word.trim().toLowerCase());
+    const size = [...terms.join("+")].length;
+    const where = "第 " + (index + 1) + " 条命中词";
+    if (terms.includes("") || new Set(terms).size !== terms.length) return where + "不能留空或含重复词";
+    if (size < 2 || size > 128 || /[\r\n\0]/.test(rule.pattern)) return where + "须为 2 至 128 个字符";
+    const key = terms.sort().join("+");
+    if (seen.has(key)) return where + "与第 " + seen.get(key) + " 条重复";
+    seen.set(key, index + 1);
+  }
+  return "";
+}
 
 function policyList(raw, list) {
   const words = new Map();
@@ -4085,7 +4112,7 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
-  { key: "policy", label: "违规词管理", fields: POLICY_LISTS.map(list => list.key) },
+  { key: "policy", label: "违规词管理", fields: [...POLICY_LISTS.map(list => list.key), "image_reply_rules"] },
   { key: "mapping", label: "模型映射", fields: ["model_aliases"] },
 ];
 
@@ -4139,6 +4166,20 @@ Alpine.data("settings", () => ({
     delete this.config.model_aliases[alias];
   },
   policySample: "",
+  replyKinds: {
+    unavailable: "生图能力不可用", policy: "安全策略拦截", reference: "参考图片无效",
+    prompt: "要求补充画面描述", technical: "生图服务异常", text: "仅返回文字",
+  },
+  moveReplyRule(index, step) {
+    const rows = this.config.image_reply_rules;
+    const [row] = rows.splice(index, 1);
+    rows.splice(index + step, 0, row);
+  },
+  async removeReplyRule(index) {
+    if (await confirmDialog({ title: "删除分类规则", text: "保存后将移除第 " + (index + 1) + " 条规则。", ok: "删除" })) {
+      this.config.image_reply_rules.splice(index, 1);
+    }
+  },
   policyLists: POLICY_LISTS,
   policyIndex: 0,
   get policyListInfo() {
@@ -4148,7 +4189,7 @@ Alpine.data("settings", () => ({
     return this.policyLists.map(list => policyList(this.config?.[list.key], list));
   },
   get policyProblem() {
-    return this.policyRules.find(list => list.problem)?.problem || "";
+    return replyRuleProblem(this.config?.image_reply_rules || []) || this.policyRules.find(list => list.problem)?.problem || "";
   },
   policyPreview: "",
   policyPending: false,
@@ -4156,7 +4197,7 @@ Alpine.data("settings", () => ({
   policyRequest: null,
   get policyInput() {
     if (this.tab !== "policy" || !this.config || !this.policySample.trim() || this.policyProblem) return null;
-    const body = { text: this.policySample };
+    const body = { text: this.policySample, image_reply_rules: writeReplyRules(this.config.image_reply_rules) };
     for (const { key } of POLICY_LISTS) body[key] = this.config[key] || "";
     return body;
   },
@@ -4176,7 +4217,7 @@ Alpine.data("settings", () => ({
       try {
         const result = await api("/api/settings/policy/preview", { method: "POST", body, signal: request.signal });
         if (request.signal.aborted) return;
-        const match = result.excluded ? "命中排除词「" + result.excluded + "」，跳过自定义拦截"
+        const match = result.excluded ? "命中排除词「" + result.excluded + "」，跳过自定义规则"
           : result.source ? "命中" + result.source
           : result.ignored ? "仅命中" + result.ignored + "，不作为拦截依据"
           : "未命中自定义规则";
@@ -4248,6 +4289,7 @@ Alpine.data("settings", () => ({
     try {
       const { config } = await api("/api/settings");
       config.model_aliases ??= {};
+      config.image_reply_rules = readReplyRules(config.image_reply_rules);
       config.image_storage ??= { mode: "local", enabled: false };
       // Minimal installations may start with only an admin key and no proxy block.
       config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
@@ -4305,7 +4347,10 @@ Alpine.data("settings", () => ({
     if (fields.includes("request_queue_timeout_secs") && (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600)) {
       throw new Error("排队超时时间必须是 1 至 3600 之间的整数秒");
     }
-    const { config } = await api("/api/settings", { method: "POST", body: Object.fromEntries(fields.map((key) => [key, this.config[key]])) });
+    const body = Object.fromEntries(fields.map(key => [key, this.config[key]]));
+    if (fields.includes("image_reply_rules")) body.image_reply_rules = writeReplyRules(body.image_reply_rules);
+    const { config } = await api("/api/settings", { method: "POST", body });
+    config.image_reply_rules = readReplyRules(config.image_reply_rules);
     // A rename also moves aliases that pointed to the previous primary.
     if (fields.includes("image_model_name") && !fields.includes("model_aliases")) fields.push("model_aliases");
     fields.forEach((key) => {

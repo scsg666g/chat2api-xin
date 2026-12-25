@@ -361,12 +361,32 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 
 type imagePolicyRules struct {
 	words, groups, exclusions string
+	replies                   string
 }
 
 func (p imagePlan) policyRules() imagePolicyRules {
 	return imagePolicyRules{
 		words: p.settings.PolicyKeywords, groups: p.settings.PolicyGroups, exclusions: p.settings.PolicyExclusions,
+		replies: p.settings.ReplyRules,
 	}
+}
+
+func (rules imagePolicyRules) matchReply(text string) (kind, pattern string) {
+	text = strings.ToLower(text)
+nextRule:
+	for line := range strings.SplitSeq(rules.replies, "\n") {
+		kind, pattern, ok := strings.Cut(line, ":")
+		if !ok || pattern == "" {
+			continue
+		}
+		for term := range strings.SplitSeq(pattern, "+") {
+			if !strings.Contains(text, strings.ToLower(term)) {
+				continue nextRule
+			}
+		}
+		return kind, pattern
+	}
+	return "", ""
 }
 
 // A generic word alone must not hide a more specific configured rule.
@@ -467,11 +487,11 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
 		return err
 	}
-	source, ignored, _ := reply.rules.match(r.Text)
-	return reply.classifyMatchedText(r, err, fields, source, ignored)
+	source, ignored, excluded := reply.rules.match(r.Text)
+	return reply.classifyMatchedText(r, err, fields, source, ignored, excluded)
 }
 
-func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error, fields map[string]any, source, ignored string) error {
+func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error, fields map[string]any, source, ignored, excluded string) error {
 	text := strings.TrimSpace(r.Text)
 	body := withoutApology(text)
 	offer, offerBlock := sessionPromptOffer(body, reply.references)
@@ -485,7 +505,7 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		}
 		return cause
 	}
-	switch material := requestedMaterial(text); {
+	switch {
 	case imageQuotaDenied(text):
 		return decision(errImageQuotaText, "额度不足")
 	case imageLimitReply.MatchString(text):
@@ -504,7 +524,43 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "当前图片接口不支持仅返回 JSON 判断结果，请使用文本对话接口。", "系统提示"), "仅要求 JSON")
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
 		return decision(errTextOnlyPrompt, "仅要求文字")
-	case offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) || chatImageUnavailable.MatchString(body) || spanishSession.MatchString(body):
+	}
+	// Never displace a confirmed upstream verdict, including signals checked
+	// again by the account cooldown path after lookup.
+	var kind string
+	if excluded == "" && reply.rules.replies != "" && r.ToolError == "" && reply.rejection() == nil {
+		var pattern string
+		kind, pattern = reply.rules.matchReply(text)
+		if kind != "" {
+			switch ClassifyAssistantNoImageText(text, time.Now().UTC()).Kind {
+			case AssistantTextContentPolicy:
+				return decision(chatgpt.ErrImagePolicy, "明确安全拒绝")
+			case AssistantTextImageQuota:
+				return decision(errImageQuotaText, "额度不足")
+			case AssistantTextImageRateLimit:
+				return decision(err, "请求限流")
+			}
+			source, ignored = "", ""
+			rule := "分类规则「" + pattern + "」"
+			fields["reply_rule"] = rule
+			switch kind {
+			case "policy":
+				fields["policy_source"], fields["lookup_state"] = rule, "本地违规词拦截"
+				return decision(chatgpt.ErrImagePolicy, "安全策略拦截")
+			case "reference":
+				return decision(chatgpt.ErrImageReference, "参考图片无效")
+			case "prompt":
+				return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
+			case "text":
+				return decision(err, "仅返回文字")
+			}
+		}
+	}
+	// A label alone must not authorize a replay. Reuse both recovery guards.
+	unavailable := offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) ||
+		chatImageUnavailable.MatchString(body) || spanishSession.MatchString(body)
+	switch material := requestedMaterial(text); {
+	case kind == "unavailable" || kind == "" && unavailable:
 		blockers := reply.sessionRecoveryBlocks(r, source)
 		if !offer && !isolatedSessionFailure(body) {
 			if offerBlock == "" {
@@ -522,16 +578,16 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 			reason += "，仅附带材料确认或替代建议"
 		}
 		return decision(&imageRecoveryError{errImageUnavailable, reason}, "生图能力不可用")
-	case material != noMaterial:
+	case kind == "" && material != noMaterial:
 		return decision(material.verdict(reply.references), "要求补充参考材料")
-	case badReferenceReply.MatchString(body):
+	case kind == "" && badReferenceReply.MatchString(body):
 		return decision(chatgpt.ErrImageReference, "参考图片无法读取")
-	case imageQuestionWidget.MatchString(body):
+	case kind == "" && imageQuestionWidget.MatchString(body):
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示"), "模型追问组件")
-	case clarifyImagePrompt.MatchString(body) || clarifyImageEdit.MatchString(body) || clarifyImageTheme.MatchString(body) || clarifyImageScene.MatchString(body):
+	case kind == "" && (clarifyImagePrompt.MatchString(body) || clarifyImageEdit.MatchString(body) || clarifyImageTheme.MatchString(body) || clarifyImageScene.MatchString(body)):
 		return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
-	case technicalImageFailure.MatchString(body):
-		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedTechnicalFailure.MatchString(body) {
+	case kind == "technical" || technicalImageFailure.MatchString(body):
+		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedTechnicalFailure.MatchString(body) && technicalImageFailure.MatchString(body) {
 			return decision(&imageRecoveryError{err, "明确的临时生图故障"}, "生图服务异常")
 		}
 		return decision(err, "生图服务异常")

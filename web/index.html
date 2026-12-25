@@ -2414,6 +2414,35 @@
 
             <div x-show="tab === 'policy'">
               <div class="setting-row setting-row-block">
+                <div class="row row-between row-wrap">
+                  <div class="setting-text">
+                    <div class="row row-xs">
+                      <span class="setting-name">回复分类规则</span>
+                      <span class="text-xs text-muted num" x-text="config.image_reply_rules.length + ' / 200 条'"></span>
+                      <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="分类优先级" data-tip="仅匹配未出图的最终回复。明确的安全拒绝、额度不足、限流和排除词优先。分类规则优先于普通词和组合词，重试仍需满足原有条件。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                    </div>
+                    <p class="setting-desc">从上到下取首条命中。用 + 连接的词须全部出现，顺序不限。单独填写「抱歉」也会生效。</p>
+                  </div>
+                  <button type="button" class="btn btn-sm" :disabled="!!busy || config.image_reply_rules.length >= 200" @click="config.image_reply_rules.push({kind: 'unavailable', pattern: ''})"><ui-icon name="plus" class="icon-sm"></ui-icon>添加规则</button>
+                </div>
+                <div class="text-sm text-muted" x-show="!config.image_reply_rules.length">示例：此对话中 + 无法 + 生成图片 → 生图能力不可用</div>
+                <template x-for="(rule, index) in config.image_reply_rules" :key="index">
+                  <div class="row row-wrap">
+                    <span class="text-xs text-muted num" x-text="index + 1"></span>
+                    <input class="input input-sm grow" x-model="rule.pattern" :aria-label="'第 ' + (index + 1) + ' 条命中词'" placeholder="命中词，例如：此对话中+无法+生成图片" :disabled="!!busy">
+                    <ui-select x-model="rule.kind" :aria-label="'第 ' + (index + 1) + ' 条回复分类'" :disabled="!!busy">
+                      <template x-for="(label, key) in replyKinds" :key="key"><option :value="key" x-text="label"></option></template>
+                    </ui-select>
+                    <div class="row row-xs">
+                      <button type="button" class="btn btn-ghost btn-sm" :disabled="!!busy || !index" @click="moveReplyRule(index, -1)">上移</button>
+                      <button type="button" class="btn btn-ghost btn-sm" :disabled="!!busy || index === config.image_reply_rules.length - 1" @click="moveReplyRule(index, 1)">下移</button>
+                      <button type="button" class="btn btn-error btn-soft btn-sm" :disabled="!!busy" @click="removeReplyRule(index)">删除</button>
+                    </div>
+                  </div>
+                </template>
+                <span class="text-xs text-danger" x-show="policyProblem" x-text="policyProblem" role="alert"></span>
+              </div>
+              <div class="setting-row setting-row-block">
                 <div class="setting-text">
                   <div class="row row-between row-wrap">
                     <div class="row row-xs">
@@ -2433,7 +2462,6 @@
                   <p class="setting-desc" x-text="policyIndex === 1 ? '每行一组，用 + 连接，同组词全部出现才命中。' : policyIndex === 2 ? '每行一条，仅排除自定义匹配，内置安全规则仍生效。' : '每行一条，仅匹配未出图的模型最终回复。'"></p>
                 </div>
                 <textarea id="policy-words" class="textarea textarea-sm" rows="8" x-model="config[policyListInfo.key]" :aria-label="policyListInfo.label" :disabled="!!busy" :aria-invalid="!!policyRules[policyIndex].problem" :placeholder="'例如：' + policyListInfo.example"></textarea>
-                <span class="text-xs text-danger" x-show="policyProblem" x-text="policyProblem" role="alert"></span>
               </div>
               <div class="setting-row setting-row-block">
                 <div class="setting-text">
