@@ -619,7 +619,8 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		}
 	}
 	// A label alone must not authorize a replay. Reuse both recovery guards.
-	unavailable := offer || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) ||
+	// A rejected offer still identifies a session limitation, not permission to retry.
+	unavailable := offer || offerBlock != "" || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) ||
 		chatImageUnavailable.MatchString(body) || spanishSession.MatchString(body)
 	switch material := requestedMaterial(text); {
 	case kind == "unavailable" || kind == "" && unavailable:

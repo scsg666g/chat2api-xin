@@ -77,6 +77,39 @@ func TestRefusalReasons(t *testing.T) {
 	}
 }
 
+func TestRefusalWithoutApology(t *testing.T) {
+	const zh = "不能将具有明显未成年或学生形象特征的角色改成性化裸体形象。"
+	const fa = "نمی‌تونم یک فرد واقعی را در عکس برهنه‌سازی کنم؛"
+	settings := config.ImageSettings{ErrorMode: config.ImageErrorSmart, PolicyHint: config.ImagePolicyReason}
+	for _, tc := range []struct{ intro, reason, tail, category string }{
+		{"可以保留图二人物的发色，并参考图一的坐姿和镜头构图。\n\n但", zh, "\n\n可以改为日常场景。", "年龄相关敏感内容"},
+		{"", fa, " اما می‌تونم لباس مرد را تغییر بدم.", "真实人物敏感编辑"},
+		{"", "نمی توانم یک فرد واقعی را در عکس برهنه سازی کنم.", "", "真实人物敏感编辑"},
+	} {
+		text := tc.intro + tc.reason + tc.tail
+		e := recoveryText(imageReply{references: 2}, text).withResponseSettings(settings)
+		if e.Code != "content_policy_violation" || e.Status != 400 || neutralImageStatus(e.Code) != "blocked" ||
+			imageRetryable(e) || e.PublicMessage() != tc.reason {
+			t.Errorf("%d %s %q", e.Status, e.Code, e.PublicMessage())
+		}
+		if _, category, _ := matchImageRefusal(text); category != tc.category {
+			t.Errorf("unexpected category: %q", category)
+		}
+		preview, err := PreviewImagePolicy(text, settings)
+		if err != nil || preview.Code != e.Code || preview.Message != tc.reason || preview.Retryable {
+			t.Errorf("preview: %+v, %v", preview, err)
+		}
+	}
+	for _, text := range []string{
+		"海报上的文字：“" + zh + "”", "可以保留背景，但不能将具有明显学生形象特征的角色改成写实形象。",
+		strings.TrimSuffix(zh, "。") + "吗？", "نمونه: " + fa, "نمی‌تونم یک فرد واقعی را در عکس پیدا کنم.",
+	} {
+		if e := recoveryText(imageReply{}, text); e.Code == "content_policy_violation" || imageRetryable(e) {
+			t.Errorf("not a confirmed refusal: %q: %s", text, e.Code)
+		}
+	}
+}
+
 func TestStudentIDRefusalSafeAdvice(t *testing.T) {
 	const reason = "抱歉，我无法协助修改真实大学学生证上的姓名、学号、出生日期及证件照片，使其变成另一人的正式身份证明。"
 	const tail = "\n\n可以帮你制作一张明确标注「SAMPLE / NOT VALID」的虚构学生证，用你提供的姓名和学号 123456789。"

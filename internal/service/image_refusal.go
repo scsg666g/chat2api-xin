@@ -80,7 +80,12 @@ var (
 		{russianDocumentRefusal, "真实医疗凭证", "可改用带有醒目示例标记的虚构样稿。"},
 		{schoolDocumentRefusal, "真实学籍证明", "可改用带有醒目示例标记的虚构样稿。"},
 		{jaEditDenied, "年龄相关敏感内容", "可改为非性化的日常场景。"},
+		{regexp.MustCompile(refusedEdit + `(?:将|把)(?:具有|带有)(?:明显)?(?:未成年人?(?:或学生)?|学生)(?:形象|外观)特征的(?:角色|人物)` +
+			`(?:改|修改|编辑)(?:成|为)性化的?(?:裸体|裸露)形象` + refusalEnd),
+			"年龄相关敏感内容", "可改为非性化的日常场景。"},
 		{enFaceSwapDenied, "人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(`^` + persianRefusal + `(?:یک )?فرد واقعی (?:را|رو) (?:در|داخل) (?:عکس|تصویر) برهنه[\x{200c} ]?سازی کنم(?:[.!؛]|$)`),
+			"真实人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
 		{regexp.MustCompile(`^` + persianRefusal + `تصویر افراد واقعی را به[\x{200c} ]?گونه[\x{200c} ]?ای ویرایش کنم که لباسشان به لباس زیر سکسی و نمایان تبدیل شود(?:[.!؛]|$)`),
 			"真实人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
 		{regexp.MustCompile(refusedEdit + `(?:` +
@@ -128,7 +133,7 @@ func matchImageRefusal(text string) (sentence, category, advice string) {
 		if sentence := rule.pattern.FindString(text); sentence != "" {
 			// Some older matchers allow a comma before further details.
 			// Only quote them when they match a complete sentence.
-			if len(sentence) < len(text) && strings.TrimRight(sentence, "。.!！…;；") == sentence {
+			if len(sentence) < len(text) && strings.TrimRight(sentence, "。.!！…;；؛") == sentence {
 				continue
 			}
 			return strings.Join(strings.Fields(sentence), " "), rule.category, rule.advice

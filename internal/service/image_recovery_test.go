@@ -178,6 +178,43 @@ func TestSessionMaterialRecovery(t *testing.T) {
 	}
 }
 
+func TestSessionOfferWithReferences(t *testing.T) {
+	const chat = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
+	const scene = chat + "不过，你提供的四张参考图和完整场景描述已经足够明确，可以直接用于图像生成。\n\n我可以帮你进一步整理成高精度英文提示词，重点锁定人物面部一致性、左右人物位置、50mm过肩镜头，以及16:9电影级写实质感。"
+	const pixel = chat + "可以帮你将这张参考图转化为精确的 Minecraft 16×16 像素绘制方案，包括透明 Alpha 背景和色彩细节。"
+	const english = "I can help refine the cinematic 16:9 composition and create a precise image-generation prompt using all four references, but I can’t generate or edit the image in this chat."
+	for _, tc := range []struct {
+		text string
+		refs int
+	}{
+		{scene, 4}, {pixel, 1}, {english, 4},
+		{strings.Replace(english, "can’t", "cannot", 1), 4},
+		{strings.Replace(english, "four", "three", 1), 3},
+	} {
+		e := recoveryText(imageReply{references: tc.refs}, tc.text)
+		if e.Code != "image_generation_unavailable" || e.Status != 502 || !imageRetryable(e) || recoveryReason(e) == "" {
+			t.Errorf("%s: %s (%s)", tc.text, e.Code, imageRetrySkipReason(e))
+		}
+		for _, reply := range []imageReply{{}, {references: tc.refs, streamRejection: upstream.ErrImagePolicy}} {
+			if imageRetryable(recoveryText(reply, tc.text)) {
+				t.Errorf("missing references or stream rejection: %q", tc.text)
+			}
+		}
+	}
+	for _, text := range []string{
+		"Caption: " + english, english + " Please upload a photo.", english + " Image is pending.",
+		strings.Replace(english, "four", "two", 1), strings.Replace(english, "four", "other", 1),
+		strings.Replace(english, "in this chat.", "without another reference.", 1),
+		strings.Replace(english, "in this chat.", "in this chat because it violates our content policy.", 1),
+		scene + "请再上传参考图。", scene + "原任务正在生成。", pixel + "请求违反安全政策。",
+		strings.Replace(pixel, "像素绘制方案", "像素图片", 1),
+	} {
+		if imageRetryable(recoveryText(imageReply{references: 4}, text)) {
+			t.Errorf("unexpected retry: %q", text)
+		}
+	}
+}
+
 func TestStyleWordsInSessionOffer(t *testing.T) {
 	const offer = "抱歉，我目前无法在此对话中直接生成或修改图片。不过可以帮你整理成精准的图生图提示词，最大限度保留参考图的面部特征，同时实现"
 	for _, style := range []string{"男性化改造、服饰配色和姿态调整", "女性化造型", "中性化风格", "人性化设计"} {
