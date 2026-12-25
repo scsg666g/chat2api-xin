@@ -128,13 +128,8 @@ func (s *OverviewService) Calls(ctx context.Context, period string, refresh bool
 	if err != nil {
 		return result, err
 	}
-	// Image aliases are one model for the overview. The request name is
-	// preserved in the call log for troubleshooting.
-	imageModels := s.config.ImageModelNames()
-	aliases := make(map[string]string, len(imageModels))
-	for _, model := range imageModels[1:] {
-		aliases[model] = imageModels[0]
-	}
+	// Keep the caller-visible model name for statistics. Aliases are public
+	// entry points and must not be merged into the internal target model.
 	models := map[string]*ModelCalls{}
 	for _, sample := range samples {
 		if sample.Time.Before(result.Start) || sample.Time.After(result.End) {
@@ -145,9 +140,6 @@ func (s *OverviewService) Calls(ctx context.Context, period string, refresh bool
 		index := min(int(sample.Time.Sub(result.Start)/step), len(result.Trend)-1)
 		result.Trend[index].add(sample)
 		model := sample.Model
-		if primary, ok := aliases[model]; ok {
-			model = primary
-		}
 		if models[model] == nil {
 			models[model] = &ModelCalls{Model: model}
 		}

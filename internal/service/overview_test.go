@@ -63,7 +63,10 @@ func TestOverviewMatchesLogsAcrossPeriods(t *testing.T) {
 	if got.SuccessRate == nil || *got.SuccessRate != 100 || got.TechnicalFailed != 0 || got.AverageDurationMS == nil || *got.AverageDurationMS != 1000 {
 		t.Fatalf("incorrect success rate or duration: %+v", got)
 	}
-	if len(result.Models) != 2 || result.Models[0].Model != "gpt-image-2" || result.Models[0].Total != 4 || result.Models[1].Model != "gpt-image-unknown" {
+	if len(result.Models) != 3 ||
+		result.Models[0].Model != "gpt-image-2" || result.Models[0].Total != 2 ||
+		result.Models[1].Model != "gpt-image-2.5" || result.Models[1].Total != 2 ||
+		result.Models[2].Model != "gpt-image-unknown" || result.Models[2].Total != 1 {
 		t.Fatalf("unexpected models: %+v", result.Models)
 	}
 	var trendTotal, trendFailed int
