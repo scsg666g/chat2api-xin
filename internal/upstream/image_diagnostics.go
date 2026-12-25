@@ -152,6 +152,10 @@ func (d *imageDiagnostics) observe(raw any, present bool, info imageTurnInfo, ha
 // successes small. A failed GET must not erase the last decoded observation.
 func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 	d := p.diagnostics
+	if p.authRefreshTried {
+		fields["poll_auth_refresh_attempted"] = true
+		fields["poll_auth_refresh_succeeded"] = p.authRefreshSucceeded
+	}
 	last := d.latest
 	if last.asyncType == "" {
 		return

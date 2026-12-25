@@ -500,6 +500,21 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			var ids []string
 			reply := imageReply{prompt: request.Prompt, text: policyText.String(), stream: stream, streamRejection: streamRejection, references: len(request.Images)}
 			probe := client.ImageProbe(conversationID)
+			probe.SetTokenRefresh(func(refreshCtx context.Context) (string, error) {
+				next, invalid, refreshErr := s.accounts.RefreshTokenAfter401(refreshCtx, lease)
+				if refreshErr != nil || next == "" || next == activeToken {
+					if invalid {
+						s.accounts.MarkInvalidIfTokenMatches(refreshCtx, lease.AccountID, activeToken, "图片轮询认证失败且凭据刷新未恢复")
+					}
+					if refreshErr != nil {
+						return "", refreshErr
+					}
+					return "", errors.New("图片轮询凭据刷新未返回新凭据")
+				}
+				activeToken = next
+				callLog.Add("图片轮询认证失败，已刷新凭据并继续原会话", map[string]any{"position": index})
+				return next, nil
+			})
 			probe.ConfirmMissingSources = reply.references == 0 && reply.rejection() == nil
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {

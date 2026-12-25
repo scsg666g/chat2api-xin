@@ -91,6 +91,15 @@ func (u *OpenAIBackendAPI) WithAccountID(accountID string) *OpenAIBackendAPI {
 	return u
 }
 
+// SetAccessToken replaces the credential used for subsequent requests on this
+// client. It is intended for resuming reads of an already-submitted turn after
+// a successful token refresh; it must not trigger a new generation request.
+func (u *OpenAIBackendAPI) SetAccessToken(token string) {
+	if token != "" {
+		u.accessToken = token
+	}
+}
+
 // WithBaseURL 允许覆盖上游基础地址（用于单元测试与隔离验证）。
 func (u *OpenAIBackendAPI) WithBaseURL(baseURL string) *OpenAIBackendAPI {
 	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {

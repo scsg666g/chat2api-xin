@@ -90,6 +90,40 @@ func TestProbeRetriesRetrievalRateLimit(t *testing.T) {
 	}
 }
 
+func TestProbeRefreshesTokenAndResumesSameConversationOnce(t *testing.T) {
+	m := &probeTransport{statuses: []int{401, 200}, body: `{"messages":[]}`}
+	api := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("existing-turn")
+	refreshes := 0
+	api.SetTokenRefresh(func(context.Context) (string, error) {
+		refreshes++
+		return "refreshed-token", nil
+	})
+	if ids, err := api.Check(t.Context(), true); err != nil || len(ids) != 0 {
+		t.Fatal(ids, err)
+	}
+	if refreshes != 1 || len(m.paths) != 2 || m.paths[0] != m.paths[1] || !strings.Contains(m.paths[0], "existing-turn") {
+		t.Fatalf("refresh=%d paths=%v", refreshes, m.paths)
+	}
+	d := map[string]any{}
+	api.AddDiagnostics(d)
+	if d["poll_auth_refresh_attempted"] != true || d["poll_auth_refresh_succeeded"] != true {
+		t.Fatal(d)
+	}
+}
+
+func TestProbeDoesNotRetryGenerationWhenPollingAuthRefreshFails(t *testing.T) {
+	m := &probeTransport{statuses: []int{401}, body: `{"messages":[]}`}
+	api := (&OpenAIBackendAPI{baseURL: "https://test.invalid", proxy: m}).ImageProbe("existing-turn")
+	refreshes := 0
+	api.SetTokenRefresh(func(context.Context) (string, error) {
+		refreshes++
+		return "", errors.New("refresh unavailable")
+	})
+	if _, err := api.Check(t.Context(), true); err == nil || refreshes != 1 || len(m.paths) != 1 {
+		t.Fatalf("err=%v refresh=%d paths=%v", err, refreshes, m.paths)
+	}
+}
+
 func TestImageProbeStates(t *testing.T) {
 	for _, tc := range []struct {
 		msg  string

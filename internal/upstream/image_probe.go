@@ -161,28 +161,38 @@ type ImageProbe struct {
 	// Opt in only for a request submitted without reference images.
 	ConfirmMissingSources bool
 
-	reply         ImageReplyText
-	finalReply    bool
-	fileLinkOnly  bool
-	diagnostics   imageDiagnostics
-	client        *OpenAIBackendAPI
-	id            string
-	legacy        bool
-	checks        int
-	state         string
-	textKey       [32]byte
-	confirmedKey  [32]byte
-	textCheckAt   time.Time
-	sawTask       bool
-	sawImageTask  bool
-	active        bool
-	processing    bool
-	fourCandidate bool
-	fourDecision  string
-	fourSignal    string
-	fourVerified  string
-	finalError    bool
-	confirmFourAt time.Time
+	reply                ImageReplyText
+	finalReply           bool
+	fileLinkOnly         bool
+	diagnostics          imageDiagnostics
+	client               *OpenAIBackendAPI
+	refreshToken         func(context.Context) (string, error)
+	authRefreshTried     bool
+	authRefreshSucceeded bool
+	id                   string
+	legacy               bool
+	checks               int
+	state                string
+	textKey              [32]byte
+	confirmedKey         [32]byte
+	textCheckAt          time.Time
+	sawTask              bool
+	sawImageTask         bool
+	active               bool
+	processing           bool
+	fourCandidate        bool
+	fourDecision         string
+	fourSignal           string
+	fourVerified         string
+	finalError           bool
+	confirmFourAt        time.Time
+}
+
+// SetTokenRefresh permits one credential refresh while reading the existing
+// conversation. Check retries only the GET that failed; generation is never
+// resubmitted by this path.
+func (p *ImageProbe) SetTokenRefresh(refresh func(context.Context) (string, error)) {
+	p.refreshToken = refresh
 }
 
 func (u *OpenAIBackendAPI) ImageProbe(id string) *ImageProbe {
@@ -198,6 +208,14 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	previous, checkAt := p.textKey, p.textCheckAt
 	p.textKey, p.textCheckAt = [32]byte{}, time.Time{}
 	data, err := p.client.conversation(ctx, p.id, &p.legacy, once)
+	if isUnauthorized(err) && p.refreshToken != nil && !p.authRefreshTried && ctx.Err() == nil {
+		p.authRefreshTried = true
+		if token, refreshErr := p.refreshToken(ctx); refreshErr == nil && token != "" {
+			p.client.SetAccessToken(token)
+			p.authRefreshSucceeded = true
+			data, err = p.client.conversation(ctx, p.id, &p.legacy, once)
+		}
+	}
 	if err != nil {
 		p.state = "查询异常"
 		p.diagnostics.textWait.reset()
@@ -275,6 +293,14 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 		}
 	}
 	return out.ids, out.err
+}
+
+func isUnauthorized(err error) bool {
+	if errors.Is(err, ErrTokenInvalidated) {
+		return true
+	}
+	var failure *UpstreamHTTPError
+	return errors.As(err, &failure) && failure.StatusCode == http.StatusUnauthorized
 }
 
 // A tool may still be running on the first numeric 4 after 3. In that case

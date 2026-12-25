@@ -31,6 +31,8 @@ func redactImageReply(text string) string {
 // Keep structured payloads, internal endpoints and operational diagnostics
 // out of client errors even if they appear inside an assistant message.
 var imageReplyURL = regexp.MustCompile(`(?i)https?://[^\s，。！？、；<>“”]+`)
+var sandboxImageFileLink = regexp.MustCompile(`(?i)\[[^\]\r\n]{1,128}\]\(sandbox:/mnt/data/[^/\\()\r\n]{1,190}\.(?:png|webp|jpe?g)\)`)
+var imageReplyBadge = regexp.MustCompile(`(?i)</?badge\s*>`)
 var privateImageReply = regexp.MustCompile(
 	`(?i)[{}<>\x00-\x08\x0b\x0c\x0e-\x1f]|://|[\w.+-]+@[\w.-]+|\b(?:localhost|[\w.-]+\.(?:internal|local|lan))\b|` +
 		`\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]+|/backend-api/|\b(?:tool_calls?|image_gen|traceback|request_id|conversation_id|account_id)\b|` +
@@ -41,6 +43,8 @@ func publicImageReply(text string) string {
 	if text == "" || !utf8.ValidString(text) || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "```") {
 		return ""
 	}
+	text = sandboxImageFileLink.ReplaceAllString(text, "[上游临时图片链接已隐藏]")
+	text = imageReplyBadge.ReplaceAllString(text, "")
 	text = imageReplyURL.ReplaceAllString(redactImageReply(text), "[已隐藏]")
 	if privateImageReply.MatchString(text) || imageOperationalReply.MatchString(text) || strings.TrimSpace(strings.ReplaceAll(text, "[已隐藏]", "")) == "" {
 		return ""

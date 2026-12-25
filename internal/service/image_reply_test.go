@@ -713,6 +713,9 @@ func TestPublicImageReplyPrivacy(t *testing.T) {
 	if got := publicImageReply("请重新上传图片。\nAuthorization: Bearer private"); got != "请重新上传图片。\n[已隐藏]" {
 		t.Fatal(got)
 	}
+	if got := publicImageReply("图片已完成：[下载 PNG](sandbox:/mnt/data/private.png)"); got != "图片已完成：[上游临时图片链接已隐藏]" {
+		t.Fatal(got)
+	}
 	if got := publicImageReply(strings.Repeat("🌼", 3000)); !utf8.ValidString(got) || utf8.RuneCountInString(got) != 2048 || !strings.HasSuffix(got, "…") {
 		t.Fatal("invalid or unbounded public reply")
 	}

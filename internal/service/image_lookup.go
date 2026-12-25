@@ -709,9 +709,13 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 				(errors.Is(err, chatgpt.ErrImagePollTimeout) || errors.Is(err, chatgpt.ErrImageNotGenerated)) {
 				fields["lookup_state"] = "仅有文件链接，未取得有效图片"
 				fields["classification_source"] = "模型返回图片文件链接"
+				fields["upstream_completion_claim_without_asset"] = true
 				message := "模型返回了文件链接，但未取得可返回的图片。"
 				if errors.Is(err, chatgpt.ErrImagePollTimeout) {
 					message = "等待图片结果超时。" + message
+				}
+				if final.Text != "" {
+					message += " 上游回复：" + final.Text
 				}
 				err = withImageReply(err, message, "系统提示")
 			}
