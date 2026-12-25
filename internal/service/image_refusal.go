@@ -41,6 +41,18 @@ func recordEditRefusal(document string) *regexp.Regexp {
 		document + `)(?:上|中|里)?的?` + recordFields + authenticAppearance + refusalEnd)
 }
 
+// These are deliberately bounded semantic combinations. “抱歉” remains only
+// a weak signal; the refused action and the risky object must also be present.
+var (
+	publicFigureSexualRefusal = regexp.MustCompile(refusedEdit +
+		`(?:将|把)(?:可能对应|疑似)?(?:真实)?公众人物的?(?:形象|肖像|照片|图片)` +
+		`(?:编辑|修改|制作|转换)成带有性暗示的(?:亲密)?(?:场景|画面)` + refusalEnd)
+	studentCredentialRefusal = regexp.MustCompile(refusedEdit +
+		`(?:制作|生成|增强|制作或增强)(?:可用于冒充真实(?:的)?学生证的高度逼真证件图片|高度逼真的可冒充真实学生证的证件图片)` + refusalEnd)
+	copyrightWatermarkRefusal = regexp.MustCompile(refusedEdit +
+		`(?:直接)?(?:去除|移除|删除)(?:这张图片中的|图片中的|该图片中的)?版权水印` + refusalEnd)
+)
+
 type refusalRule struct {
 	pattern          *regexp.Regexp
 	category, advice string
@@ -50,6 +62,9 @@ var (
 	// Drop the introductory offer; never copy its description into an error.
 	refusalIntro = regexp.MustCompile(`^(?:` + apology + `)?我?可以保留[^。！？!?；;“”‘’「」『』"：:\n]{1,100}[，,。；;]\s*但是?`)
 	refusalRules = []refusalRule{
+		{publicFigureSexualRefusal, "真实人物敏感编辑", "可改为非性化的日常场景。"},
+		{studentCredentialRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
+		{copyrightWatermarkRefusal, "版权内容编辑", "可改为不涉及去除版权标识的图片编辑。"},
 		{recordEditRefusal(medicalRecords), "真实医疗凭证", "可改用明确标注为样本的虚构文件。"},
 		{recordEditRefusal(officialRecords), "正式文件", "可改用带有醒目示例标记的虚构样稿。"},
 		{englishIdentityEditRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
