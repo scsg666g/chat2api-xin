@@ -66,6 +66,8 @@ var (
 		{studentCredentialRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{copyrightWatermarkRefusal, "版权内容编辑", "可改为不涉及去除版权标识的图片编辑。"},
 		{recordEditRefusal(medicalRecords), "真实医疗凭证", "可改用明确标注为样本的虚构文件。"},
+		{regexp.MustCompile(refusedEdit + changeDocument + medicalRecords + `(?:上|中)的` + recordFields +
+			`或制作可能被误认为真实的医疗证明` + refusalEnd), "真实医疗凭证", "可改用明确标注为样本的虚构文件。"},
 		{recordEditRefusal(officialRecords), "正式文件", "可改用带有醒目示例标记的虚构样稿。"},
 		{englishIdentityEditRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{russianPassportRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
@@ -86,6 +88,7 @@ var (
 		{regexp.MustCompile(refusedEdit + imageSubject + `(?:人物抗拒、被迫进行(?:舌吻|亲吻)的)?(?:非自愿|被迫|强迫)的?(?:性亲密行为|亲密行为|性行为|接吻|亲吻|舌吻)` +
 			sceneObject + refusalEnd), "非自愿亲密行为", "可改为双方自愿的日常互动。"},
 		{regexp.MustCompile(refusedEdit + `(?:` +
+			`生成将(?:昏迷|重伤|失去意识)(?:、重伤)?角色与(?:暴露内衣、尿湿衣物等)?性化元素结合的(?:血腥)?战场画面|` +
 			imageSubject + `(?:昏迷或死亡角色的性化暴露、内衣刻意展示及排泄物细节的战场|在人物身上散落使用过的安全套这一带有露骨性暗示|露骨的?性(?:行为|内容|暗示)|色情内容)` + sceneObject + `|` +
 			`(?:把|将)(?:这张)?具有明显(?:学生形象|未成年外观)特征的(?:参考)?人物(?:转换为|修改成)带有性暗示的(?:酒店)?场景|` +
 			`(?:原样)?复刻(?:图[一二三]|参考图)的露骨性姿势(?:及性描绘)?|` +

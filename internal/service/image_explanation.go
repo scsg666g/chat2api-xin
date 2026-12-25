@@ -4,10 +4,23 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 )
+
+// publicImageReply already filters transport details. In smart mode prefer
+// the full final answer, but fall back to the closed-vocabulary extractors
+// for personal records, prompt dumps and other sensitive text.
+var sensitiveSessionText = regexp.MustCompile(`(?i)\[已隐藏\]|\x60\x60\x60|[a-z0-9_-]{32,}|\d{6,}|(?:\d[ -]){5,}|` +
+	`\b(?:private|confidential|secret|password|token|cookie|authorization|system prompt|developer message|user input|passport|phone number|date of birth|home address)\b|` +
+	`姓名|身份信息|身份证|护照|证件号|号码|联系方式|手机号|电话|住址|诊断证明|病历|银行卡|账号|账户|密钥|密码|令牌|内部|系统指令|系统提示词|用户输入|原始提示词|提示词[：:]|^示例[：:]`)
+
+func shareableSessionText(text string) bool {
+	return strings.IndexFunc(text, unicode.IsLetter) >= 0 && !sensitiveSessionText.MatchString(text) &&
+		!translationHeading.MatchString(text) && !promptHeading.MatchString(text)
+}
 
 // The verdict and the wording are separate. These patterns are only used
 // for display, after publicImageReply and the same-attempt assistant checks.

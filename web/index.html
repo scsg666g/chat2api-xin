@@ -2315,9 +2315,9 @@
                 <div class="setting-text">
                   <div class="row row-xs">
                     <span class="setting-name">优先展示模型说明</span>
-                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="优先展示模型说明帮助" data-tip="只展示本次模型已确认的失败说明或补充要求。无法安全提取时使用系统提示。安全拦截由下方选项单独控制。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="优先展示模型说明帮助" data-tip="优先返回本轮已确认的会话回复，保留换行和补充要求。回复可能含请求内容；检测到敏感信息时只提取说明或使用系统提示。安全拦截由下方单独控制。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
                   </div>
-                  <p class="setting-desc">让调用者看到模型给出的原因和修改要求。</p>
+                  <p class="setting-desc">生图失败时，优先向调用者返回本轮模型回复。</p>
                 </div>
                 <div class="tabs tabs-box tabs-sm segmented" role="group" aria-label="优先展示模型说明">
                   <template x-for="[value, label] in onOff">
@@ -2329,7 +2329,7 @@
                 <div class="setting-text">
                   <div class="row row-xs">
                     <span class="setting-name">安全拒绝提示</span>
-                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="安全拒绝提示说明" data-tip="优先展示模型的拒绝原因。选择「原因与建议」时，优先保留模型给出的安全建议，否则使用系统建议。无法安全提取时返回标准提示。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="安全拒绝提示说明" data-tip="「拒绝原因」仅展示拒绝说明；「原因与建议」优先返回本轮模型回复。检测到敏感信息时，提取可展示的原因并补充建议，或返回标准提示。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
                   </div>
                   <p class="setting-desc">只影响内容安全拦截时的提示，不改变审核结果。</p>
                 </div>

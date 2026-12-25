@@ -514,7 +514,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 					decision := ClassifyAssistantNoImageText(notice, time.Now().UTC())
 					switch decision.Kind {
 					case AssistantTextContentPolicy:
-						err = withBusinessReply(chatgpt.ErrImagePolicy, notice)
+						err = reclassifyImageReply(err, withBusinessReply(chatgpt.ErrImagePolicy, notice))
 					case AssistantTextImageQuota, AssistantTextImageRateLimit:
 						outcome = repository.ImageOutcome{Kind: repository.ImageOutcomeImageCooldown, CooldownUntil: decision.CooldownUntil, DefaultBackoffs: decision.DefaultBackoffs, Reason: decision.Reason}
 						kind, code := "insufficient_quota", "insufficient_quota"
@@ -523,7 +523,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 						}
 						err = &ImageError{Err: errors.New(decision.Reason), Status: 429, Type: kind, Code: code, RetryAfter: decision.RetryAfterSecs, accountSwitched: true}
 					case AssistantTextTechnicalError:
-						err = errImageTechnical
+						err = reclassifyImageReply(err, errImageTechnical)
 					default:
 						if errors.Is(err, errImageQuotaText) {
 							until := imageQuotaReset(notice, time.Now(), time.Duration(s.config.ImageQuotaCooldownSeconds())*time.Second)

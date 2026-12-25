@@ -152,6 +152,16 @@ func withImageReply(err error, text, source string) error {
 	return err
 }
 
+// A later error classification must not discard a verified assistant
+// message or promote diagnostic text from LastReply to a public answer.
+func reclassifyImageReply(previous, cause error) error {
+	var reply *imageReplyError
+	if errors.As(previous, &reply) && reply.source == "AI 最终回复" && !errors.Is(previous, errImagePromptEcho) {
+		return &imageReplyError{error: cause, message: reply.message, source: reply.source}
+	}
+	return cause
+}
+
 // Diagnostic payloads are not assistant messages. Accept a human-readable
 // explanation only for an identified image business error.
 var imageBusinessText = regexp.MustCompile(`(?i)(?:图片|图像|参考图|原图|提示词|安全策略|内容政策|内容安全|审核|图生图|生图|额度|请求过于频繁|\b(?:image|images|prompt|mask|content policy|safety policy|rate limit|quota|moderation|resolution|aspect ratio)\b)`)

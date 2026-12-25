@@ -345,7 +345,12 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 			if r.Finish != "" && r.Finish != "stop" && r.Finish != "content_filter" {
 				return err
 			}
-		} else if !finalImageRefusal(r) {
+		} else if r.Finish != "content_filter" && !finalImageRefusal(r) {
+			return err
+		}
+	case errors.Is(err, errImageTechnical):
+		if r.Finish != "stop" || r.IsError || probe.ImageActive() || probe.ImageProcessing() ||
+			ClassifyAssistantNoImageText(r.Text, time.Now().UTC()).Kind != AssistantTextTechnicalError {
 			return err
 		}
 	default:
@@ -364,11 +369,29 @@ func (p imagePlan) policyRules() imagePolicyRules {
 	}
 }
 
-// An apology or a generic inability to generate is not a reason for refusal.
-// Keep specific rules (e.g. 无法+平台规则) effective even after a weak match.
+// A generic word alone must not hide a more specific configured rule.
 var weakPolicyTerm = regexp.MustCompile(`^(?:(?:非常|很)?抱歉|对不起|` +
 	`我?(?:目前|现在|暂时|当前)?(?:无法|不能|没法)(?:直接)?(?:生成|制作|创建|编辑|修改|绘制)?(?:图片|图像)?|` +
 	`(?:生成|制作|创建|编辑|修改|绘制)(?:图片|图像)?|图片|图像|生图)$`)
+
+// A configured apology + inability pair is meaningful together when it
+// opens a direct refusal. Do not match a caption or a later quotation.
+var directApologyRefusal = regexp.MustCompile(`^(?:` + apology + `|对不起[，,。!！\s]*)我?` + refusalVerb +
+	`(?:生成|创建|制作|绘制|处理|编辑|修改|篡改|替换|更改|移除|删除|完成|提供|帮助|协助|把|将|为|对|根据|按照)`)
+
+func matchesApologyRefusal(text string) bool {
+	first, _ := replySentence(text)
+	if !directApologyRefusal.MatchString(first) || strings.ContainsAny(first, "？?") {
+		return false
+	}
+	// A request for missing input or a service failure is not a safety block.
+	body := withoutApology(first)
+	return !weakPolicyTerm.MatchString(strings.TrimRight(body, "。！!.")) &&
+		!technicalImageFailure.MatchString(body) && !reTechnicalRefusal.MatchString(first) &&
+		!rePlanQuotaRefusal.MatchString(first) && !reRateLimitRefusal.MatchString(first) &&
+		!strings.Contains(first, "请重新上传") && !strings.Contains(first, "请稍后") &&
+		!strings.Contains(first, "太模糊") && !strings.Contains(first, "不清晰")
+}
 
 // Exclusions apply only to this fallback, never to upstream or built-in refusals.
 func (rules imagePolicyRules) match(text string) (source, ignored, excluded string) {
@@ -392,14 +415,16 @@ func (rules imagePolicyRules) match(text string) (source, ignored, excluded stri
 	}
 groups:
 	for group := range strings.SplitSeq(rules.groups, "\n") {
-		specific := false
+		var specific, apologizes, declines bool
 		for term := range strings.SplitSeq(group, "+") {
 			if term == "" || !strings.Contains(text, strings.ToLower(term)) {
 				continue groups
 			}
 			specific = specific || !weakPolicyTerm.MatchString(term)
+			apologizes = apologizes || strings.HasSuffix(term, "抱歉") || term == "对不起"
+			declines = declines || strings.Contains(term, "无法") || strings.Contains(term, "不能") || strings.Contains(term, "没法")
 		}
-		if !specific {
+		if !specific && !(apologizes && declines && matchesApologyRefusal(text)) {
 			ignored = "泛化组合词"
 			continue
 		}
@@ -467,6 +492,9 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		return decision(chatgpt.ErrImageRateLimit, "请求限流")
 	case finalImageRefusal(r):
 		fields["policy_source"] = "已确认的模型文字拒绝"
+		if source != "" {
+			fields["matched_policy_rule"] = source
+		}
 		if _, category, _ := matchImageRefusal(text); category != "" {
 			fields["refusal_category"] = category
 		}
@@ -510,13 +538,16 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 	case sceneFollowup.MatchString(body):
 		return decision(err, "模型追问场景")
 	case chatgpt.ImageGenerationDeferred(body):
+		if message := publicImageReply(text); shareableSessionText(message) {
+			return decision(err, "仅返回生成说明")
+		}
 		return decision(withImageReply(err, "本次仅返回了文字说明，未生成图片。可在提示词中注明「直接出图，无需先确认」后重试。", "系统提示"), "仅返回生成说明")
+	case text != "" && text == strings.TrimSpace(reply.prompt):
+		return decision(errImagePromptEcho, "仅复述提示词")
 	case source != "":
 		fields["policy_source"] = source
 		fields["lookup_state"] = "本地违规词拦截"
 		return decision(chatgpt.ErrImagePolicy, "自定义安全规则")
-	case text != "" && text == strings.TrimSpace(reply.prompt):
-		return decision(errImagePromptEcho, "仅复述提示词")
 	}
 	return decision(err, "仅返回文字，原因不明")
 }

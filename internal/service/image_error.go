@@ -124,6 +124,10 @@ func (e *ImageError) responseHint() (string, string) {
 	case "image_not_generated", "invalid_image_reference", "invalid_image_prompt",
 		"invalid_image_request", "content_policy_violation", "image_capability_mismatch",
 		"image_generation_unavailable", "image_reference_unavailable":
+	case "upstream_error":
+		if !errors.Is(e.Err, errImageTechnical) {
+			return e.defaultMessage(), "系统提示"
+		}
 	default:
 		return e.defaultMessage(), "系统提示"
 	}
@@ -132,10 +136,21 @@ func (e *ImageError) responseHint() (string, string) {
 	}
 	if reply.source == "AI 最终回复" || reply.source == "AI 流式回复" {
 		if e.Code == "content_policy_violation" {
+			if reply.source == "AI 最终回复" && e.policyHint == config.ImagePolicyAdvice && shareableSessionText(reply.message) {
+				return reply.message, reply.source
+			}
 			if message, label := policyExplanation(reply.message, e.policyHint); message != "" {
 				return message, reply.source + " · " + label
 			}
-		} else if e.modelReply {
+			if reply.source == "AI 最终回复" && e.policyHint == config.ImagePolicyReason {
+				if first, _ := replySentence(reply.message); shareableSessionText(first) {
+					return first, reply.source + " · 拒绝说明"
+				}
+			}
+		} else if e.modelReply && !errors.Is(e.Err, errTextOnlyPrompt) {
+			if reply.source == "AI 最终回复" && shareableSessionText(reply.message) {
+				return reply.message, reply.source
+			}
 			if message := modelFailureExplanation(e, reply.message); message != "" {
 				return message, reply.source + " · 失败说明"
 			}

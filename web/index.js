@@ -3266,7 +3266,7 @@ const LOG_FIELDS = {
   image_route: "生图线路", upstream_image_model: "上游生图模型", reference_count: "请求参考图数",
   error_code: "错误代码",
   error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据", reply_logging_disabled: "未记录模型回复",
-  classification_source: "分类依据", refusal_category: "拒绝类别", ignored_policy_signal: "已忽略的弱信号",
+  classification_source: "分类依据", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "最大换号次数",
@@ -4043,7 +4043,7 @@ Alpine.data("logs", () => {
 /** 左侧分组：保存时只提交改动字段，服务端按字段合并。 */
 const POLICY_LISTS = [
   { key: "image_policy_keywords", label: "普通词", hint: "每行一个词或短语，2 至 128 个字符，忽略大小写，自动去重。「抱歉」「无法生成」等泛化词不单独拦截。", example: "不符合社区规范\nThis request conflicts with our safety guidelines" },
-  { key: "image_policy_groups", label: "组合词", hint: "每行一组，用 + 分隔至少两个不同的词，须全部出现，顺序不限。每组最多 128 个字符。「无法+生成」等仅含泛化词的组合不拦截。", example: "无法生成 + 社区规范\ncannot create + safety guidelines" },
+  { key: "image_policy_groups", label: "组合词", hint: "每组 2 至 128 个字符，至少两个不同的词，顺序不限。「抱歉+无法」「抱歉+不能」可匹配开头的直接拒绝。「无法+生成」等泛化组合不单独拦截。", example: "抱歉 + 不能\n抱歉 + 无法\n无法生成 + 社区规范" },
   { key: "image_policy_exclusions", label: "排除词", hint: "每行一个短语，2 至 128 个字符。回复包含任意一条时，跳过整条回复的普通词和组合词。上游和内置安全规则仍生效。", example: "没有违反安全政策\n未违反社区规范" },
 ];
 
