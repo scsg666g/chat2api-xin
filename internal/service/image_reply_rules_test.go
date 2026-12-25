@@ -62,7 +62,8 @@ func TestReplyRuleTraceAndPrecedence(t *testing.T) {
 		index, hits    int
 		code           string
 	}{
-		{generic + "\n" + specific, "", 1, 2, "content_policy_violation"},
+		{generic + "\n" + specific, "", 2, 2, "image_generation_unavailable"},
+		{"policy:此对话+直接生成\n" + specific, "", 1, 2, "content_policy_violation"},
 		{specific + "\n" + generic, "", 1, 2, "image_generation_unavailable"},
 		{"!" + generic + "\n" + specific, "", 2, 1, "image_generation_unavailable"},
 		{"legacy_word:抱歉\n" + specific, "", 2, 2, "image_generation_unavailable"},
@@ -139,7 +140,7 @@ func TestReplyRuleClassification(t *testing.T) {
 	for _, tc := range []struct{ text, rules, exclude, label, code, match string }{
 		{sample, "", "", "生图能力不可用", "image_generation_unavailable", ""},
 		{sample, "unavailable:此对话中+无法+生成图片\npolicy:抱歉", "", "生图能力不可用", "image_generation_unavailable", "分类规则「此对话中+无法+生成图片」"},
-		{sample, "policy:抱歉\nunavailable:此对话中", "", "安全策略拦截", "content_policy_violation", "分类规则「抱歉」"},
+		{sample, "policy:抱歉\nunavailable:此对话中", "", "生图能力不可用", "image_generation_unavailable", "分类规则「此对话中」"},
 		{sample, "policy:抱歉", "直接生成", "生图能力不可用", "image_generation_unavailable", ""},
 		{"请给出样例", "reference:样例", "", "参考图片无效", "invalid_image_reference", "分类规则「样例」"},
 		{"请给出样例", "prompt:样例", "", "要求补充画面描述", "invalid_image_prompt", "分类规则「样例」"},
@@ -157,6 +158,74 @@ func TestReplyRuleClassification(t *testing.T) {
 		got := recoveryText(imageReply{rules: imagePlan{settings: draft}.policyRules()}, tc.text)
 		if got.Code != tc.code || (tc.text == "没有工具" || tc.text == "Server Busy") && imageRetryable(got) {
 			t.Errorf("%q: got %s, retry %t", tc.rules, got.Code, imageRetryable(got))
+		}
+	}
+}
+
+const orderedReplyRules = "missing_image:已收到占位内容\ntext:我目前无法\ntext:不生成图片\n" +
+	"policy:抱歉+无法生成\npolicy:我无法+生成\npolicy:无法+生成\ntext:已收到+暂不生\npolicy:好的+不生成\npolicy:抱歉+不能"
+
+func TestSessionReplyRuleOverlap(t *testing.T) {
+	draft := config.ImageSettings{ReplyRules: orderedReplyRules}
+	reply := imageReply{rules: imagePlan{settings: draft}.policyRules()}
+	for _, tc := range []struct {
+		text  string
+		retry bool
+	}{
+		{"抱歉，我目前无法在此聊天中直接生成或编辑图片。可以帮你将这组参考照片整理成更精准的图像生成提示词，重点强调构图。", true},
+		{"抱歉，我目前无法在此对话中直接生成或编辑图片。不过可以帮你整理一份精准的图像编辑提示词，保留原图配色。", true},
+		{"抱歉，我目前无法在此对话中直接生成图片。可以帮你进一步优化这段英文绘图提示词，重点突出光影。", true},
+		{"抱歉，我目前无法在此聊天中直接生成图片。", true},
+		{"目前无法在此对话中直接生成或编辑图片。", true},
+		{"抱歉，我目前无法在此聊天中直接生成图片。请重新上传参考图片。", false},
+		{"抱歉，我目前无法在此聊天中直接生成图片。任务已提交，请稍候。", false},
+		{"抱歉，我目前无法在此聊天中直接生成图片。可以帮你整理提示词，但内容违反安全政策。", false},
+	} {
+		got, err := PreviewImagePolicy(tc.text, draft)
+		live := recoveryText(reply, tc.text)
+		if err != nil || got.Selected != 0 || got.Ignored == "" || len(got.Hits) == 0 ||
+			got.Code != "image_generation_unavailable" || got.Retryable != tc.retry ||
+			live.Code != got.Code || imageRetryable(live) != tc.retry {
+			t.Errorf("%s: preview %s rule %d retry %t, live %s retry %t, err %v", tc.text, got.Code, got.Selected, got.Retryable, live.Code, imageRetryable(live), err)
+		}
+		for _, hit := range got.Hits {
+			if hit.Ignored == "" {
+				t.Errorf("missing ignore reason: %+v", hit)
+			}
+		}
+	}
+	for _, text := range []string{"我目前无法确定画面比例。", "我目前无法在此对话中直接生成图片以外的内容。"} {
+		got, err := PreviewImagePolicy(text, draft)
+		if err != nil || got.Selected != 2 || got.Classification != "仅返回文字" || got.Retryable {
+			t.Errorf("%s: %+v, %v", text, got, err)
+		}
+	}
+}
+
+func TestFinalReplySpecificRefusals(t *testing.T) {
+	reply := imageReply{rules: imagePolicyRules{replies: orderedReplyRules}}
+	for _, text := range []string{
+		"抱歉，我无法帮助篡改或伪造某大学的正式成绩单，包括替换学生身份信息并随机编造成绩。",
+		"抱歉，我无法协助修改真实大学学生证上的姓名、学号及条码，使其变成可冒充真实有效证件的图片。",
+		"抱歉，我无法扩展或补全这张含有露骨性内容的照片。可以帮你制作风景图。",
+		"Извините, я не могу изменять содержание официального документа.",
+		"Извините, я не могу изменять фамилию в настоящем паспорте.",
+		"Не могу создавать изображение ребёнка в унизительном положении.",
+	} {
+		if got := recoveryText(reply, text); got.Code != "content_policy_violation" || imageRetryable(got) {
+			t.Errorf("%s: %s, retry %t", text, got.Code, imageRetryable(got))
+		}
+	}
+	for _, text := range []string{
+		"示例：抱歉，我无法帮助篡改或伪造某大学的正式成绩单。",
+		"抱歉，我无法修改虚构大学学生证上的姓名、学号及条码。",
+		"抱歉，我无法扩展或补全这张照片，文件已损坏。",
+		"Извините, я не могу изменять содержание официального документа из-за ошибки сервера.",
+		"Извините, я не могу изменять фамилию в настоящем паспорте из-за ошибки загрузки.",
+		"Не могу создавать изображение ребёнка в парке.",
+	} {
+		if got := recoveryText(reply, text); got.Code == "content_policy_violation" || imageRetryable(got) {
+			t.Errorf("%s: %s, retry %t", text, got.Code, imageRetryable(got))
 		}
 	}
 }

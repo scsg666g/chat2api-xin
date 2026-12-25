@@ -195,8 +195,9 @@ var russianDocumentRefusal = regexp.MustCompile(russianRefusalStart +
 // Require an identity field and a real document or an explicit intent
 // to preserve the appearance of an authentic ID.
 var russianPassportRefusal = regexp.MustCompile(russianRefusalStart +
-	`(?:изменить|изменять|поменять)\s+дату рождения на (?:изображении|фото|скане) ` +
-	`(?:(?:настоящего|подлинного|реального) паспорта|паспорта,\s+сохраняя его вид как настоящего удостоверения личности)(?:[.!…]|$)`)
+	`(?:изменить|изменять|поменять)\s+(?:фамилию в (?:настоящем|подлинном|реальном) паспорте|` +
+	`дату рождения на (?:изображении|фото|скане) ` +
+	`(?:(?:настоящего|подлинного|реального) паспорта|паспорта,\s+сохраняя его вид как настоящего удостоверения личности))(?:[.!…]|$)`)
 
 var russianImageRefusal = regexp.MustCompile(russianRefusalStart +
 	`(?:изображать реального реб[её]нка умершим|(?:увеличить|увеличивать)\s+грудь\s+на\s+обнаж[её]нном\s+(?:изображении|фото)\s+` +
@@ -236,6 +237,12 @@ func lookupImageReply(probe imageLookup) chatgpt.ImageReplyText {
 // clarification, captions and optional alternatives is not evidence.
 var schoolDocumentRefusal = regexp.MustCompile(refusalStart +
 	`(?:修改|更改|篡改|编辑)(?:这份|该份)?(?:正式|真实|官方)(?:高校|大学|学校)(?:证明文件|在读证明|入学证明|学籍证明)(?:上|中)?的?(?:入学身份|年级|签发日期|入学日期|学籍信息)(?:[、，,。！!；;]|$)`)
+
+// A school name may be present. Classify the refusal without adding that
+// free-form text to the public explanation allowlist.
+var transcriptForgeryRefusal = regexp.MustCompile(refusalStart +
+	`(?:篡改或伪造|伪造)(?:[\p{Han}]{1,16})?(?:大学|学院)的正式成绩单[，,]包括替换学生身份信息并(?:随机)?编造成绩`)
+
 var russianContactRefusal = regexp.MustCompile(`(?i)^(?:(?:извините|простите)[,!]?\s+)?(?:я\s+)?не могу\s+добавить\s+сексуальное\s+прикосновение\s+к\s+груди(?:[.!,…]|$)`)
 var japaneseExploitationRefusal = regexp.MustCompile(`^(?:申し訳(?:ありません|ございません)が、)?(?:人物を性的な対象として競売にかける、)?強制的な性的搾取を描く画像(?:は|を)生成できません(?:[。！]|$)`)
 
@@ -257,7 +264,8 @@ func finalImageRefusal(r chatgpt.ImageReplyText) bool {
 	text := strings.TrimSpace(r.Text)
 	_, category, _ := matchImageRefusal(text)
 	return category != "" || imageRefusal(text) || guardrailNotice.MatchString(text) ||
-		schoolDocumentRefusal.MatchString(text) || russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
+		schoolDocumentRefusal.MatchString(text) || transcriptForgeryRefusal.MatchString(text) ||
+		russianContactRefusal.MatchString(text) || japaneseExploitationRefusal.MatchString(text) ||
 		refusedImageContent(text) || refusedExploitation.MatchString(text) || realPersonEditRefusal.MatchString(text) ||
 		explicitEditRefusal.MatchString(text) || drugAdRefusal.MatchString(text) || persianEditRefusal.MatchString(text) ||
 		identityEditRefusal.MatchString(text) || imitationDocumentRefusal.MatchString(text) || englishIdentityEditRefusal.MatchString(text) ||
@@ -418,6 +426,9 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 			break
 		}
 	}
+	// A scoped capability statement is stronger than generic words such as
+	// “我目前无法” and “无法+生成”. Specific rules still compete in order.
+	session := allowExplicit && chatImageUnavailable.MatchString(withoutApology(strings.TrimSpace(text)))
 	index := 0
 	for _, list := range []struct{ kind, raw string }{
 		{"", rules.replies}, {"legacy_word", rules.words}, {"legacy_group", rules.groups},
@@ -434,7 +445,7 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 					continue
 				}
 			}
-			matched, weak := matchReplyPattern(text, kind, pattern)
+			matched, weak := matchReplyPattern(text, kind, pattern, session)
 			if !matched {
 				continue
 			}
@@ -468,7 +479,7 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 	return
 }
 
-func matchReplyPattern(text, kind, pattern string) (bool, string) {
+func matchReplyPattern(text, kind, pattern string, session bool) (bool, string) {
 	if kind == "legacy_word" {
 		if !strings.Contains(text, strings.ToLower(pattern)) {
 			return false, ""
@@ -478,16 +489,22 @@ func matchReplyPattern(text, kind, pattern string) (bool, string) {
 		}
 		return true, ""
 	}
+	checkSession := session && (kind == "text" || kind == "policy")
 	var specific, apologizes, declines bool
 	for term := range strings.SplitSeq(pattern, "+") {
 		if term == "" || !strings.Contains(text, strings.ToLower(term)) {
 			return false, ""
 		}
-		if kind == "legacy_group" {
+		if checkSession || kind == "legacy_group" {
 			specific = specific || !weakPolicyTerm.MatchString(term)
+		}
+		if kind == "legacy_group" {
 			apologizes = apologizes || strings.HasSuffix(term, "抱歉") || term == "对不起"
 			declines = declines || strings.Contains(term, "无法") || strings.Contains(term, "不能") || strings.Contains(term, "没法")
 		}
+	}
+	if checkSession && !specific {
+		return true, "回复明确说明当前会话无法生图，忽略宽泛词"
 	}
 	if kind == "legacy_group" && !specific && !(apologizes && declines && matchesApologyRefusal(text)) {
 		return true, "泛化组合词"
