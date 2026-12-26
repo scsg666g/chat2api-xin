@@ -436,7 +436,8 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 	}
 	// A scoped capability statement is stronger than generic words such as
 	// “我目前无法” and “无法+生成”. Specific rules still compete in order.
-	session := allowExplicit && chatImageUnavailable.MatchString(withoutApology(strings.TrimSpace(text)))
+	body := withoutApology(strings.TrimSpace(text))
+	session := allowExplicit && (chatImageUnavailable.MatchString(body) || formattedSessionFailure.MatchString(body))
 	index := 0
 	for _, list := range []struct{ kind, raw string }{
 		{"", rules.replies}, {"legacy_word", rules.words}, {"legacy_group", rules.groups},
@@ -634,6 +635,8 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 	unavailable := offer || offerBlock != "" || unavailableImageReply.MatchString(body) || russianUnavailableImageReply.MatchString(body) ||
 		chatImageUnavailable.MatchString(body) || spanishSession.MatchString(body)
 	switch material := requestedMaterial(text); {
+	case kind == "" && reply.references > 0 && r.ToolError == "" && chatgpt.RequestsVisibleSource(text) && reply.rejection() == nil:
+		return decision(withImageReply(chatgpt.ErrImageReference, "模型未读到可见的原图。请上传包含画面内容的原图，并将透明蒙版单独提交。", "系统提示"), "原图全透明，模型要求重新上传")
 	case kind == "unavailable" || kind == "" && unavailable:
 		blockers := reply.sessionRecoveryBlocks(r, source)
 		if !offer && !isolatedSessionFailure(body) {

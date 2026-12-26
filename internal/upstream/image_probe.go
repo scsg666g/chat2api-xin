@@ -147,6 +147,14 @@ func RequestsSourceImages(text string) bool {
 	return missingSourceImages.MatchString(strings.TrimSpace(text))
 }
 
+// A transparent mask is valid. Require a diagnosis of the received source
+// and an explicit request to resubmit the original.
+var transparentSource = regexp.MustCompile(`^(?:目前|当前)?(?:上传|收到)的(?:图片|参考图|原图)是全透明(?:画布|空白图|图层)[，,](?:没有可见|未包含|无法读取)[^。！？\n]{1,60}。[ \t\n]*请重新上传[^。！？\n]{0,48}(?:原始图片|原始画面|原图)[。！]?$`)
+
+func RequestsVisibleSource(text string) bool {
+	return transparentSource.MatchString(strings.TrimSpace(text))
+}
+
 // Match a standalone decision, not a caption, conditional or search widget.
 // This is only for the assistant's completed answer, never the user prompt.
 var deferredImageLine = regexp.MustCompile(`(?m)^[ \t]*(?:\*\*)?(?:我(?:先进行[^，。！？\r\n]{1,32}研究[，,]\s*)?)?(?:暂时|目前|本轮|本次)不(?:会)?生成(?:图片|图像)[。！!]?(?:\*\*)?[ \t\r]*$`)
@@ -160,6 +168,8 @@ func ImageGenerationDeferred(text string) bool {
 type ImageProbe struct {
 	// Opt in only for a request submitted without reference images.
 	ConfirmMissingSources bool
+	// Only applicable when the request already includes a reference.
+	ConfirmTransparentSource bool
 
 	reply                ImageReplyText
 	finalReply           bool
@@ -246,8 +256,10 @@ func (p *ImageProbe) Check(ctx context.Context, once bool) ([]string, error) {
 	// An edit recheck must still point to the same message, even if its
 	// replacement has identical text. Keep diagnostic history independent.
 	deferred := out.deferred && !p.sawImageTask
-	missing := p.ConfirmMissingSources && !p.sawImageTask && out.task && out.info.tool == "finished_successfully" &&
-		out.waitKey != ([32]byte{}) && p.reply.ToolError == "" && RequestsSourceImages(out.reply.Text)
+	missing := !p.sawImageTask && out.task && out.info.tool == "finished_successfully" &&
+		out.waitKey != ([32]byte{}) && p.reply.ToolError == "" &&
+		(p.ConfirmMissingSources && RequestsSourceImages(out.reply.Text) ||
+			p.ConfirmTransparentSource && RequestsVisibleSource(out.reply.Text))
 	if missing {
 		// Reuse the normal two-read confirmation, including message identity
 		// and the grace period for a late result after a helper tool.

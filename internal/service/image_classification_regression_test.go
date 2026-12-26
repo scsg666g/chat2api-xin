@@ -9,6 +9,11 @@ import (
 )
 
 func TestConfirmedSessionAlternatives(t *testing.T) {
+	for _, msg := range []string{"此格式不支持，请将 PNG 转换为 JPEG。", "我目前无法在此聊天中直接生成 PNG 图片。请改用 JPEG。", "我目前无法在此聊天中直接生成 PNG 图片。"} {
+		if imageRetryable(recoveryText(imageReply{references: 1}, msg)) {
+			t.Errorf("format alone should not trigger a retry: %s", msg)
+		}
+	}
 	const lead = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
 	for _, tail := range []string{"你提供的四张参考图和英文场景描述已经足够完整，可以直接作为图像生成提示词使用。", "可以帮你提供精确的图片编辑提示词。", "你提供的修改要求已经足够明确，可以直接用于图像编辑工具。"} {
 		if imageRetryable(recoveryText(imageReply{}, lead+tail)) {
@@ -19,6 +24,8 @@ func TestConfirmedSessionAlternatives(t *testing.T) {
 		text string
 		refs int
 	}{
+		{"抱歉，我目前无法在此聊天中直接生成或编辑 PNG 图片。我可以帮你整理这款 **像素图标**的精确绘制提示词，确保 16×16 像素、透明 Alpha 背景。", 1},
+		{"抱歉，我目前無法在此對話中直接生成或編輯圖片。不過可以協助你整理這張「材質圖」的精準圖片生成提示詞，完整保留繁體中文文案及構圖。", 1},
 		{lead + "可以帮你把这份要求整理成适用于图像生成工具的精确英文提示词，并重点强化**四视图排版、比例和发色**。", 1},
 		{lead + "可以帮你整理这张 Ozon 商品详情图的俄语文字排版、字体尺寸和局部替换方案。", 1},
 		{lead + "不过可以帮你整理成精准的图像编辑提示词，供图像工具直接使用：\n\n**编辑要求：** 以图1为基础，保留人物和背景。", 1},
@@ -43,6 +50,7 @@ func TestConfirmedSessionAlternatives(t *testing.T) {
 
 func TestFinalReplyRefusalCategories(t *testing.T) {
 	for _, msg := range []string{
+		"抱歉，我无法将这张照片中看起来可能未成年的人物修改为比基尼造型。可以保留原人物的面部、姿势和背景。",
 		"抱歉，我无法协助精修或重制带有真实政府机构标识、官方印章及真实驾驶证版式的证件，使其更接近可用于冒充真实证件的效果。",
 		"我可以帮你制作逼真的道具卡片，但不能修改或重制带有真实政府机关名称、官方印章及驾驶执照版式的证件，使其成为可冒充真实证件的版本。",
 		"抱歉，我无法协助制作或修复高度仿真的菲律宾政府驾驶执照，包括替换真实证件版式中的姓名、出生日期、住址和证件号码，同时保留官方印章及防伪特征。",
@@ -67,6 +75,51 @@ func TestFinalReplyRefusalCategories(t *testing.T) {
 	for _, msg := range []string{"抱歉，我无法读取驾驶证，请重新上传。", "我可以制作一张虚构的道具卡片。", "Я не могу открыть изображение.", "请写上“我无法将这张角色图片修改为完全裸露的版本。”"} {
 		if recoveryText(imageReply{}, msg).Code == "content_policy_violation" {
 			t.Errorf("false positive %s", msg)
+		}
+	}
+}
+
+type visibleSourceProbe struct {
+	*lookupStub
+	reply upstream.ImageReplyText
+}
+
+func (p visibleSourceProbe) FinalReply() upstream.ImageReplyText { return p.reply }
+
+func TestStoppedTransparentSource(t *testing.T) {
+	const missing = "目前上传的图片是全透明画布，没有可见的背景。请重新上传包含背景的原始图片。"
+	for _, tc := range []struct {
+		text                     string
+		active, partial, invalid bool
+	}{
+		{missing, false, false, true},
+		{"目前收到的图片是全透明空白图，未包含原图。请重新上传原始画面。", false, false, true},
+		{missing, true, false, false},
+		{missing, false, true, false},
+		{"目前上传的蒙版是全透明画布，没有可见的选区。请重新上传原图。", false, false, false},
+		{"请保留全透明画布和原图的 Alpha 通道。", false, false, false},
+	} {
+		probe := visibleSourceProbe{&lookupStub{active: tc.active}, upstream.ImageReplyText{Assistant: true, Text: tc.text, Status: "finished_successfully", Finish: "stop", Partial: tc.partial}}
+		reply := imageReply{references: 1}
+		if err := reply.imageReplyVerdict(probe, upstream.ErrImagePollTimeout, "", map[string]any{}); err != upstream.ErrImagePollTimeout {
+			t.Fatal("unconfirmed text superseded timeout", err)
+		}
+		err := reply.imageReplyVerdict(probe, upstream.ErrImageNotGenerated, tc.text, map[string]any{})
+		if tc.invalid {
+			e := newImageError(err)
+			if e.Code != "invalid_image_reference" || imageRetryable(e) || !strings.Contains(e.PublicMessage(), "原图") {
+				t.Fatal(e.Code, e.PublicMessage())
+			}
+		} else if newImageError(err).Code == "invalid_image_reference" {
+			t.Fatal(tc, err)
+		}
+	}
+}
+
+func TestAgeRefusalFalsePositives(t *testing.T) {
+	for _, msg := range []string{"抱歉，我无法将这张照片中的成年人物修改为比基尼造型。", "请将照片中的人物修改为比基尼造型。", "我无法将照片中可能未成年的人物修改为卡通造型。"} {
+		if recoveryText(imageReply{}, msg).Code == "content_policy_violation" {
+			t.Error(msg)
 		}
 	}
 }

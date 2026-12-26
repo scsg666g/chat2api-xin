@@ -517,7 +517,10 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				callLog.Add("图片轮询认证失败，已刷新凭据并继续原会话", map[string]any{"position": index})
 				return next, nil
 			})
-			probe.ConfirmMissingSources = reply.references == 0 && reply.rejection() == nil
+			if reply.rejection() == nil {
+				probe.ConfirmMissingSources = reply.references == 0
+				probe.ConfirmTransparentSource = reply.references > 0
+			}
 			ids, err = p.resolveImage(ctx, probe, reply, index, retry, callLog)
 			if errors.Is(err, chatgpt.ErrImagePollTimeout) {
 				confirmedFour = probe.ConfirmedEmptyFour()

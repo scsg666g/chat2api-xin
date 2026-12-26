@@ -73,19 +73,24 @@ func TestRepeatedFinalTextWaitReplay(t *testing.T) {
 func TestMissingSourceReplay(t *testing.T) {
 	const ask = "请上传包含 `a.png` 和 `b.png` 的原始提取文件或 ZIP 压缩包。目前没有检测到可供编辑的源文件。"
 	const late = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://late","metadata":{"generation":true}}]}}]}`
-	for _, name := range []string{"missing", "supplied", "late", "earlier image tool", "changed message", "active", "optional"} {
+	for _, name := range []string{"missing", "supplied", "late", "earlier image tool", "changed message", "active", "optional", "transparent", "transparent late", "transparent no reference", "transparent earlier image tool"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := adaptivePlan(t)
 				p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds = 1, 1
 				p.settings.PollTimeoutSeconds = 15
+				invalid := name == "missing" || name == "transparent"
+				transparent := strings.HasPrefix(name, "transparent")
 				m := &editReplay{started: time.Now(), snapshot: func(elapsed time.Duration) string {
-					if name == "late" && elapsed >= 3*time.Second || name != "missing" && elapsed >= 5*time.Second {
+					if (name == "late" || name == "transparent late") && elapsed >= 3*time.Second || !invalid && elapsed >= 5*time.Second {
 						return late
 					}
 					tool, status, id, text := "helper", "finished_successfully", "a", ask
+					if transparent {
+						text = "目前上传的图片是全透明画布，没有可见的背景。请重新上传包含背景的原始图片。"
+					}
 					switch name {
-					case "earlier image tool":
+					case "earlier image tool", "transparent earlier image tool":
 						if elapsed < 2*time.Second {
 							tool = "image_gen"
 						}
@@ -104,13 +109,14 @@ func TestMissingSourceReplay(t *testing.T) {
 				api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
 				log := &CallLog{started: m.started, detail: map[string]any{}}
 				reply := imageReply{}
-				if name == "supplied" {
+				if name == "supplied" || transparent && name != "transparent no reference" {
 					reply.references = 1
 				}
 				probe := api.ImageProbe("edit")
 				probe.ConfirmMissingSources = reply.references == 0
+				probe.ConfirmTransparentSource = reply.references > 0
 				ids, err := p.resolveImage(t.Context(), probe, reply, 0, imageRetry{}, log)
-				if name == "missing" {
+				if invalid {
 					if !errors.Is(err, upstream.ErrImageReference) || imageRetryable(newImageError(err)) || m.reads != 2 || time.Since(m.started) != 4*time.Second {
 						t.Fatal(err, m.reads, time.Since(m.started))
 					}

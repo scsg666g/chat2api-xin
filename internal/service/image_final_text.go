@@ -123,7 +123,7 @@ const toolPromptDescription = `整理成适用于\s*` + promptTool + `(?:\s*[/�
 const promptDescription = `(?:` + makePromptDescription + `|` + draftPromptDescription + `|` + toolPromptDescription + `)` +
 	`(?:（[\p{Han}a-zA-Z0-9 :：×\-]{1,32}）|\([\p{Han}a-zA-Z0-9 :：×\-]{1,32}\))?`
 
-const offerHelp = `(?:(?:帮|幫|帮助|幫助|为|為|给|給)[你您])?`
+const offerHelp = `(?:(?:帮|幫|帮助|幫助|协助|協助|为|為|给|給)[你您])?`
 
 // "提供" is only an offer when the assistant explicitly provides a prompt.
 var providePromptOffer = regexp.MustCompile(`^[。！!，,]\s*(?:(?:不过|但是?)[，,]?\s*)?我?可以(?:为你|给你)提供一(?:份|段)(?:专业的|详细的|完整的)?(?:图片生成|图像生成|修复|修图)?提示词[。！!]?$`)
@@ -272,7 +272,7 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 		return reason == "", reason
 	}
 	i := strings.IndexAny(body, "。，,！!")
-	if i <= 0 || chatImageUnavailable.FindString(body[:i]) != body[:i] {
+	if i <= 0 || (chatImageUnavailable.FindString(body[:i]) != body[:i] && !formattedSessionFailure.MatchString(body)) {
 		return false, ""
 	}
 	tail := body[i:]
@@ -356,6 +356,9 @@ const zhChat = `(?:此|這個|这个|当前|當前)(?:對話|对话|聊天|会�
 const zhUnavailable = `(?:無法|无法|不能|不支持|不支援)`
 
 const zhTime = `(?:目前|現在|现在|暂时|暫時|当前|當前)`
+
+// A format-specific statement alone is not sufficient to retry.
+var formattedSessionFailure = regexp.MustCompile(`^我?` + zhTime + `?` + zhUnavailable + `在` + zhChat + `中直接生成或(?:编辑|編輯)[ \t]*(?i:png|jpe?g|webp)[ \t]*(?:图片|圖片|图像|圖像)[。！!，,].`)
 
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
 	`(?:我?` + zhTime + `?|` + zhTime + `我)(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
