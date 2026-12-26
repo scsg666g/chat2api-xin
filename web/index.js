@@ -3243,6 +3243,7 @@ const LOG_FIELDS = {
   async_4_decision: "状态 4 快速确认判断",
   async_4_signal: "状态 4 异常来源", async_4_confirmed: "状态 4 无图确认", reference_index: "参考图序号",
   retry_reason: "重试判断依据",
+  retry_remaining_ms: "剩余生成预算（毫秒）",
   capability_failures: "连续生图能力异常次数", recovered_from: "补试成功前的错误代码",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",

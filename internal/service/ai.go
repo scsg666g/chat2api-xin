@@ -75,6 +75,7 @@ type ImageError struct {
 	confirmedFour   string
 	responseMode    string
 	responseLimit   int
+	batchSummary    string
 	policyHint      string
 	modelReply      bool
 	inputHint       string // Only set by local validation, never from a remote response.
@@ -360,6 +361,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		if reason := recoveryReason(previous); reason != "" {
 			detail["retry_reason"] = reason + "，仅重试一次"
 		}
+		addRetryBudget(ctx, detail)
 		callLog.Add(fmt.Sprintf("更换账号重试 %d/%d", retry.number, retry.limit), detail)
 	}
 	callLog.Update(map[string]any{"account_email": email})

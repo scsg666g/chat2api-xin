@@ -293,8 +293,16 @@ var textOnlyRequest = regexp.MustCompile(
 	`(?i)^(?:(?:please\s+)?(?:reply|respond|answer)\s+(?:with\s+|in\s+)?(?:plain\s+)?text\s+only|` +
 		`请?(?:只|仅)(?:用|以)纯?(?:文字|文本)(?:回复|回答)|请?(?:只|仅)(?:回复|回答|返回|输出)纯?(?:文字|文本))[.。!！]?$`)
 
+// Require both an explicit text-only instruction and a matching reply.
+// A request to render a supplied prompt must remain an image request.
+var onlyDraftPrompt = regexp.MustCompile(`^(?:请)?(?:只|仅)(?:需|要)?(?:输出|返回|提供|撰写|编写)(?:[一二三四五六七八九十0-9]{1,2}[套份组条段个])?(?:中文|英文)?(?:绘图|作图|图片生成|图像生成|生图)?提示词(?:[，,](?:不要生成图片|不要出图|无需出图))?[。！!]?$`)
+var draftReplyHeading = regexp.MustCompile(`^(?:<WritingBlock [^<>\n]{1,96}>\s*)?[#* \t]*(?:(?:以下是|以下为你|下面为你|下面这版|豆包)[^。\n！？]{0,128}提示词|(?:中文|英文|绘图|作图)提示词[：:])`)
+
 func requestsOnlyText(prompt, answer string) bool {
 	prompt = strings.TrimSpace(prompt)
+	if onlyDraftPrompt.MatchString(prompt) && (promptHeading.MatchString(answer) || draftReplyHeading.MatchString(answer)) {
+		return true
+	}
 	if textOnlyRequest.MatchString(prompt) {
 		return true
 	}
@@ -583,6 +591,9 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		fields["lookup_state"] = "提示词仅要求返回 JSON"
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "当前图片接口不支持仅返回 JSON 判断结果，请使用文本对话接口。", "系统提示"), "仅要求 JSON")
 	case reply.streamRejection == nil && requestsOnlyText(reply.prompt, text):
+		if onlyDraftPrompt.MatchString(strings.TrimSpace(reply.prompt)) {
+			return decision(withImageReply(chatgpt.ErrImagePrompt, "本次只要求输出绘图提示词，请使用文字对话接口；如需出图，请直接描述画面。", "系统提示"), "仅要求绘图提示词")
+		}
 		return decision(errTextOnlyPrompt, "仅要求文字")
 	}
 	// Never displace a confirmed upstream verdict, including signals checked
@@ -640,6 +651,7 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		if offer {
 			reason += "，仅附带材料确认或替代建议"
 		}
+		fields["retry_reason"] = reason
 		return decision(&imageRecoveryError{errImageUnavailable, reason}, "生图能力不可用")
 	case kind == "" && material != noMaterial:
 		return decision(material.verdict(reply.references), "要求补充参考材料")
@@ -656,6 +668,8 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		return decision(err, "生图服务异常")
 	case sceneFollowup.MatchString(body):
 		return decision(err, "模型追问场景")
+	case draftReplyHeading.MatchString(text):
+		return decision(withImageReply(err, "模型只返回了绘图提示词，未生成图片。请明确要求直接出图。", "系统提示"), "仅返回绘图提示词")
 	case chatgpt.ImageGenerationDeferred(body):
 		if message := publicImageReply(text); shareableSessionText(message) {
 			return decision(err, "仅返回生成说明")

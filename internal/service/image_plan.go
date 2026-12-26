@@ -274,6 +274,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		if !again || !imageRetryable(err) {
 			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": imageRetrySkipReason(err)}
+			addRetryBudget(p.generate, fields)
 			if !err.RetryAt.IsZero() {
 				fields["retry_at"] = err.RetryAt.Format(time.RFC3339)
 			}
@@ -310,7 +311,9 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			}
 		}
 		if time.Until(end) < minimum {
-			log.Add("剩余重试时间不足", map[string]any{"position": index, "error_code": err.Code})
+			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": "剩余时间低于重试要求"}
+			addRetryBudget(p.generate, fields)
+			log.Add("剩余重试时间不足", fields)
 			if recoveryReason(err) != "" {
 				return ImageResult{}, err
 			}
@@ -329,6 +332,12 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		}
 		retry = next
 		left--
+	}
+}
+
+func addRetryBudget(ctx context.Context, fields map[string]any) {
+	if end, ok := ctx.Deadline(); ok {
+		fields["retry_remaining_ms"] = max(0, time.Until(end).Milliseconds())
 	}
 }
 
@@ -412,6 +421,27 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 			if first == nil {
 				first = e
 			}
+		}
+	}
+	// Keep request-order error codes and per-slot messages stable. Include
+	// counts only when no result can be returned and the causes differ.
+	o := p.outcome
+	if len(saved) == 0 && first != nil && o.failed > 0 && o.blocked+o.invalid > 0 {
+		interrupted := false
+		for _, e := range failures {
+			if neutralImageStatus(e.Code) == "interrupted" {
+				interrupted = true
+			}
+		}
+		if !interrupted {
+			summary := fmt.Sprintf("生成失败%d张", o.failed)
+			if o.blocked > 0 {
+				summary += fmt.Sprintf("，安全拦截%d张", o.blocked)
+			}
+			if o.invalid > 0 {
+				summary += fmt.Sprintf("，输入无效%d张", o.invalid)
+			}
+			first.batchSummary = summary + "。首个错误："
 		}
 	}
 	return saved, first

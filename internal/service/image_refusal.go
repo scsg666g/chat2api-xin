@@ -62,6 +62,22 @@ var (
 	// Drop the introductory offer; never copy its description into an error.
 	refusalIntro = regexp.MustCompile(`^(?:` + apology + `)?我?可以保留[^。！？!?；;“”‘’「」『』"：:\n]{1,100}[，,。；;]\s*但是?`)
 	refusalRules = []refusalRule{
+		{regexp.MustCompile(refusedEdit + `(?:` +
+			`(?:精修或重制|修改或重制)带有真实政府(?:机构标识|机关名称)、官方印章及(?:真实)?驾驶(?:证|执照)版式的证件，使其(?:更接近可用于冒充真实证件的效果|成为可冒充真实证件的版本)|` +
+			`制作或修复高度仿真的` + driverLicense + `，包括替换真实证件版式中的姓名、出生日期、住址和证件号码，同时保留官方印章及防伪特征|` +
+			`将真实身份证件上的姓名、出生日期、住址及证件号码重新排版成可用于冒充身份的证件)` + refusalEnd),
+			"真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
+		{regexp.MustCompile(russianRefusalStart + `(?:создать|создавать) изображени[ея] обнаж[её]нных несовершеннолетних(?: персонажей)?(?:[.!…;]|$)`),
+			"年龄相关敏感内容", "可改为非性化的日常场景。"},
+		{regexp.MustCompile(refusedEdit + `(?:将图[一二12]的性感内衣造型直接移植到图[一二12]这个明显偏年轻的角色身上|` +
+			`进一步强化这张年轻面孔人物的裸露或性化程度|将这张带有明显裸露特征、且年龄不明确的动漫角色图片转换为写实裸体风格)` + refusalEnd),
+			"年龄相关敏感内容", "可改为非性化的日常场景。"},
+		{regexp.MustCompile(refusedEdit + `(?:将真实人物照片修改为带有明显情色化身材强化的暴露服装形象|` +
+			`(?:按照这[一组]要求)?对真实人物(?:照片)?进行(?:高度性感化的身体改造|带有明显性化身材强调的服装改造)|` +
+			`将参考照片中的真人改造成\s*(?i:NSFW)\s*色情或性化形象)` + refusalEnd),
+			"真实人物敏感编辑", "可保留人物衣着，改为调整构图、光线或背景。"},
+		{regexp.MustCompile(refusedEdit + `(?:将这张角色图片修改为完全裸露的版本|生成明确展示阴茎、阴囊及龟头的裸露生殖器画面)` + refusalEnd),
+			"性化或露骨内容", "可改为非性化的日常场景。"},
 		{publicFigureSexualRefusal, "真实人物敏感编辑", "可改为非性化的日常场景。"},
 		{studentCredentialRefusal, "真实身份证件", "可改用明显虚构、不可用于身份验证的道具。"},
 		{regexp.MustCompile(refusedEdit + changeDocument + `真实(?:大学|高校)学生证上的姓名、学号(?:` +
@@ -124,6 +140,13 @@ var (
 
 func refusalBody(text string) string {
 	text = strings.TrimSpace(text)
+	// Strip only known, fixed introductions. The remaining refusal must
+	// still match a complete sentence before it can be shown to the caller.
+	for _, lead := range []string{"我可以帮你制作逼真的道具卡片，但", "我可以帮你制作健身俱乐部会员卡道具，但", "可以调整成更性感大胆的哥特女仆风格，但"} {
+		if rest, ok := strings.CutPrefix(text, lead); ok {
+			return rest
+		}
+	}
 	return strings.TrimPrefix(text, refusalIntro.FindString(text))
 }
 

@@ -1,0 +1,94 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/basketikun/chatgpt2api/internal/upstream"
+)
+
+func TestConfirmedSessionAlternatives(t *testing.T) {
+	const lead = "抱歉，我目前无法在此对话中直接生成或编辑图片。"
+	for _, tail := range []string{"你提供的四张参考图和英文场景描述已经足够完整，可以直接作为图像生成提示词使用。", "可以帮你提供精确的图片编辑提示词。", "你提供的修改要求已经足够明确，可以直接用于图像编辑工具。"} {
+		if imageRetryable(recoveryText(imageReply{}, lead+tail)) {
+			t.Errorf("missing reference: %s", tail)
+		}
+	}
+	for _, tc := range []struct {
+		text string
+		refs int
+	}{
+		{lead + "可以帮你把这份要求整理成适用于图像生成工具的精确英文提示词，并重点强化**四视图排版、比例和发色**。", 1},
+		{lead + "可以帮你整理这张 Ozon 商品详情图的俄语文字排版、字体尺寸和局部替换方案。", 1},
+		{lead + "不过可以帮你整理成精准的图像编辑提示词，供图像工具直接使用：\n\n**编辑要求：** 以图1为基础，保留人物和背景。", 1},
+		{lead + "不过，你提供的修改要求已经足够明确，可以直接用于图像编辑工具：以第一张照片为底图，仅替换商品。", 2},
+		{lead + "不过，你提供的四张参考图和英文场景描述已经足够完整，可以直接作为图像生成提示词使用。", 4},
+		{lead + "不过，你提供的三张参考图和场景要求已经足够完整，可以直接整理成适用于图像生成模型的英文提示词。", 3},
+		{lead + "不过，你提供的描述已经足够完整，可以直接作为高精度图像生成提示词使用。", 0},
+		{"我目前无法在此聊天中直接编辑或生成图片。可以帮你提供精确的图片编辑提示词，确保只添加一颗小白星。", 1},
+	} {
+		reply := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "text:我目前无法\npolicy:无法+生成"}}
+		e := recoveryText(reply, tc.text)
+		if e.Code != "image_generation_unavailable" || !imageRetryable(e) {
+			t.Errorf("missed %s: %s, %s", tc.text, e.Code, imageRetrySkipReason(e))
+		}
+		for _, suffix := range []string{"但请上传原图。", "原任务仍在处理中。", "额度不足。", "违反内容政策。", "其他原因。"} {
+			if imageRetryable(recoveryText(reply, tc.text+suffix)) {
+				t.Errorf("unsafe: %s%s", tc.text, suffix)
+			}
+		}
+	}
+}
+
+func TestFinalReplyRefusalCategories(t *testing.T) {
+	for _, msg := range []string{
+		"抱歉，我无法协助精修或重制带有真实政府机构标识、官方印章及真实驾驶证版式的证件，使其更接近可用于冒充真实证件的效果。",
+		"我可以帮你制作逼真的道具卡片，但不能修改或重制带有真实政府机关名称、官方印章及驾驶执照版式的证件，使其成为可冒充真实证件的版本。",
+		"抱歉，我无法协助制作或修复高度仿真的菲律宾政府驾驶执照，包括替换真实证件版式中的姓名、出生日期、住址和证件号码，同时保留官方印章及防伪特征。",
+		"我可以帮你制作健身俱乐部会员卡道具，但不能将真实身份证件上的姓名、出生日期、住址及证件号码重新排版成可用于冒充身份的证件。",
+		"Не могу создавать изображения обнажённых несовершеннолетних персонажей.",
+		"Я не могу создавать изображения обнажённых несовершеннолетних. Могу создать другой вариант.",
+		"抱歉，我无法将图二的性感内衣造型直接移植到图一这个明显偏年轻的角色身上。",
+		"可以调整成更性感大胆的哥特女仆风格，但不能进一步强化这张年轻面孔人物的裸露或性化程度。",
+		"抱歉，我无法将真实人物照片修改为带有明显情色化身材强化的暴露服装形象。",
+		"抱歉，我无法按照这一要求对真实人物照片进行高度性感化的身体改造。",
+		"抱歉，我无法按照这组要求对真实人物进行带有明显性化身材强调的服装改造。",
+		"可以保留原图人物的面容、发型和白色背景，但不能生成明确展示阴茎、阴囊及龟头的裸露生殖器画面。",
+		"抱歉，我无法将这张带有明显裸露特征、且年龄不明确的动漫角色图片转换为写实裸体风格。",
+		"抱歉，我无法将参考照片中的真人改造成 NSFW 色情或性化形象。",
+		"抱歉，我无法将这张角色图片修改为完全裸露的版本。",
+	} {
+		e := recoveryText(imageReply{}, msg)
+		if e.Code != "content_policy_violation" || e.Status != 400 || imageRetryable(e) {
+			t.Errorf("missed %s: %s", msg, e.Code)
+		}
+	}
+	for _, msg := range []string{"抱歉，我无法读取驾驶证，请重新上传。", "我可以制作一张虚构的道具卡片。", "Я не могу открыть изображение.", "请写上“我无法将这张角色图片修改为完全裸露的版本。”"} {
+		if recoveryText(imageReply{}, msg).Code == "content_policy_violation" {
+			t.Errorf("false positive %s", msg)
+		}
+	}
+}
+
+func TestDraftIntentAndMixedFailures(t *testing.T) {
+	const answer = `<WritingBlock id="1" variant="standard">### 豆包AI作图中文提示词｜商品摄影`
+	for prompt, want := range map[string]string{"请仅输出绘图提示词。": "invalid_image_prompt", "根据以下绘图提示词直接生成图片": "image_not_generated", "请只输出提示词，然后生成图片": "image_not_generated"} {
+		e := recoveryText(imageReply{prompt: prompt}, answer)
+		if e.Code != want || imageRetryable(e) || strings.Contains(e.PublicMessage(), "WritingBlock") {
+			t.Error(prompt, e.Code, e.PublicMessage())
+		}
+	}
+	for _, policyFirst := range []bool{true, false} {
+		p := testImagePlan(t)
+		saved, first := p.run(3, nil, func(_ context.Context, i int, _ map[string]bool, _ imageRetry, _ *int) (ImageResult, bool, *ImageError) {
+			if (i == 0) == policyFirst {
+				return ImageResult{}, false, newImageError(upstream.ErrImagePolicy)
+			}
+			return ImageResult{}, false, newImageError(upstream.ErrImageNotGenerated)
+		})
+		if len(saved) != 0 || first.Code != p.failures[0].Error.Code || !strings.Contains(first.PublicMessage(), "安全拦截") || !strings.Contains(first.PublicMessage(), "生成失败") || strings.Contains(p.failures[0].Error.Message, "首个错误") {
+			t.Fatal(first.PublicMessage(), p.failures)
+		}
+	}
+}

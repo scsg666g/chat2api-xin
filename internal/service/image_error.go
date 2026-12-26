@@ -86,6 +86,9 @@ func (e ImageError) withResponseSettings(s config.ImageSettings) *ImageError {
 
 func (e *ImageError) publicHint() (string, string) {
 	message, source := e.responseHint()
+	if e != nil && e.batchSummary != "" {
+		message = e.batchSummary + message
+	}
 	limit := config.DefaultImageErrorMaxChars
 	if e != nil && e.responseLimit >= 64 && e.responseLimit <= 2048 {
 		limit = e.responseLimit
@@ -181,7 +184,7 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 			return "本次模型仅追问了场景，未生成图片。请明确人物互动和场景并要求直接出图。", "智能分类 · 场景追问"
 		case translationHeading.MatchString(text):
 			return "本次仅返回了文字内容，未生成图片。请明确要求直接生成图片，避免仅翻译或整理提示词。", "智能分类 · 提示词翻译"
-		case promptHeading.MatchString(text):
+		case promptHeading.MatchString(text), draftReplyHeading.MatchString(text):
 			return "本次仅返回了提示词，未生成图片。请直接描述需要生成的画面。", "智能分类 · 提示词整理"
 		case storyboardHeading.MatchString(text):
 			return "模型只返回了分镜文字，没有生成图片。可指定其中一个镜头并要求直接出图。", "智能分类 · 分镜脚本"

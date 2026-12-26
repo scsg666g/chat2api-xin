@@ -95,11 +95,15 @@ const referenceIntro = `^[。！!]\s*(?:不过[，,]?\s*)?[你您](?:(?:已(?:�
 
 var completeReferences = regexp.MustCompile(referenceIntro +
 	`(?:[一二两三四五六七八九十0-9]{1,2}张)?(?:参考图(?:片)?|参考照片)` +
-	`(?:(?:和|与|及)(?:(?:完整|详细)?场景(?:描述|要求)|(?:文字|详细|完整|具体)?(?:描述|要求|说明)))?` +
+	`(?:(?:和|与|及)(?:(?:完整|详细|英文|中文)?场景(?:描述|要求)|(?:文字|详细|完整|具体)?(?:描述|要求|说明)))?` +
 	`已(?:经)?(?:非常|足够|很|十分)?(?:完整|明确|清晰|齐全)(?:[，,]可以直接用于(?:图生图|图像生成|图片生成))?`)
 
 var pairPromptAcknowledgement = regexp.MustCompile(referenceIntro +
 	`[两二2]张人物参考图片?(?:和|与|及)完整描述已(?:经)?足够(?:构建|编写)生成提示词`)
+
+var completeEdit = regexp.MustCompile(referenceIntro + `(?:修改|编辑)要求已经足够(?:完整|明确|清晰)`)
+var completeDescription = regexp.MustCompile(referenceIntro + `(?:场景)?描述已经足够(?:完整|明确|清晰)`)
+var acknowledgedUsage = regexp.MustCompile(`^[，,]可以(?:直接作为(?:高精度)?图像生成提示词使用|直接用于图像编辑工具|(?:据此)?(?:直接)?整理成适用于图像生成模型的英文提示词)`)
 
 // Match the offer and its object, not every word of a subsequent design
 // brief. Keep the description bounded and check the entire tail for vetoes.
@@ -127,6 +131,12 @@ var providePromptOffer = regexp.MustCompile(`^[。！!，,]\s*(?:(?:不过|但�
 const promptOfferStart = `^(?:[。！!]\s*(?:(?:不过|不過|但是?)[，,]?\s*)?|[，,]\s*但是?[，,]?\s*)我?可以` + offerHelp
 
 var promptOffer = regexp.MustCompile(promptOfferStart + promptDescription)
+
+// Only remove the assistant's own offer of an editing prompt. The rest of
+// the reply still passes through all conflict and detail checks.
+var supplyEditPrompt = regexp.MustCompile(promptOfferStart + `提供(?:精确|精准|详细)的(?:图片|图像)编辑提示词`)
+var layoutOffer = regexp.MustCompile(promptOfferStart + `整理这张[ \t]*(?:[A-Za-z]{1,16}[ \t]*)?商品详情图的(?:俄语|英文|中文)?文字排版、字体尺寸和局部替换方案[。！!]?$`)
+var editBrief = regexp.MustCompile(`^[，,]供图像工具直接使用[：:]\s*\*\*编辑要求[：:]\*\*\s*以图[1-9一二三四五六七八九]为基础[，,]`)
 var referencePlanOffer = regexp.MustCompile(promptOfferStart + `(?:将|把)这张参考图片?转化为(?:精确的|详细的)?\s*(?:[a-zA-Z]{1,24}\s+)?(?:\d{1,4}[×x]\d{1,4}\s*)?像素绘制方案`)
 var afterReferences = regexp.MustCompile(`^[，,。]\s*我?可以` + offerHelp +
 	`(?:` + promptDescription + `|整理成(?:一版|一份)?(?:适用于高质量\s*AI\s*绘图的)?完整\s*(?i:prompt))`)
@@ -138,7 +148,7 @@ var pixelPlanAlternative = regexp.MustCompile(`提示词[，,]\s*或提供\s*\d{
 // Allow a product quantity label, not arbitrary Cyrillic instructions.
 var productQuantityLabel = regexp.MustCompile(`(?i)\*\*([1-9]\d{0,2}) шт\*\*`)
 
-var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:最大限度保留|(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强调|还原|匹配|遵循|锁定))|[：:])`)
+var offerDetails = regexp.MustCompile(`^(?:[，,]\s*(?:并|並)?(?:最大限度保留|(?:重点|严格|完整|精确|尽量|忠实)?(?:保留|包括|包含|确保|突出|明确|保持|优化|強調|強化|强化|强调|还原|匹配|遵循|锁定))|[：:])`)
 var offerCharacters = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9\s×%：:*、，,。.!！「」（）()\-]{1,420}$`)
 var offerLine = regexp.MustCompile(`^(?:[1-9][0-9]?[.、]|[-*]|保留|保持|确保|构图|背景|风格|色彩|比例|画面|原图|主体|尺寸|光线|重点)`)
 var quotedOfferLabel = regexp.MustCompile(`「[^「」]+」`)
@@ -268,31 +278,52 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 	tail := body[i:]
 	pattern := promptOffer
 	ack := completeReferences.FindString(tail)
+	if ack != "" && references == 0 {
+		return false, "回复称参考图已齐，但请求未附参考图"
+	}
 	if ack == "" && references == 2 {
 		ack = pairPromptAcknowledgement.FindString(tail)
 	}
-	if ack != "" {
-		if references == 0 {
-			return false, "回复称参考图已齐，但请求未附参考图"
+	if ack == "" && references > 0 {
+		ack = completeEdit.FindString(tail)
+	}
+	if ack == "" {
+		ack = completeDescription.FindString(tail)
+		if ack != "" && !strings.HasPrefix(tail[len(ack):], "，可以直接作为") {
+			ack = ""
 		}
+	}
+	if ack != "" {
 		tail = tail[len(ack):]
 		if tail == "" || tail == "。" || tail == "！" {
 			return true, ""
 		}
+		// Keep the full suffix for the same conflict, quote and detail
+		// checks as other suggestions.
+		tail = acknowledgedUsage.ReplaceAllString(tail, "，可以整理成提示词")
 		pattern = afterReferences
 	}
 	if providePromptOffer.MatchString(tail) {
 		return true, ""
 	}
 	tail = pixelPlanAlternative.ReplaceAllString(tail, "提示词。")
+	if references > 0 {
+		tail = supplyEditPrompt.ReplaceAllString(tail, "。可以整理编辑提示词")
+	}
 	if reason := offerConflict(tail); reason != "" {
 		return false, reason
+	}
+	if references > 0 && layoutOffer.MatchString(tail) {
+		return true, ""
 	}
 	offerText := pattern.FindString(tail)
 	if offerText == "" && references > 0 {
 		offerText = referencePlanOffer.FindString(tail)
 	}
 	details := strings.TrimSpace(tail[len(offerText):])
+	if references > 0 {
+		details = editBrief.ReplaceAllString(details, "：")
+	}
 	if offerText == "" || !validOfferDetails(details) {
 		return false, "附加说明不是已确认的替代建议"
 	}
@@ -329,7 +360,7 @@ const zhTime = `(?:目前|現在|现在|暂时|暫時|当前|當前)`
 var chatImageUnavailable = regexp.MustCompile(`^(?:` +
 	`(?:我?` + zhTime + `?|` + zhTime + `我)(?:` + zhUnavailable + `(?:直接在` + zhChat + `中|在` + zhChat + `中(?:直接)?)|` +
 	zhChat + `中?(?:暂时|暫時)?` + zhUnavailable + `(?:直接)?)(?:` +
-	`(?:生成(?:或(?:編輯|编辑|修改|修复)|图片或编辑)?|編輯|编辑|修改)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
+	`(?:生成(?:或(?:編輯|编辑|修改|修复)|图片或编辑)?|(?:編輯|编辑|修改)(?:或生成)?)(?:圖片|图片|圖像|图像)|(?:调用|調用)(?:图片|圖片|图像|圖像)生成工具|(?:图片|圖片|图像|圖像)生成)(?:[。！!，,]|$)|` +
 	`(?:申し訳(?:ありません|ございません)が、)?このチャットでは画像を直接(?:生成|編集)できません(?:が、|[。！]|$)|` +
 	`(?:متأسفانه )?امکان (?:ویرایش|تولید) مستقیم (?:عکس|تصویر) در این چت (?:رو|را) ندارم(?:[.!]|$)|` +
 	`(?i:(?:maaf, )?saya (?:belum|tidak) bisa (?:mengedit atau menghasilkan|mengedit|menghasilkan) gambar langsung di chat ini)(?:[.!]|$))`)
