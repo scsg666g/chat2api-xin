@@ -23,6 +23,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	go s.refreshAccounts(ctx)
 	go s.recheckQuotas(ctx)
 	go s.cleanupImages(ctx)
+	go s.images.watchLocalUsage(ctx)
 }
 func (s *Scheduler) recheckQuotas(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)

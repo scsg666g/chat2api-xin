@@ -55,3 +55,18 @@ func (r *Repository) SaveFile(ctx context.Context, item File) error {
 func (r *Repository) DeleteFile(ctx context.Context, path string) error {
 	return r.db.WithContext(ctx).Where("path = ?", path).Delete(&File{}).Error
 }
+
+// DropLocalImages removes only local copies from the gallery index.
+// Explicit updates are needed because assigning a struct skips false fields.
+func (r *Repository) DropLocalImages(ctx context.Context, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("kind = ? AND path IN ? AND web_dav = ?", "image", paths, false).Delete(&File{}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&File{}).Where("kind = ? AND path IN ? AND web_dav = ?", "image", paths, true).
+			Updates(map[string]any{"local": false, "storage": "webdav"}).Error
+	})
+}

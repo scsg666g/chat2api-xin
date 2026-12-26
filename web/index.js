@@ -4139,7 +4139,7 @@ const SETTING_TABS = [
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
   { key: "image", label: "图片生成", fields: IMAGE_SECTIONS.flatMap(section => section.fields) },
   { key: "errors", label: "错误响应", fields: ["image_error_mode", "image_model_explanation", "image_policy_hint", "image_error_max_chars", "image_log_replies"] },
-  { key: "storage", label: "图片存储", fields: ["image_storage"] },
+  { key: "storage", label: "图片存储", fields: ["image_storage", "image_cleanup_mb"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
   { key: "policy", label: "回复规则管理", fields: ["image_reply_rules", "image_policy_exclusions"] },
@@ -4356,6 +4356,7 @@ Alpine.data("settings", () => ({
       config.model_aliases ??= {};
       config.image_reply_rules = readReplyRules(config);
       config.image_storage ??= { mode: "local", enabled: false };
+      config.image_cleanup_mb ??= 0;
       // Minimal installations may start with only an admin key and no proxy block.
       config.proxy_runtime ??= { enabled: false, egress_mode: "direct" };
       config.proxy_runtime.clearance ??= { mode: "none" };
@@ -4403,7 +4404,7 @@ Alpine.data("settings", () => ({
     if (fields.includes("image_error_max_chars") && (!Number.isSafeInteger(errorLimit) || errorLimit < 64 || errorLimit > 2048)) {
       throw new Error("调用者提示长度须为 64 至 2048 之间的整数");
     }
-    for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"], ["image_account_daily_limit", "单号每日生图软上限"]]) {
+    for (const [key, label] of [["request_concurrency", "项目请求总并发"], ["request_queue_size", "最大排队数量"], ["image_account_daily_limit", "单号每日生图软上限"], ["image_cleanup_mb", "本机图片清理阈值"]]) {
       if (fields.includes(key) && (!Number.isSafeInteger(this.config[key]) || this.config[key] < 0)) throw new Error(label + "必须是非负整数");
     }
     for (const { key, label, max } of [...this.imageNumbers, ...this.adaptiveNumbers]) {

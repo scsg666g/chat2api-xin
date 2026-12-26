@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -27,10 +28,13 @@ import (
 )
 
 type ImageService struct {
-	repo   *repository.Repository
-	config *config.Config
-	root   string
-	mu     sync.Mutex
+	repo         *repository.Repository
+	config       *config.Config
+	root         string
+	mu           sync.Mutex
+	maintenance  sync.Mutex
+	writing      map[string]int
+	localWritten atomic.Int64
 }
 
 type StoredImage struct {
@@ -74,6 +78,23 @@ func (s *ImageService) saveAt(ctx context.Context, data []byte, baseURL string, 
 	local, webdav := settings.Mode != "webdav", settings.Enabled && (settings.Mode == "webdav" || settings.Mode == "both")
 	remote := ""
 	if local {
+		// A local file can be visible for the entire WebDAV upload before
+		// its index entry is committed. Exclude it from capacity sweeps.
+		s.mu.Lock()
+		if s.writing == nil {
+			s.writing = make(map[string]int)
+		}
+		s.writing[rel]++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.writing[rel]--
+			if s.writing[rel] == 0 {
+				delete(s.writing, rel)
+			}
+			s.mu.Unlock()
+			s.localWritten.Add(int64(len(data)))
+		}()
 		path, err := s.path(rel)
 		if err != nil {
 			return StoredImage{}, projectSaveError{err}
@@ -259,12 +280,12 @@ func (s *ImageService) Delete(ctx context.Context, rel string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	removed := false
 	if os.Remove(path) == nil {
 		removed = true
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	item, err := s.repo.File(ctx, rel)
 	if err == nil && item.WebDAV {
 		if err := s.webdav().Remove(filepath.ToSlash(filepath.Join(s.config.Image.Storage.WebDAVRootPath, rel))); err == nil {
@@ -412,7 +433,7 @@ func (s *ImageService) Stats() (map[string]any, error) {
 	}
 	var count, size int64
 	filepath.Walk(s.root, func(path string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() && !strings.HasSuffix(info.Name(), "_thumbnail.png") {
+		if err == nil && info.Mode().IsRegular() && isImagePath(info.Name()) {
 			count++
 			size += info.Size()
 		}
@@ -422,6 +443,8 @@ func (s *ImageService) Stats() (map[string]any, error) {
 }
 
 func (s *ImageService) Compress() (map[string]int64, error) {
+	s.maintenance.Lock()
+	defer s.maintenance.Unlock()
 	paths := []string{}
 	filepath.Walk(s.root, func(path string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() && filepath.Ext(path) == ".png" && !strings.HasSuffix(info.Name(), "_thumbnail.png") {
@@ -452,6 +475,8 @@ func (s *ImageService) Compress() (map[string]int64, error) {
 }
 
 func (s *ImageService) Cleanup(ctx context.Context, targetMB int64, dryRun bool) (map[string]any, error) {
+	s.maintenance.Lock()
+	defer s.maintenance.Unlock()
 	stats, err := s.Stats()
 	if err != nil {
 		return nil, err
@@ -491,6 +516,8 @@ func (s *ImageService) Cleanup(ctx context.Context, targetMB int64, dryRun bool)
 	return map[string]any{"removed": removed, "freed_mb": freed / 1024 / 1024, "target_free_mb": targetMB, "current_free_mb": free + freed/1024/1024, "done": free+freed/1024/1024 >= targetMB, "dry_run": dryRun}, nil
 }
 func (s *ImageService) CleanupExpired(ctx context.Context) error {
+	s.maintenance.Lock()
+	defer s.maintenance.Unlock()
 	if s.config == nil || s.config.Image.RetentionDays <= 0 {
 		return nil
 	}
@@ -590,7 +617,7 @@ func (s *ImageService) localImages() ([]localImage, error) {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() {
+		if info.Mode().IsRegular() {
 			rel, _ := filepath.Rel(s.root, path)
 			if isImagePath(rel) {
 				items = append(items, localImage{path: path, rel: filepath.ToSlash(rel), info: info})

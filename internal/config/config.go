@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -187,6 +188,7 @@ type ImageSettings struct {
 	ErrorMaxChars          int          `yaml:"error_max_chars" json:"error_max_chars"`
 	LogReplies             bool         `yaml:"log_replies" json:"log_replies"`
 	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
+	CleanupMB              int          `yaml:"cleanup_mb" json:"cleanup_mb"`
 	Storage                ImageStorage `yaml:"storage" json:"storage"`
 }
 
@@ -382,6 +384,8 @@ func (s *ImageSettings) validateSchedule() error {
 		return fmt.Errorf("%w：请选择有效的安全拒绝提示", ErrImageSchedule)
 	}
 	switch {
+	case s.CleanupMB < 0 || int64(s.CleanupMB) > math.MaxInt64>>20:
+		return fmt.Errorf("%w：本机图片清理阈值超出范围", ErrImageSchedule)
 	case s.ErrorMaxChars < 64 || s.ErrorMaxChars > 2048:
 		return fmt.Errorf("%w：调用者提示长度须为 64 至 2048 个字符", ErrImageSchedule)
 	case s.APIBudget < 1 || s.TaskBudget < 1 || s.APIBudget > 3600 || s.TaskBudget > 3600:
@@ -438,6 +442,12 @@ func (c *Config) ImageSnapshot() ImageSettings {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.Image
+}
+
+func (c *Config) ImageCleanupBytes() int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return int64(c.Image.CleanupMB) << 20
 }
 
 func (c *Config) ImageAccountRetries() int {
@@ -529,6 +539,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_error_max_chars":         "error_max_chars",
 		"image_log_replies":             "log_replies",
 		"image_min_free_mb":             "min_free_mb",
+		"image_cleanup_mb":              "cleanup_mb",
 	}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for _, key := range []string{"global_system_prompt", "image_generation_prompt", "image_edit_prompt"} {
@@ -573,7 +584,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 					return nil, err
 				}
 				value = words
-			case "account_daily_limit", "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
+			case "cleanup_mb", "account_daily_limit", "api_budget_secs", "task_budget_secs", "result_reserve_secs", "retry_min_secs", "poll_retries", "multi_retries", "active_poll_extend_secs", "retry_poll_extend_secs", "recheck_wait_secs", "download_retries", "save_retries", "account_retries", "poll_timeout_secs":
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：请输入非负整数", ErrImageSchedule)
 				}
@@ -764,6 +775,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB
+	result["image_cleanup_mb"] = c.Image.CleanupMB
 	result["refresh_account_interval_minute"] = c.Account.RefreshIntervalMinute
 	result["auto_remove_invalid_accounts"] = c.Account.AutoRemoveInvalid
 	result["remove_conversation_after_result"] = c.Account.RemoveConversation

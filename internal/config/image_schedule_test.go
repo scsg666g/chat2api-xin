@@ -22,6 +22,8 @@ func TestImageScheduleUpdate(t *testing.T) {
 	}
 	for _, bad := range []map[string]any{
 		{"image_async_4_quick_confirm": "false"},
+		{"image_cleanup_mb": -1}, {"image_cleanup_mb": 1.5}, {"image_cleanup_mb": nil},
+		{"image_cleanup_mb": "10000"}, {"image_cleanup_mb": float64(1 << 43)},
 		{"image_account_daily_limit": -1}, {"image_account_daily_limit": 1.5},
 		{"image_adaptive_poll_enabled": 1}, {"image_active_poll_extend_secs": 61},
 		{"image_retry_poll_extend_secs": -1}, {"image_active_poll_extend_secs": 1.5},
@@ -42,6 +44,7 @@ func TestImageScheduleUpdate(t *testing.T) {
 		"image_shared_retries": false, "image_multi_retries": 4,
 		"image_poll_timeout_secs": 90, "image_api_partial": true, "image_task_partial": false,
 		"image_download_retries": 0, "image_save_retries": 0,
+		"image_cleanup_mb": float64(10000),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +55,9 @@ func TestImageScheduleUpdate(t *testing.T) {
 	}
 	got := loaded.ImageSnapshot()
 	pub := loaded.Public()
+	if before.CleanupMB != 0 || got.CleanupMB != 10000 || pub["image_cleanup_mb"] != 10000 {
+		t.Fatal("image cleanup threshold did not round-trip")
+	}
 	if before.AccountDailyLimit != 0 || got.AccountDailyLimit != 17 || pub["image_account_daily_limit"] != 17 {
 		t.Fatal("daily limit did not round-trip")
 	}
