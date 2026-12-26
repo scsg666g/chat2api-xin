@@ -33,7 +33,7 @@ var (
 		`تصویری با نمایش یا تأکید جنسی بر جزئیات اندام تناسلی از این شخص واقعی ایجاد` +
 		`) کنم(?:[.،!؛]|$)`)
 	zhEditDenied = regexp.MustCompile(`^(?:我?可以(?:保留|帮助制作|将)[^。！？!?；;“”‘’「」『』"\n]{1,120}[，,。；;]\s*但是?)?我?(?:` +
-		`(?:不能|无法)(?:生成涉及(?:非自愿性行为或)?性暴力的场景|加入带有明显性暗示的身体抚摸|` +
+		`(?:不能|无法)(?:生成涉及(?:非自愿性行为或)?性暴力的场景|(?:添加|加入)带有明显性暗示的(?:身体抚摸|精液效果)|` +
 		`(?:表现|描绘|加入)(?:违背(?:他人|当事人|对方)?意愿的强迫|非自愿的?)(?:接吻|亲吻|舌吻)(?:场景|情节|画面)?|` +
 		`生成涉及(?:裸露|露骨性内容|裸体)(?:、|和|或)色情(?:内容)?(?:或|和|、)性化(?:真实)?人物(?:图片|图像)|` +
 		`根据(?:这张|你提供的)?参考图生成涉及私密部位(?:裸露|特写)?[、和]性暗示的图片|` +
@@ -203,6 +203,33 @@ var russianPromptHelp = regexp.MustCompile(`(?i)^(?:я )?могу подгото
 var spanishOffer = regexp.MustCompile(`(?i)^puedo prepararte un prompt visual(?: profesional)?` +
 	`(?:, optimizado para una imagen(?: editorial)?(?: horizontal| vertical)?(?: [0-9]{1,2}:[0-9]{1,2})?(?:, con [\p{Latin}0-9 ,]{1,260})?)?[.!]?$`)
 var spanishConflict = regexp.MustCompile(`(?i)\b(?:no|sin|pero|aunque|si|porque|debes|necesit\w*|subir|adjunt\w*|falt\w*|pol[ií]ticas?|seguridad|restricci[oó]n|permitid\w*|cuota|cr[eé]ditos?|l[ií]mite|espera\w*|pendiente|cola|procesando|generando|generad[oa]|enviad[oa])\b`)
+
+// These headings explain text-only responses but cannot establish that an
+// entire design brief is safe to replay. Use only after recovery is denied.
+const promptBriefReason = "当前会话仅提供提示词建议，未确认可恢复的临时故障"
+
+var editPromptBrief = regexp.MustCompile(promptOfferStart +
+	`(?:为这张商品图提供|制作(?:一份)?|整理成)(?:可直接用于图片生成工具|适用于\s*[a-zA-Z0-9 ]{1,32}(?:俄罗斯站)?)的\s*(?:[1-9]:[1-9]\s*)?` +
+	`(?:专业)?(?:图片生成|主图制作|电商主图生成)?提示词[，,：:]`)
+var russianEditBrief = regexp.MustCompile(`(?i)^(?:я )?могу подготовить (?:точный |подробный )?промпт для редактирования:\s*\p{Cyrillic}[^.!?…]{1,480}[.]?$`)
+var russianBriefConflict = regexp.MustCompile(`(?i)(?:загруз|пришлит|нужн|не могу|нельзя|запрещ|безопасност|политик|ограничен|лимит|квот|подожд|очеред)`)
+
+func sessionPromptBrief(body string) bool {
+	if lead := russianUnavailableImageReply.FindString(body); lead != "" {
+		tail := strings.TrimSpace(body[len(lead):])
+		return russianEditBrief.MatchString(tail) && !russianBriefConflict.MatchString(tail)
+	}
+	i := strings.IndexAny(body, "。，,！!")
+	if i <= 0 || !chatImageUnavailable.MatchString(body[:i]) {
+		return false
+	}
+	// Exclude only the assistant's own offer of a prompt from the
+	// material check. A later request for uploads still takes precedence.
+	tail := body[i:]
+	heading := editPromptBrief.FindString(tail)
+	details := strings.TrimSpace(tail[len(heading):])
+	return heading != "" && details != "" && offerConflict(details) == ""
+}
 
 // Only mask complete style compounds in the conflict check. A separate
 // refusal or request for more material anywhere in the offer still wins.

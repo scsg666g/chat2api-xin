@@ -22,6 +22,47 @@ func openTestRepo(t *testing.T) *Repository {
 	return repo
 }
 
+func TestSQLiteConcurrentSaveCounts(t *testing.T) {
+	repo := openTestRepo(t)
+	const writers = 8
+	start := make(chan struct{})
+	var inserted, updated atomic.Int32
+	var wg sync.WaitGroup
+	for range writers {
+		wg.Go(func() {
+			<-start
+			email := "concurrent@example.invalid"
+			a, u, err := repo.SaveAccounts(t.Context(), []Account{{Email: &email}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			inserted.Add(int32(a))
+			updated.Add(int32(u))
+		})
+	}
+	close(start)
+	wg.Wait()
+	if inserted.Load() != 1 || updated.Load() != writers-1 {
+		t.Fatalf("inserted=%d updated=%d", inserted.Load(), updated.Load())
+	}
+}
+
+func TestSQLiteSaveRollbackCounts(t *testing.T) {
+	repo := openTestRepo(t)
+	if err := repo.db.Exec("CREATE TRIGGER reject_second BEFORE INSERT ON accounts WHEN NEW.email = 'second@example.invalid' BEGIN SELECT RAISE(ABORT, 'test rollback'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	first, second := "first@example.invalid", "second@example.invalid"
+	a, u, err := repo.SaveAccounts(t.Context(), []Account{{Email: &first}, {Email: &second}})
+	if err == nil || !strings.Contains(err.Error(), "test rollback") || a != 0 || u != 0 {
+		t.Fatalf("inserted=%d updated=%d err=%v", a, u, err)
+	}
+	if _, err := repo.AccountByEmail(t.Context(), first); err != ErrNotFound {
+		t.Fatalf("expected rollback, got %v", err)
+	}
+}
+
 func TestImageAccountAvailableAndCooldownIsolation(t *testing.T) {
 	repo := openTestRepo(t)
 	ctx := context.Background()

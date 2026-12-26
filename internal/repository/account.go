@@ -234,8 +234,19 @@ func (r *Repository) AccountByID(ctx context.Context, id int64) (Account, error)
 }
 
 func (r *Repository) SaveAccounts(ctx context.Context, items []Account) (int, int, error) {
+	if len(items) == 0 {
+		return 0, 0, nil
+	}
 	added, updated := 0, 0
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// SQLite DEFERRED transactions cannot wait for a writer once a
+		// read snapshot is stale. Acquire the write lock before reading,
+		// without changing any rows or locking unrelated read transactions.
+		if tx.Dialector.Name() == "sqlite" {
+			if err := tx.Exec("UPDATE accounts SET id = id WHERE 0").Error; err != nil {
+				return err
+			}
+		}
 		for _, item := range items {
 			if item.Status == "" || item.Status == "限流" {
 				item.Status = "正常"
@@ -260,7 +271,10 @@ func (r *Repository) SaveAccounts(ctx context.Context, items []Account) (int, in
 		}
 		return nil
 	})
-	return added, updated, err
+	if err != nil {
+		return 0, 0, err
+	}
+	return added, updated, nil
 }
 
 func (r *Repository) DeleteAccounts(ctx context.Context, emails []string) (int64, error) {

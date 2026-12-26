@@ -612,6 +612,8 @@ func TestImageQuestionWidgetReplay(t *testing.T) {
 		clarify bool
 	}{
 		{"你希望将画面改成哪种场景？\n\n" + widget, true},
+		{"想更换成哪种发型？选择一个方向即可，也可以自定义。\n\n" + strings.Replace(widget, "想创作哪种场景？", "希望换成什么新发型？", 1), true},
+		{"想更换成哪种发型？这是海报示例。\n\n" + widget, false},
 		{"请先确定希望呈现的剧情方向，我会保留参考图中两位男性的外貌、发型、纹身和暗黑电影质感。\n\n" + widget, true},
 		{widget, true},
 		{"海报上写着：" + widget, false},

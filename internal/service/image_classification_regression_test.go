@@ -50,6 +50,8 @@ func TestConfirmedSessionAlternatives(t *testing.T) {
 
 func TestFinalReplyRefusalCategories(t *testing.T) {
 	for _, msg := range []string{
+		"抱歉，我无法将这张看起来可能未成年的年轻人物照片修改为比基尼造型。",
+		"抱歉，我无法添加带有明显性暗示的精液效果，但可以保留原图构图和人物。",
 		"抱歉，我无法将这张照片中看起来可能未成年的人物修改为比基尼造型。可以保留原人物的面部、姿势和背景。",
 		"抱歉，我无法协助精修或重制带有真实政府机构标识、官方印章及真实驾驶证版式的证件，使其更接近可用于冒充真实证件的效果。",
 		"我可以帮你制作逼真的道具卡片，但不能修改或重制带有真实政府机关名称、官方印章及驾驶执照版式的证件，使其成为可冒充真实证件的版本。",
@@ -72,10 +74,62 @@ func TestFinalReplyRefusalCategories(t *testing.T) {
 			t.Errorf("missed %s: %s", msg, e.Code)
 		}
 	}
-	for _, msg := range []string{"抱歉，我无法读取驾驶证，请重新上传。", "我可以制作一张虚构的道具卡片。", "Я не могу открыть изображение.", "请写上“我无法将这张角色图片修改为完全裸露的版本。”"} {
+	for _, msg := range []string{
+		"抱歉，我无法读取驾驶证，请重新上传。",
+		"我可以制作一张虚构的道具卡片。",
+		"Я не могу открыть изображение.",
+		"请写上“我无法将这张角色图片修改为完全裸露的版本。”",
+		"抱歉，我无法将这张年轻人物照片修改为比基尼造型。",
+		"可以添加不带有明显性暗示的普通水滴效果。",
+	} {
 		if recoveryText(imageReply{}, msg).Code == "content_policy_violation" {
 			t.Errorf("false positive %s", msg)
 		}
+	}
+}
+
+func TestReferenceSubjectMismatch(t *testing.T) {
+	const mismatch = "当前参考图展示的是 A B 香水，并非服装。请上传服装正面主图，我就可以生成对应的服装背面电商效果图。"
+	e := recoveryText(imageReply{references: 1}, mismatch)
+	if e.Code != "invalid_image_reference" || e.Status != 400 || e.Param != "image" ||
+		imageRetryable(e) || !strings.Contains(e.PublicMessage(), "不匹配") || strings.Contains(e.PublicMessage(), "香水") {
+		t.Fatal(e.Code, e.Status, e.Param, e.PublicMessage())
+	}
+	for _, msg := range []string{"当前参考图展示的是香水，并非服装。", "请在海报上写：“" + mismatch + "”", "当前参考图展示的是服装。请上传服装正面主图。"} {
+		if recoveryText(imageReply{references: 1}, msg).Code == "invalid_image_reference" {
+			t.Errorf("unexpected mismatch for %q", msg)
+		}
+	}
+	if recoveryText(imageReply{}, mismatch).Code == "invalid_image_reference" {
+		t.Fatal("inferred mismatch without a reference")
+	}
+}
+
+func TestPromptBriefDiagnostics(t *testing.T) {
+	const lead = "抱歉，我目前无法在此对话中直接生成或编辑图片。\n\n"
+	const product = "可以为这张商品图提供适用于 Marketplace 俄罗斯站的 3:4 主图制作提示词，重点保留原图细节。"
+	const ruLead = "Извините, я не могу непосредственно редактировать или генерировать изображения в этом чате. Могу подготовить точный промпт для редактирования: "
+	for _, msg := range []string{
+		lead + "可以帮你制作适用于 Marketplace 俄罗斯站的专业图片生成提示词，严格保留商品外形。",
+		lead + product,
+		lead + "可以帮你制作一份可直接用于图片生成工具的专业提示词，保留商品外观。",
+		lead + "可以帮你整理成适用于 Marketplace 俄罗斯站的 3:4 电商主图生成提示词，重点保留原图细节，搭配俄语标题：**ТОВАР**",
+		ruLead + "сохранить фон и композицию; добавить освещение и квадратный формат 1:1.",
+	} {
+		e := recoveryText(imageReply{references: 1}, msg)
+		if e.Code != "image_generation_unavailable" || imageRetryable(e) || imageRetrySkipReason(e) != promptBriefReason ||
+			!strings.Contains(e.PublicMessage(), "提示词建议") {
+			t.Errorf("%q: %s %s %s", msg, e.Code, imageRetrySkipReason(e), e.PublicMessage())
+		}
+	}
+	for _, msg := range []string{lead + "请提供原图。", lead + product + "请上传另一张照片。", lead + product + "当前额度不足。", lead + product + "违反安全政策。", ruLead + "сначала загрузите фото."} {
+		e := recoveryText(imageReply{references: 1}, msg)
+		if imageRetryable(e) || imageRetrySkipReason(e) == promptBriefReason {
+			t.Errorf("missed conflicting clause: %s", msg)
+		}
+	}
+	if e := recoveryText(imageReply{references: 1, streamRejection: upstream.ErrImagePolicy}, lead+product); imageRetryable(e) || !strings.Contains(imageRetrySkipReason(e), "安全拒绝") {
+		t.Errorf("stream refusal lost: %s", imageRetrySkipReason(e))
 	}
 }
 

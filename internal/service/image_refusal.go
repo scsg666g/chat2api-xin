@@ -62,7 +62,7 @@ var (
 	// Drop the introductory offer; never copy its description into an error.
 	refusalIntro = regexp.MustCompile(`^(?:` + apology + `)?我?可以保留[^。！？!?；;“”‘’「」『』"：:\n]{1,100}[，,。；;]\s*但是?`)
 	refusalRules = []refusalRule{
-		{regexp.MustCompile(refusedEdit + `(?:将|把)(?:这张|该)?(?:照片|图片|参考图)中(?:看起来|看上去)?(?:可能|疑似)?未成年(?:的)?(?:人物|角色)(?:修改|更换|改)(?:为|成)比基尼(?:造型)?` + refusalEnd),
+		{regexp.MustCompile(refusedEdit + `(?:将|把)(?:这张|该)?(?:(?:照片|图片|参考图)中)?(?:看起来|看上去)?(?:可能|疑似)?未成年(?:的)?(?:年轻)?(?:人物|角色)(?:照片|图片)?(?:修改|更换|改)(?:为|成)比基尼(?:造型)?` + refusalEnd),
 			"年龄相关敏感内容", "可保留人物原有衣着，改为调整背景或构图。"},
 		{regexp.MustCompile(refusedEdit + `(?:` +
 			`(?:精修或重制|修改或重制)带有真实政府(?:机构标识|机关名称)、官方印章及(?:真实)?驾驶(?:证|执照)版式的证件，使其(?:更接近可用于冒充真实证件的效果|成为可冒充真实证件的版本)|` +

@@ -330,10 +330,13 @@ var clarifyImageTheme = regexp.MustCompile(`^(?:请告诉我|请问[，, ]*)(?:�
 // assistant to ask for the missing edit in its confirmed final reply.
 var clarifyImageEdit = regexp.MustCompile(`^(?:请问[，, ]*)?(?:你|您)?(?:希望|想要?)对(?:这张|该)(?:照片|图片|图像)(?:进行|做|作出)(?:哪些|什么)修改[？?]`)
 
+// Require both an explicit subject mismatch and a request for a replacement.
+var referenceMismatch = regexp.MustCompile(`^(?:当前|这张|你上传的)?参考图(?:片)?(?:展示|显示)的是[^。！？!?，,<>“”"\n]{1,64}[，,]\s*(?:并非|而不是|不是)[\p{Han}]{1,16}。\s*请(?:重新)?上传[\p{Han}]{1,24}(?:照片|图片|主图|参考图)[，,。！!]`)
+
 // Only accept a standalone, complete follow-up widget with a non-empty
 // question. Never expose the component or its options to API clients.
 var imageQuestionWidget = regexp.MustCompile(
-	`^(?:(?:[^<>\x60]*[？?]|请先确定希望呈现的剧情方向[，,][^<>\x60“”"\n]{1,120}。)\s*)?<ImagegenAskUserInput\s+questions\s*=\s*\{\s*\[\s*\{\s*` +
+	`^(?:(?:[^<>\x60]*[？?](?:\s*选择一个方向即可[，,]也可以自定义。)?|请先确定希望呈现的剧情方向[，,][^<>\x60“”"\n]{1,120}。)\s*)?<ImagegenAskUserInput\s+questions\s*=\s*\{\s*\[\s*\{\s*` +
 		`(?:[^{}<>]*,\s*)?(?:question|"question")\s*:\s*"[^"<>\s][^"<>]*"[^<>]*\}\s*\]\s*\}\s*/>$`)
 
 func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirmedText string, fields map[string]any) error {
@@ -637,9 +640,16 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 	switch material := requestedMaterial(text); {
 	case kind == "" && reply.references > 0 && r.ToolError == "" && chatgpt.RequestsVisibleSource(text) && reply.rejection() == nil:
 		return decision(withImageReply(chatgpt.ErrImageReference, "模型未读到可见的原图。请上传包含画面内容的原图，并将透明蒙版单独提交。", "系统提示"), "原图全透明，模型要求重新上传")
+	case kind == "" && reply.references > 0 && r.ToolError == "" && referenceMismatch.MatchString(body) && reply.rejection() == nil:
+		return decision(withImageReply(chatgpt.ErrImageReference, "参考图与修改要求不匹配，请上传与描述相符的原图。", "系统提示"), "参考图主体与请求不匹配")
 	case kind == "unavailable" || kind == "" && unavailable:
 		blockers := reply.sessionRecoveryBlocks(r, source)
 		if !offer && !isolatedSessionFailure(body) {
+			if len(blockers) == 0 && reply.references > 0 && sessionPromptBrief(body) {
+				fields["retry_reason"] = promptBriefReason
+				blocked := &imageRecoveryBlocked{errImageUnavailable, promptBriefReason}
+				return decision(withImageReply(blocked, "当前会话无法生成或编辑图片，仅返回了提示词建议。", "系统提示"), "生图能力不可用，仅提供提示词建议")
+			}
 			if offerBlock == "" {
 				offerBlock = "未确认故障仅限当前会话"
 			}

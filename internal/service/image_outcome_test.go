@@ -12,6 +12,19 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/repository"
 )
 
+func TestImageCancellationDeadlineLog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	cancel()
+	p := imagePlan{result: ctx, arrived: time.Now()}
+	call := &CallLog{started: p.arrived, detail: map[string]any{}}
+	_, err := p.finish(call, 1, nil, nil)
+	left, ok := call.detail["result_remaining_ms"].(int64)
+	var failure *ImageError
+	if !errors.As(err, &failure) || failure.Code != "request_context_cancelled" || call.detail["status"] != "interrupted" || !ok || left <= 0 || left > 60000 {
+		t.Fatalf("err=%v detail=%v", err, call.detail)
+	}
+}
+
 func TestImageOutcomeAcrossReports(t *testing.T) {
 	repo, err := repository.Open("sqlite:///" + filepath.Join(t.TempDir(), "stats.db"))
 	if err != nil {

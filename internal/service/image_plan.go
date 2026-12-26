@@ -467,6 +467,13 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 	}
 	if err != nil {
 		detail["error"], detail["error_code"], detail["http_status"] = imageLogError(err), err.Code, err.Status
+		// Cancellation alone cannot distinguish a client disconnect from
+		// a proxy timeout. Record the effective deadline without guessing.
+		if err.Code == "request_context_cancelled" || err.Code == "request_deadline_exceeded" {
+			if deadline, ok := p.result.Deadline(); ok {
+				detail["result_remaining_ms"] = max(0, time.Until(deadline).Milliseconds())
+			}
+		}
 		if p.outcome.firstFailure != "" && p.outcome.firstFailure != err.Code && neutralImageStatus(err.Code) != "interrupted" {
 			detail["technical_error_code"] = p.outcome.firstFailure
 		}
