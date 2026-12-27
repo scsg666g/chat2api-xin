@@ -241,6 +241,15 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		if cause := context.Cause(p.generate); cause != nil && err.Code != "image_download_failed" && err.Code != "image_save_failed" {
 			return ImageResult{}, ImageContextError(cause)
 		}
+		stop := func(message, reason string) {
+			fields := map[string]any{
+				"position": index, "generation_round": retry.number + 1, "error_code": err.Code,
+				"retry_reason": reason, "retry_stop": true, "retry_count": retry.number,
+			}
+			addRetryBudget(p.generate, fields)
+			err.logRetryWindow(fields)
+			log.Add(message, fields)
+		}
 		if err.Code == "image_poll_timeout" {
 			log.Add("图片轮询超时", map[string]any{"position": index, "error_code": err.Code})
 			retry.polls++
@@ -255,10 +264,7 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 					p.shared.mu.Unlock()
 				}
 			} else {
-				log.Add("单次分类重试已用完", map[string]any{
-					"position": index, "error_code": err.Code, "retry_count": retry.number,
-					"retry_reason": "已进行一次补救，不再重新生成",
-				})
+				stop("单次分类重试已用完", "单次补救已用完（1/1），不再重新生成")
 			}
 			return ImageResult{}, err
 		}
@@ -270,29 +276,31 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 		if again && err.accountSwitched {
 			retry.switches++
 			if retry.switches >= max(10, retry.limit+1) {
+				stop("已达切换上限", "已达限流或失效账号切换上限")
 				return ImageResult{}, err
 			}
-			log.Add("账号限流或失效，切换其他账号", map[string]any{"position": index, "switch": retry.switches, "error_code": err.Code})
+			fields := map[string]any{"position": index, "switch": retry.switches, "error_code": err.Code}
+			err.logRetryWindow(fields)
+			log.Add("账号限流或失效，切换其他账号", fields)
 			retry.previous = err
 			continue
 		}
 		if !again || !imageRetryable(err) {
-			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": imageRetrySkipReason(err)}
-			addRetryBudget(p.generate, fields)
-			if !err.RetryAt.IsZero() {
-				fields["retry_at"] = err.RetryAt.Format(time.RFC3339)
-			}
-			log.Add("图片重试已跳过", fields)
+			stop("图片重试已跳过", imageRetrySkipReason(err))
 			return ImageResult{}, err
 		}
 		// One chance for opaque 400/422 responses. Repeating the same client
 		// error at the same endpoint should not consume all account retries.
 		if repeatedInputFailure(retry.previous, err) {
-			log.Add("相同请求错误停止重试", map[string]any{"position": index, "error_code": err.Code})
+			stop("相同请求错误停止重试", "相同接口连续返回相同的请求错误")
 			return ImageResult{}, err
 		}
-		if left <= 0 || (err.Code == "image_poll_timeout" && retry.polls > p.settings.PollRetries) {
-			log.Add("已达重试上限", map[string]any{"position": index, "error_code": err.Code})
+		if err.Code == "image_poll_timeout" && retry.polls > p.settings.PollRetries {
+			stop("已达轮询超时重试上限", fmt.Sprintf("轮询超时重试上限为 %d 次", p.settings.PollRetries))
+			return ImageResult{}, err
+		}
+		if left <= 0 {
+			stop("已达重试上限", fmt.Sprintf("单图重试总上限为 %d 次", retry.limit))
 			return ImageResult{}, err
 		}
 		end, _ := p.generate.Deadline()
@@ -307,17 +315,16 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			if cause := context.Cause(p.generate); cause != nil {
 				return ImageResult{}, ImageContextError(cause)
 			}
+			if decision == stopEmptyRetry {
+				stop(decision, decision)
+				return ImageResult{}, err
+			}
 			if decision != "" {
 				log.Add(decision, map[string]any{"position": index, "retry_reason": err.confirmedFour, "error_code": err.Code})
 			}
-			if decision == stopEmptyRetry {
-				return ImageResult{}, err
-			}
 		}
 		if time.Until(end) < minimum {
-			fields := map[string]any{"position": index, "error_code": err.Code, "retry_reason": "剩余时间低于重试要求"}
-			addRetryBudget(p.generate, fields)
-			log.Add("剩余重试时间不足", fields)
+			stop("剩余重试时间不足", "剩余时间低于重试要求")
 			if recoveryReason(err) != "" {
 				return ImageResult{}, err
 			}
@@ -331,11 +338,20 @@ func (p imagePlan) one(index int, log *CallLog, attempt imageAttempt) (ImageResu
 			return ImageResult{}, err
 		}
 		if p.shared != nil && !p.shared.take(retry.number == 0) {
-			log.Add("多图共享重试额度不足", map[string]any{"position": index, "error_code": err.Code})
+			stop("多图共享重试额度不足", "多图共享重试额度不足")
 			return ImageResult{}, err
 		}
 		retry = next
 		left--
+	}
+}
+
+func (e *ImageError) logRetryWindow(fields map[string]any) {
+	if !e.RetryAt.IsZero() {
+		fields["retry_at"] = e.RetryAt.Format(time.RFC3339)
+	}
+	if e.RetryAfter > 0 {
+		fields["retry_after_secs"] = e.RetryAfter
 	}
 }
 
@@ -367,7 +383,9 @@ func imageRetrySkipReason(err *ImageError) string {
 	case "image_reference_unavailable":
 		return "已收到参考图但未能使用，不重复提交"
 	case "image_upload_rate_limited":
-		return "未确认可切换的单账号上传冷却"
+		return "参考图上传受限，请等待上传冷却结束"
+	case "image_save_failed", "image_download_failed":
+		return "图片已生成，传输失败后不重新生成"
 	case "insufficient_quota":
 		return "没有可用图片额度"
 	case "insufficient_retry_budget":
@@ -521,9 +539,7 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 		if err.ConversationID != "" {
 			detail["conversation_id"] = err.ConversationID
 		}
-		if !err.RetryAt.IsZero() {
-			detail["retry_at"] = err.RetryAt.Format(time.RFC3339)
-		}
+		err.logRetryWindow(detail)
 		if len(results) == 0 || !p.partial || err.Code == "admin_cancelled" || err.Code == "request_context_cancelled" {
 			err.logHint(detail)
 			status, stage := "failed", "调用失败"

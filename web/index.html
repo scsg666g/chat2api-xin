@@ -2051,7 +2051,15 @@
                       <dt>系统判定</dt>
                       <dd class="pre-wrap" x-text="failureComparison.reason"></dd>
                     </div>
-                    <div class="logs-item logs-item-long">
+                    <div class="logs-item logs-item-long" x-show="failureComparison.history.rounds.length">
+                      <dt x-text="(failureComparison.slot ? '图片 ' + failureComparison.slot + ' · ' : '') + '生成重试 ' + failureComparison.history.retries + ' 次' + (failureComparison.history.switches ? ' · 限流或失效换号 ' + failureComparison.history.switches + ' 次' : '')"></dt>
+                      <dd class="pre-wrap" x-text="failureComparison.history.rounds.join('\n')"></dd>
+                    </div>
+                    <div class="logs-item logs-item-long" x-show="failureComparison.history.stop">
+                      <dt>停止原因</dt>
+                      <dd x-text="failureComparison.history.stop"></dd>
+                    </div>
+                    <div class="logs-item logs-item-long" x-show="!failureComparison.upload">
                       <dt x-text="failureComparison.slot ? '模型回复 · 图片 ' + failureComparison.slot : '模型回复'"></dt>
                       <dd class="logs-reply-text" x-data="{ expanded: false }">
                         <span class="loading loading-spinner loading-xs" x-show="repliesLoading"></span>

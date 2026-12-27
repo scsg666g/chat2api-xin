@@ -79,6 +79,9 @@ func imageLogError(e *ImageError) string {
 	}
 	var h *upstream.UpstreamHTTPError
 	if errors.As(e.Err, &h) {
+		if e.Code == "image_upload_rate_limited" {
+			return "参考图上传限流（上游 HTTP 429）"
+		}
 		return fmt.Sprintf("上游 HTTP %d", h.StatusCode)
 	}
 	return e.Error()

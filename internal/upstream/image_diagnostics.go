@@ -14,6 +14,7 @@ type imageTurnInfo struct {
 	unknown               bool
 	role, tool            string
 	pointer, generation   bool
+	finalText             bool
 }
 
 type imageDiagnostics struct {
@@ -184,6 +185,12 @@ func (p *ImageProbe) AddDiagnostics(fields map[string]any) {
 	fields["tool_status"] = last.tool
 	fields["image_pointer_seen"] = last.pointer
 	fields["image_generation_marker"] = last.generation
+	// Describe the last decoded snapshot only. A completed tool and final
+	// text cannot prove a refusal or rule out a late image.
+	if fields["error_code"] == "image_poll_timeout" && last.finalText && last.tool == "finished_successfully" &&
+		!last.pointer && !last.generation && !p.active && !p.processing && fields["classification_source"] == nil {
+		fields["poll_diagnosis"] = "工具已结束，最后一次查询仅有文字回复，未发现图片指针"
+	}
 }
 
 // One trace per generation attempt. Only safe, typed labels are persisted.

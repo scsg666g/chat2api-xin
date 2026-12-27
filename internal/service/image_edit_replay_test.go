@@ -70,6 +70,30 @@ func TestRepeatedFinalTextWaitReplay(t *testing.T) {
 	}
 }
 
+func TestCompletedToolTextTimeoutDiagnostic(t *testing.T) {
+	const snapshot = `{"messages":[{"author":{"role":"tool","name":"helper"},"status":"finished_successfully","content":{"parts":[]}},{"id":"a","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":["这是文字建议。"]}}]}`
+	for _, active := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			p := adaptivePlan(t)
+			p.settings.PollRecheck, p.settings.AdaptivePoll, p.settings.LogReplies = false, false, false
+			p.settings.PollInitialWaitSeconds, p.settings.PollIntervalSeconds, p.settings.PollTimeoutSeconds = 1, 1, 4
+			m := &editReplay{started: time.Now(), snapshot: func(time.Duration) string {
+				if active {
+					return strings.Replace(snapshot, `"messages"`, `"async_status":"processing","messages"`, 1)
+				}
+				return snapshot
+			}}
+			api := upstream.NewOpenAIBackendWithSettings("", "", m, &config.Config{}, p.settings)
+			log := &CallLog{started: m.started, detail: map[string]any{}}
+			_, err := p.resolveImage(t.Context(), api.ImageProbe("edit"), imageReply{}, 0, imageRetry{}, log)
+			d := log.events[len(log.events)-1]["detail"].(map[string]any)
+			if !errors.Is(err, upstream.ErrImagePollTimeout) || (d["poll_diagnosis"] != nil) == active || d["upstream_replies"] != nil {
+				t.Fatal(err, d)
+			}
+		})
+	}
+}
+
 func TestMissingSourceReplay(t *testing.T) {
 	const ask = "请上传包含 `a.png` 和 `b.png` 的原始提取文件或 ZIP 压缩包。目前没有检测到可供编辑的源文件。"
 	const late = `{"messages":[{"author":{"role":"tool","name":"image_gen"},"content":{"parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://late","metadata":{"generation":true}}]}}]}`

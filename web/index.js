@@ -3220,6 +3220,8 @@ const LOG_STATUS = {
 function imageEventTitle(event) {
   const d = event.detail;
   const prefix = d?.position != null ? `图片 ${d.position + 1} · ` : "";
+  if (d?.poll_diagnosis) return prefix + "轮询超时 · " + d.poll_diagnosis;
+  if (event.message === "上游对话失败" && d?.error_code === "image_upload_rate_limited") return prefix + "参考图上传限流（HTTP 429）";
   if (event.message === "单图失败" && d?.error_code === "content_policy_violation") return prefix + "安全拦截";
   if (event.message === "图片查询结束" && d?.async_4_signal && d.error_code && d.async_value === "4" && d.async_type === "number") {
     return `${prefix}状态 4 · ${d.async_4_signal} · ${imageReasons[d.error_code] || d.lookup_state}`;
@@ -3242,7 +3244,7 @@ const LOG_FIELDS = {
   upstream_last_data_at: "最近收数时间（毫秒时间戳）", upstream_idle_ms: "最后收数至结束（毫秒）",
   async_4_decision: "状态 4 快速确认判断",
   async_4_signal: "状态 4 异常来源", async_4_confirmed: "状态 4 无图确认", reference_index: "参考图序号",
-  retry_reason: "重试判断依据",
+  retry_reason: "重试判断依据", retry_stop: "停止重试", retry_after_secs: "建议等待（秒）", poll_diagnosis: "轮询结果说明",
   retry_remaining_ms: "剩余生成预算（毫秒）",
   result_remaining_ms: "中断时距请求截止（毫秒）",
   generation_remaining_ms: "中断时距生成截止（毫秒）", interrupted_at_ms: "中断记录时间（毫秒时间戳）", interruption_cause: "中断原因",
@@ -3273,7 +3275,7 @@ const LOG_FIELDS = {
   classification_source: "分类依据", reply_rule: "命中分类规则", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
-  max_retries: "最大换号次数",
+  max_retries: "单图重试总上限",
   retry_at: "预计恢复",
   key_id: "令牌 ID",
   key_name: "令牌名称",
@@ -3288,6 +3290,7 @@ const LOG_FIELDS = {
 
 /* ---------- 页面：请求监控 ---------- */
 const imageReasons = {
+  image_upload_rate_limited: "参考图上传限流",
   internal_call_unfinished: "调用未正常结束",
   image_temp_storage_full: "上传临时空间不足", image_temp_storage_error: "临时文件读写失败", image_upload_too_large: "上传内容过大",
   image_generation_unavailable: "当前会话无法生图", image_reference_unavailable: "模型未能使用参考图",
@@ -3712,6 +3715,29 @@ Alpine.data("monitor", () => {
   };
 });
 
+// Keep observations in submission order. A cooldown switch can reuse a round number.
+function imageFailureHistory(events) {
+  const rounds = [];
+  let retries = 0, switches = 0, stop = "", upload = false, attempt;
+  for (const { message, detail: d } of events) {
+    if (d.attempt != null && d.max_retries != null) retries++;
+    if (d.account_switch) switches++;
+    if (d.retry_stop || ["单次分类重试已用完", "图片重试已跳过", "已达重试上限", "剩余重试时间不足",
+      "相同请求错误停止重试", "多图共享重试额度不足"].includes(message)) stop = d.retry_reason || message;
+    const outcome = ["图片查询结束", "上游对话失败", "Codex 图片生成失败", "图片下载失败", "图片保存失败"].includes(message);
+    if (outcome || "upstream_replies" in d || d.reply_logging_disabled) attempt = d;
+    if (!outcome) continue;
+    // Old records used a generic code, but still recorded the failed HTTP phase.
+    upload = message === "上游对话失败" && (d.error_code === "image_upload_rate_limited" ||
+      (d.http_status === 429 && d.upstream_phase === "上传参考图"));
+    if (!d.error_code) continue;
+    const reason = upload ? "参考图上传限流（HTTP 429）" : d.poll_diagnosis || imageReasons[d.error_code] || d.error_code;
+    const round = d.generation_round ?? retries + 1;
+    rounds.push(`第 ${round} 轮 · ${reason}`);
+  }
+  return { rounds, retries, switches, stop, upload, attempt };
+}
+
 Alpine.data("logs", () => {
   let timer, clock, received;
   let loadVersion = 0;
@@ -4007,19 +4033,23 @@ Alpine.data("logs", () => {
       const d = this.detail?.detail;
       if (!d?.error_code || !("public_message" in d)) return null;
       // The API selects the first failed slot in request order, not completion order.
-      const failed = d.events.filter(e => e.message === "单图失败" && Number.isInteger(e.detail?.position))
+      const events = d.events || [];
+      const failed = events.filter(e => e.message === "单图失败" && Number.isInteger(e.detail?.position))
         .sort((a, b) => a.detail.position - b.detail.position)[0]?.detail;
       const position = failed?.position ?? 0;
-      const attempt = d.events.findLast(e => e.detail?.position === position &&
-        ("upstream_replies" in e.detail || e.detail.reply_logging_disabled))?.detail;
+      const slotEvents = events.filter(e => e.detail?.position === position);
+      const history = imageFailureHistory(slotEvents);
+      const { attempt } = history;
+      const upload = d.error_code === "image_upload_rate_limited" || (history.upload && d.error_code === "insufficient_quota");
       const sameFailure = (!failed || (failed.error_code === d.error_code && failed.public_message === d.public_message)) &&
         attempt?.error_code === d.error_code;
-      const replies = sameFailure ? attempt.upstream_replies || [] : [];
+      const replies = sameFailure && !upload ? attempt.upstream_replies || [] : [];
       const model = replies.find(r => r.role === "assistant" && !r.partial && r.status === "finished_successfully" &&
         (!r.finish || ["stop", "content_filter"].includes(r.finish)) &&
         (!d.message_source?.startsWith("AI 流式回复") || r.source === "流式回复"));
       return {
-        reason: d.error || imageReasons[d.error_code] || d.error_code,
+        reason: upload ? "参考图上传限流（HTTP 429）" : d.error || imageReasons[d.error_code] || d.error_code,
+        history, upload,
         source: d.message_source, message: d.public_message, loggingDisabled: sameFailure && attempt.reply_logging_disabled,
         model, slot: failed && d.requested_count > 1 ? position + 1 : null,
       };
@@ -4028,7 +4058,7 @@ Alpine.data("logs", () => {
     logFields(extra = false) {
       const comparing = this.failureComparison !== null;
       const primary = ["endpoint", "model", "key_name", "http_status", "error_code", "error", "public_message",
-        "requested_count", "saved_count", "failed_images", "generation_attempts", "account_switches", "retry_count",
+        "requested_count", "saved_count", "failed_images", "generation_attempts", "generation_retries", "account_switches", "retry_count", "retry_after_secs",
         "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at",
         "connection_resets", "text_refusals", "interruption_cause", "generation_remaining_ms", "result_remaining_ms"];
       return Object.entries(this.detail.detail).filter(([key, value]) =>

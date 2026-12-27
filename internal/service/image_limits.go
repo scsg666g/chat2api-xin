@@ -137,6 +137,21 @@ func ClassifyAssistantNoImageText(text string, now time.Time) AssistantTextDecis
 	return AssistantTextDecision{Kind: AssistantTextUnknown}
 }
 
+func imageResultEndpoint(path string) bool {
+	return strings.HasPrefix(path, "/backend-api/conversations/") ||
+		strings.HasPrefix(path, "/backend-api/conversation/") ||
+		strings.HasPrefix(path, "/backend-api/files/download/") || path == "image download"
+}
+
+func isImageUploadLimit(e *chatgpt.UpstreamHTTPError) bool {
+	if e.StatusCode != http.StatusTooManyRequests || imageResultEndpoint(e.Context) {
+		return false
+	}
+	return e.Context == "/backend-api/files" || e.Context == "image upload" ||
+		(strings.HasPrefix(e.Context, "/backend-api/files/") && strings.HasSuffix(e.Context, "/uploaded")) ||
+		reUploadLimit.MatchString(e.Body)
+}
+
 // ClassifyUpstreamLimitError 识别上传 429、会话/准备 429、Codex SSE 限流及 Web SSE 限流错误。
 func ClassifyUpstreamLimitError(err error, now time.Time) UpstreamLimitDecision {
 	if err == nil {
@@ -187,10 +202,7 @@ func ClassifyUpstreamLimitError(err error, now time.Time) UpstreamLimitDecision 
 	// 2. HTTP 429 错误（区分文件上传限流与生图限流）
 	var httpErr *chatgpt.UpstreamHTTPError
 	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusTooManyRequests {
-		isUpload := strings.HasPrefix(httpErr.Context, "/backend-api/files") ||
-			httpErr.Context == "image upload" ||
-			reUploadLimit.MatchString(httpErr.Body)
-		if isUpload {
+		if isImageUploadLimit(httpErr) {
 			until, secs := parseHTTP429Cooldown(httpErr, now, 30*time.Second, 6*time.Hour)
 			reason := "文件上传限流"
 			if until > 0 {
@@ -203,17 +215,14 @@ func ClassifyUpstreamLimitError(err error, now time.Time) UpstreamLimitDecision 
 				DefaultBackoffs: uploadDefaultBackoffs,
 				Reason:          reason,
 				HTTPStatus:      http.StatusTooManyRequests,
-				ErrorType:       "insufficient_quota",
-				ErrorCode:       "insufficient_quota",
+				ErrorType:       "rate_limit_error",
+				ErrorCode:       "image_upload_rate_limited",
 				Retryable:       true,
 				RetryAfterSecs:  secs,
 			}
 		}
 		// 非取图阶段的通用 429 视为账号生图限流
-		if !strings.HasPrefix(httpErr.Context, "/backend-api/conversations/") &&
-			!strings.HasPrefix(httpErr.Context, "/backend-api/conversation/") &&
-			!strings.HasPrefix(httpErr.Context, "/backend-api/files/download/") &&
-			httpErr.Context != "image download" {
+		if !imageResultEndpoint(httpErr.Context) {
 			until, secs := parseHTTP429Cooldown(httpErr, now, 30*time.Second, 24*time.Hour)
 			reason := "上游 HTTP 429 限流"
 			if until > 0 {

@@ -305,12 +305,16 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 	if err != nil {
 		selection.finish(ctx, err)
 		failure := newImageError(err)
+		// An empty pool after an upload rejection is not a new generation failure.
+		if failure.Code == "insufficient_quota" && retry.previous != nil && retry.previous.Code == "image_upload_rate_limited" {
+			return ImageResult{}, false, retry.previous
+		}
 		if failure.Code == "no_authorized_image_account" {
 			callLog.Add("无符合该密钥授权套餐/线路的可用账号", map[string]any{"position": index, "plans": callLog.identity.Plans, "routes": callLog.identity.Routes})
 		}
 		if selection.noWait && (failure.Status == http.StatusTooManyRequests || errors.Is(err, errImageUnavailable)) {
 			// An unsuccessful search for a replacement is not a new generation.
-			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_reason": "没有其他立即可用的账号"})
+			callLog.Add("图片重试已跳过", map[string]any{"position": index, "error_code": retry.previous.Code, "retry_stop": true, "retry_reason": "没有其他立即可用的账号"})
 			return ImageResult{}, false, retry.previous
 		}
 		return ImageResult{}, false, failure
@@ -355,14 +359,17 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			"previous_account_email": previous.AccountEmail, "account_email": email,
 			"error_code": previous.Code, "error": imageLogError(previous),
 		}
-		if !previous.RetryAt.IsZero() {
-			detail["retry_at"] = previous.RetryAt.Format(time.RFC3339)
-		}
+		previous.logRetryWindow(detail)
+		title := fmt.Sprintf("更换账号重试 %d/%d", retry.number, retry.limit)
 		if reason := recoveryReason(previous); reason != "" {
+			title = "单次补救 1/1"
 			detail["retry_reason"] = reason + "，仅重试一次"
+		} else if previous.Code == "image_poll_timeout" {
+			title = fmt.Sprintf("轮询超时重试 %d/%d", retry.polls, p.settings.PollRetries)
 		}
+		detail["generation_round"] = retry.number + 1
 		addRetryBudget(ctx, detail)
-		callLog.Add(fmt.Sprintf("更换账号重试 %d/%d", retry.number, retry.limit), detail)
+		callLog.Add(title, detail)
 	}
 	callLog.Update(map[string]any{"account_email": email})
 	selected := map[string]any{"account_email": email, "position": index}
@@ -581,6 +588,9 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		if decision := ClassifyUpstreamLimitError(err, time.Now().UTC()); decision.Matched {
 			outcome = repository.ImageOutcome{Kind: decision.OutcomeKind, CooldownUntil: decision.CooldownUntil, DefaultBackoffs: decision.DefaultBackoffs, Reason: decision.Reason}
 			failure := &ImageError{Err: err, Status: decision.HTTPStatus, Type: decision.ErrorType, Code: decision.ErrorCode, RetryAfter: decision.RetryAfterSecs, AccountEmail: email, ConversationID: conversationID, accountSwitched: decision.OutcomeKind != 0}
+			if decision.OutcomeKind == repository.ImageOutcomeUploadCooldown && decision.CooldownUntil > 0 {
+				failure.RetryAt = time.Unix(decision.CooldownUntil, 0).UTC()
+			}
 			return ImageResult{}, decision.Retryable, failure
 		}
 		imageErr := newImageError(err)
@@ -637,6 +647,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 		return e
 	})
 	if err != nil {
+		callLog.Add("图片保存失败", map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": "image_save_failed"})
 		return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_save_failed", AccountEmail: email, ConversationID: conversationID}
 	}
 	result = ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: request.Prompt}
@@ -731,6 +742,9 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: http.StatusTooManyRequests, Type: "rate_limit_error", Code: "upstream_image_poll_rate_limited"}
 	}
 	if upstreamErr != nil {
+		if isImageUploadLimit(upstreamErr) {
+			return &ImageError{Err: err, Status: http.StatusTooManyRequests, Type: "rate_limit_error", Code: "image_upload_rate_limited"}
+		}
 		if upstreamErr.StatusCode == http.StatusGatewayTimeout {
 			return &ImageError{Err: err, Status: 504, Type: "server_error", Code: "upstream_timeout"}
 		}

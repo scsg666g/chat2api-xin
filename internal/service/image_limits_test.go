@@ -105,12 +105,27 @@ func TestClassifyUpstreamLimitError(t *testing.T) {
 			Body:       `{"detail":{"code":"throttled","error_code":"throttled","message":"你已达到文件上传上限。请34分钟 内重试。","type":"throttled","reason":"upload_protection_limit_exceeded"}}`,
 		}
 		d := ClassifyUpstreamLimitError(err, now)
-		if !d.Matched || d.OutcomeKind != repository.ImageOutcomeUploadCooldown || !d.Retryable || d.HTTPStatus != 429 {
+		if !d.Matched || d.OutcomeKind != repository.ImageOutcomeUploadCooldown || !d.Retryable || d.HTTPStatus != 429 ||
+			d.ErrorCode != "image_upload_rate_limited" || d.ErrorType != "rate_limit_error" || newImageError(err).Code != d.ErrorCode {
 			t.Fatalf("unexpected decision: %+v", d)
 		}
 		want := now.Add(34*time.Minute + 30*time.Second).Unix()
 		if d.CooldownUntil != want {
 			t.Fatalf("got %d, want %d", d.CooldownUntil, want)
+		}
+	})
+
+	t.Run("upload retry header and result endpoints", func(t *testing.T) {
+		err := &chatgpt.UpstreamHTTPError{Context: "/backend-api/files/abc/uploaded", StatusCode: 429, RetryAfter: "120"}
+		if d := ClassifyUpstreamLimitError(err, now); d.ErrorCode != "image_upload_rate_limited" || d.RetryAfterSecs != 150 {
+			t.Fatal(d)
+		}
+		err.Body = "file upload limit"
+		for _, path := range []string{"/backend-api/files/download/abc", "image download", "/backend-api/conversations/abc"} {
+			err.Context = path
+			if ClassifyUpstreamLimitError(err, now).Matched || newImageError(err).Code == "image_upload_rate_limited" {
+				t.Fatal(path)
+			}
 		}
 	})
 

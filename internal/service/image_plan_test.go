@@ -136,9 +136,20 @@ func TestPollRetryAndTransferLimits(t *testing.T) {
 		calls++
 		return ImageResult{}, true, newImageError(upstream.ErrImagePollTimeout)
 	}
-	if _, e := plan.one(0, nil, poll); e.Code != "image_poll_timeout" || calls != 2 {
+	log := &CallLog{started: time.Now(), detail: map[string]any{}}
+	if _, e := plan.one(0, log, poll); e.Code != "image_poll_timeout" || calls != 2 {
 		t.Fatal(calls, e)
 	}
+	last := log.events[len(log.events)-1]["detail"].(map[string]any)
+	if last["retry_stop"] != true || last["generation_round"] != 2 || last["retry_reason"] != "轮询超时重试上限为 1 次" {
+		t.Fatal(last)
+	}
+	plan.settings.AccountRetries = 0
+	plan.one(0, log, poll)
+	if last := log.events[len(log.events)-1]["detail"].(map[string]any); last["retry_reason"] != "单图重试总上限为 0 次" {
+		t.Fatal(last)
+	}
+	plan.settings.AccountRetries = 3
 	plan.settings.RetryMinimum = 60
 	calls = 0
 	if _, e := plan.one(0, nil, poll); e.Code != "insufficient_retry_budget" || calls != 1 {

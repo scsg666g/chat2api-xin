@@ -331,6 +331,7 @@ func inspectImageTurn(detail map[string]any) imageObservation {
 			return out
 		}
 		if text != "" {
+			out.info.finalText = !uncertain && !reply.Partial && !reply.IsError
 			id, _ := last["id"].(string)
 			key := sha256.Sum256([]byte(id + "\x00" + text))
 			out.fileLinkOnly = !uncertain && !out.info.pointer && !reply.Partial && !reply.IsError &&

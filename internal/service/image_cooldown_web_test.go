@@ -49,6 +49,10 @@ func (stub *multiAccountWebStub) Do(req *http.Request) (*http.Response, error) {
 	case "/backend-api/sentinel/chat-requirements/finalize":
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"token":"test-only"}`))}, nil
 	case "/backend-api/files":
+		if mode == "upload_3h" {
+			body := `{"detail":{"message":"你已达到文件上传上限。请3小时 内重试。","reason":"upload_protection_limit_exceeded"}}`
+			return &http.Response{StatusCode: 429, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
 		if mode == "upload_429" {
 			body := `{"detail":{"code":"throttled","error_code":"throttled","message":"你已达到文件上传上限。请34分钟 内重试。","type":"throttled","reason":"upload_protection_limit_exceeded"}}`
 			return &http.Response{StatusCode: 429, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -76,6 +80,9 @@ func (stub *multiAccountWebStub) Do(req *http.Request) (*http.Response, error) {
 		}
 	case "/backend-api/conversations/cid-quota_text", "/backend-api/conversations/cid-policy":
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"messages":[]}`))}, nil
+	case "/backend-api/conversations/cid-unavailable":
+		body := fmt.Sprintf(`{"messages":[{"id":"a","author":{"role":"assistant"},"channel":"final","end_turn":true,"status":"finished_successfully","metadata":{"finish_details":{"type":"stop"}},"content":{"content_type":"text","parts":[%q]}}]}`, zhEditOffer)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	case "/backend-api/conversations/cid-delayed_text_then_img":
 		stub.mu.Lock()
 		if stub.pollCountByCID == nil {
@@ -211,6 +218,47 @@ func TestWebUpload429SwitchesEditButKeepsTextToImage(t *testing.T) {
 	res2, err2 := ai.Images(ctx, ImageRequest{Count: 1, Model: "gpt-image-2.6", Prompt: "text only"}, call2)
 	if err2 != nil || len(res2) != 1 {
 		t.Fatalf("upload-cooled account must still serve text-to-image, got err=%v", err2)
+	}
+}
+
+func TestWebUploadLimitSurvivesRetryStop(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {
+			modes := map[string]string{"2-upload@test": "upload_3h"}
+			if recovery {
+				modes["1-session@test"] = "unavailable"
+				modes["3-unused@test"] = "ok"
+			}
+			_, ai, stub, toks := setupMultiWebAI(t, modes)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+			call := ai.logs.NewCallLog(ctx, Identity{ID: "u1", Routes: []string{"web"}}, "/v1/images/edits", "gpt-image-2.6", "edit", "p", time.Now())
+			_, err := ai.Images(ctx, ImageRequest{Count: 1, Model: "gpt-image-2.6", Prompt: "edit", Images: [][]byte{png}}, call)
+			var failure *ImageError
+			const code = "image_upload_rate_limited"
+			const wait = 3*3600 + 60 // Existing safety margin for hour-based hints.
+			if !errors.As(err, &failure) || failure.Code != code || failure.Status != 429 ||
+				failure.PublicMessage() != "参考图片上传暂时受限，请稍后重试" || failure.RetryAfter != wait ||
+				failure.RetryAt.IsZero() || call.detail["retry_after_secs"] != wait || call.detail["error_code"] != code {
+				t.Fatal(err, call.detail)
+			}
+			var retried, stopped, upload bool
+			for _, e := range call.events {
+				d, _ := e["detail"].(map[string]any)
+				switch e["message"] {
+				case "单次补救 1/1":
+					retried = d["attempt"] == 1 && d["max_retries"] != nil && d["error_code"] == "image_generation_unavailable"
+				case "单次分类重试已用完":
+					stopped = d["retry_stop"] == true && d["generation_round"] == 2 && d["error_code"] == code
+				case "上游对话失败":
+					upload = d["error_code"] == code && d["http_status"] == 429
+				}
+			}
+			if !upload || retried != recovery || stopped != recovery || stub.callsByTok[toks["2-upload@test"]] != 1 || stub.callsByTok[toks["3-unused@test"]] != 0 {
+				t.Fatal(call.events)
+			}
+		})
 	}
 }
 
