@@ -111,7 +111,11 @@ func retryTransfer(ctx context.Context, limit int, budget *int, name string, log
 			return e
 		}
 		*budget--
-		log.Add(name+"重试", map[string]any{"position": index, "attempt": n + 1})
+		fields := map[string]any{"position": index, "attempt": n + 1}
+		if name == "下载图片" {
+			recordConnectionReset(fields, err)
+		}
+		log.Add(name+"重试", fields)
 	}
 }
 
@@ -354,6 +358,9 @@ func imageRetrySkipReason(err *ImageError) string {
 	case "invalid_image_prompt", "invalid_image_reference", "invalid_image_request", "image_capability_mismatch", "upstream_prepare_rejected":
 		return "请求输入或能力不匹配，需调用者修正"
 	case "image_not_generated":
+		if errors.Is(err.Err, errImageDeclined) {
+			return "模型已拒绝执行，未确认可恢复的临时故障"
+		}
 		return "仅返回文字，未确认可恢复的临时故障"
 	case "image_generation_unavailable":
 		return "未确认故障仅限当前会话"
@@ -447,6 +454,40 @@ func (p *imagePlan) run(count int, log *CallLog, attempt imageAttempt) ([]ImageR
 	return saved, first
 }
 
+// A cancelled parent alone cannot distinguish a client disconnect from a
+// proxy timeout. Report only the observed cause and both effective deadlines.
+func (p imagePlan) recordInterruption(detail map[string]any, code string) {
+	switch code {
+	case "admin_cancelled":
+		detail["interruption_cause"] = "管理员取消"
+	case "request_context_cancelled":
+		detail["interruption_cause"] = "请求上下文取消，来源未确认"
+	case "request_deadline_exceeded":
+		detail["interruption_cause"] = "上下文截止时间已到"
+	case "request_budget_exceeded":
+		switch {
+		case errors.Is(context.Cause(p.result), ErrImageBudget):
+			detail["interruption_cause"] = "请求总预算耗尽"
+		case p.generate != nil && errors.Is(context.Cause(p.generate), ErrImageBudget):
+			detail["interruption_cause"] = "生成阶段预算耗尽"
+		default:
+			detail["interruption_cause"] = "请求预算不足"
+		}
+	default:
+		return
+	}
+	now := time.Now()
+	detail["interrupted_at_ms"] = now.UnixMilli()
+	if deadline, ok := p.result.Deadline(); ok {
+		detail["result_remaining_ms"] = max(0, deadline.Sub(now).Milliseconds())
+	}
+	if p.generate != nil {
+		if deadline, ok := p.generate.Deadline(); ok {
+			detail["generation_remaining_ms"] = max(0, deadline.Sub(now).Milliseconds())
+		}
+	}
+}
+
 func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *ImageError) ([]ImageResult, error) {
 	if cause := context.Cause(p.result); errors.Is(cause, ErrAdminCancelled) || errors.Is(cause, context.Canceled) {
 		err = ImageContextError(cause)
@@ -467,13 +508,7 @@ func (p imagePlan) finish(log *CallLog, count int, results []ImageResult, err *I
 	}
 	if err != nil {
 		detail["error"], detail["error_code"], detail["http_status"] = imageLogError(err), err.Code, err.Status
-		// Cancellation alone cannot distinguish a client disconnect from
-		// a proxy timeout. Record the effective deadline without guessing.
-		if err.Code == "request_context_cancelled" || err.Code == "request_deadline_exceeded" {
-			if deadline, ok := p.result.Deadline(); ok {
-				detail["result_remaining_ms"] = max(0, time.Until(deadline).Milliseconds())
-			}
-		}
+		p.recordInterruption(detail, err.Code)
 		if p.outcome.firstFailure != "" && p.outcome.firstFailure != err.Code && neutralImageStatus(err.Code) != "interrupted" {
 			detail["technical_error_code"] = p.outcome.firstFailure
 		}

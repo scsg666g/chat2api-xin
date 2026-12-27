@@ -3245,6 +3245,8 @@ const LOG_FIELDS = {
   retry_reason: "重试判断依据",
   retry_remaining_ms: "剩余生成预算（毫秒）",
   result_remaining_ms: "中断时距请求截止（毫秒）",
+  generation_remaining_ms: "中断时距生成截止（毫秒）", interrupted_at_ms: "中断记录时间（毫秒时间戳）", interruption_cause: "中断原因",
+  network_error: "网络异常", connection_resets: "上游连接重置次数", text_refusals: "原因未明的文字拒绝次数",
   capability_failures: "连续生图能力异常次数", recovered_from: "补试成功前的错误代码",
   timeout_state: "正常轮询截止状态", timeout_active: "截止时有活动", timeout_processing: "截止时确认生图中", extension_decision: "延长判断",
   edit_confirmation: "图生图补查原因",
@@ -3492,6 +3494,8 @@ Alpine.data("monitor", () => {
         ["超时换号后保存", `${q.poll_retry_saved ?? "—"} / ${q.poll_retry_images ?? "—"}`],
       ];
       if (this.section === "retry") return [
+        ["上游连接重置次数", q.connection_resets ?? "—"], ["原因未明的文字拒绝次数", q.text_refusals ?? "—"],
+        ["发生排队的请求", q.queued_requests ?? "—"], ["平均排队耗时", q.queued_requests ? monitorSeconds(q.queue_wait_ms / q.queued_requests) : "—"],
         ["上游生成尝试", q.generation_attempts ?? "—"], ["限流或失效换号", q.account_switches ?? "—"], ["重新生成次数", q.generation_retries ?? "—"],
         ["提前获取图片", q.direct_hits], ["原会话复查", q.rechecks], ["复查获取图片", q.recheck_hits], ["复查命中率", rate(q.recheck_hits, q.rechecks)],
         ["共享额度拦截", q.shared_stops], ["发生重试", q.retried], ["重试后成功", q.recovered], ["重试后部分成功", q.retry_partial], ["重试后失败", q.retry_failed],
@@ -4025,7 +4029,8 @@ Alpine.data("logs", () => {
       const comparing = this.failureComparison !== null;
       const primary = ["endpoint", "model", "key_name", "http_status", "error_code", "error", "public_message",
         "requested_count", "saved_count", "failed_images", "generation_attempts", "account_switches", "retry_count",
-        "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at"];
+        "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at",
+        "connection_resets", "text_refusals", "interruption_cause", "generation_remaining_ms", "result_remaining_ms"];
       return Object.entries(this.detail.detail).filter(([key, value]) =>
         !["urls", "events", "selection_now", "stage", "status", "duration_ms"].includes(key) &&
         !(comparing && ["error", "public_message", "message_source"].includes(key)) &&

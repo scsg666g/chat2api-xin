@@ -3,7 +3,10 @@ package repository
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"gorm.io/gorm"
 )
 
 // 热点索引必须在启动时补齐，否则升级后第一次选号仍是全表扫描。
@@ -24,6 +27,31 @@ func TestOpenCreatesHotIndexes(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Fatalf("missing indexes %v (have %v)", want, names)
+	}
+}
+
+func TestSQLiteImageOrderPlan(t *testing.T) {
+	repo, err := Open("sqlite:///" + filepath.Join(t.TempDir(), "order.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	query := imageCandidates(repo.db, ImageSelectFilter{NeedUpload: true, DailyLimit: 5})
+	stmt := query.Session(&gorm.Session{DryRun: true}).Find(&[]Account{}).Statement
+	var plan []struct{ Detail string }
+	if err := repo.db.Raw("EXPLAIN QUERY PLAN "+stmt.SQL.String(), stmt.Vars...).Scan(&plan).Error; err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range plan {
+		t.Log(row.Detail)
+		if strings.Contains(row.Detail, "TEMP B-TREE") {
+			t.Fatal("unexpected temporary sort", plan)
+		}
+		found = found || strings.Contains(row.Detail, "idx_accounts_image_order")
+	}
+	if !found {
+		t.Fatal("image ordering index not used", plan)
 	}
 }
 

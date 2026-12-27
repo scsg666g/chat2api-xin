@@ -66,6 +66,8 @@ func (s *ImageService) cleanupBySize(ctx context.Context, limit int64) (int64, e
 	if used <= limit || len(ready) < 2 {
 		return used, nil
 	}
+	started := time.Now()
+	before, deleted := used, 0
 	// Walk returns lexical order, which also breaks ties for equal mtimes.
 	sort.SliceStable(ready, func(i, j int) bool {
 		return ready[i].info.ModTime().Before(ready[j].info.ModTime())
@@ -85,7 +87,8 @@ func (s *ImageService) cleanupBySize(ctx context.Context, limit int64) (int64, e
 		for planned := int64(0); n < min(128, len(ready)) && planned < target; n++ {
 			planned += ready[n].info.Size()
 		}
-		released, err := s.removeLocalBatch(ctx, ready[:n], limit)
+		released, count, err := s.removeLocalBatch(ctx, ready[:n], limit)
+		deleted += count
 		used -= released
 		target -= released
 		if err != nil {
@@ -100,10 +103,14 @@ func (s *ImageService) cleanupBySize(ctx context.Context, limit int64) (int64, e
 			target = limit
 		}
 	}
+	if deleted > 0 {
+		log.Printf("本机图片容量清理完成 limit_bytes=%d deleted=%d freed_bytes=%d remaining_bytes=%d elapsed_ms=%d",
+			limit, deleted, before-used, used, time.Since(started).Milliseconds())
+	}
 	return used, nil
 }
 
-func (s *ImageService) removeLocalBatch(ctx context.Context, files []localImage, limit int64) (int64, error) {
+func (s *ImageService) removeLocalBatch(ctx context.Context, files []localImage, limit int64) (int64, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var freed int64
@@ -143,5 +150,5 @@ func (s *ImageService) removeLocalBatch(ctx context.Context, files []localImage,
 	if s.repo != nil && len(removed) != 0 {
 		failure = errors.Join(failure, s.repo.DropLocalImages(context.WithoutCancel(ctx), removed))
 	}
-	return freed, errors.Join(failure, ctx.Err())
+	return freed, len(removed), errors.Join(failure, ctx.Err())
 }

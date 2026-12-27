@@ -74,6 +74,9 @@ func imageReplyBody(body string) string {
 // Only the admin detail event carries the bounded body. Keep ordinary log
 // fields, retry summaries and client errors free of raw upstream payloads.
 func imageLogError(e *ImageError) string {
+	if isConnectionReset(e.Err) {
+		return connectionResetLabel
+	}
 	var h *upstream.UpstreamHTTPError
 	if errors.As(e.Err, &h) {
 		return fmt.Sprintf("上游 HTTP %d", h.StatusCode)

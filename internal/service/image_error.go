@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -15,7 +17,22 @@ import (
 
 const imageSaveFailureMessage = "保存图片结果失败，请稍后重试"
 
+const connectionResetLabel = "连接被对端重置"
+
+// Inspect the transport cause, never the text of an upstream response.
+func isConnectionReset(err error) bool {
+	// Winsock returns WSAECONNRESET (10054) instead of the POSIX errno.
+	return errors.Is(err, syscall.ECONNRESET) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054))
+}
+
+func recordConnectionReset(fields map[string]any, err error) {
+	if isConnectionReset(err) {
+		fields["network_error"] = connectionResetLabel
+	}
+}
+
 var errImagePromptEcho = fmt.Errorf("仅复述提示词：%w", upstream.ErrImageNotGenerated)
+var errImageDeclined = fmt.Errorf("%s：%w", unspecifiedRefusal, upstream.ErrImageNotGenerated)
 
 var fileLimitMessage = regexp.MustCompile(`(?i)^(?:value error,\s*)?too many files,\s*a maximum of ([1-9][0-9]{0,5}) is allowed[.!]?$`)
 
@@ -178,6 +195,8 @@ func (e *ImageError) classifiedHint(text string) (string, string) {
 	switch e.Code {
 	case "image_not_generated":
 		switch {
+		case errors.Is(e.Err, errImageDeclined):
+			return "模型拒绝执行本次请求，未说明具体原因。", "智能分类 · 模型拒绝执行"
 		case technicalImageFailure.MatchString(withoutApology(text)):
 			return "图片生成服务暂时出现异常，请稍后重试。", "智能分类 · 生图服务异常"
 		case sceneFollowup.MatchString(withoutApology(text)):

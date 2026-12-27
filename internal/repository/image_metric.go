@@ -31,6 +31,10 @@ type ImageMetric struct {
 // Counters share the lifetime of ImageMetric. Defaults keep pre-upgrade rows
 // out of both sides of the new per-image ratios.
 type PollMetrics struct {
+	ConnectionResets   int   `gorm:"default:0" json:"connection_resets"`
+	TextRefusals       int   `gorm:"default:0" json:"text_refusals"`
+	QueuedRequests     int   `gorm:"default:0" json:"queued_requests"`
+	QueueWaitMS        int64 `gorm:"default:0" json:"queue_wait_ms"`
 	NormalHits         int   `gorm:"default:0" json:"normal_hits"`
 	ActiveTimeouts     int   `gorm:"default:0" json:"active_timeouts"`
 	Extensions         int   `gorm:"default:0" json:"extensions"`

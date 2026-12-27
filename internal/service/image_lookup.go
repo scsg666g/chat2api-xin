@@ -402,7 +402,11 @@ var directApologyRefusal = regexp.MustCompile(`^(?:` + apology + `|对不起[，
 
 func matchesApologyRefusal(text string) bool {
 	first, _ := replySentence(text)
-	if !directApologyRefusal.MatchString(first) || strings.ContainsAny(first, "？?") {
+	return directApologyRefusal.MatchString(first) && isRefusalStatement(first)
+}
+
+func isRefusalStatement(first string) bool {
+	if strings.ContainsAny(first, "？?") {
 		return false
 	}
 	// A request for missing input or a service failure is not a safety block.
@@ -694,6 +698,10 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		fields["policy_source"] = source
 		fields["lookup_state"] = "本地违规词拦截"
 		return decision(chatgpt.ErrImagePolicy, "自定义安全规则")
+	case match.excluded == "" && r.ToolError == "" && reply.rejection() == nil && declinedImageAction(text):
+		fields["refusal_category"] = unspecifiedRefusal
+		fields["lookup_state"] = "模型明确拒绝执行，未生成图片"
+		return decision(errImageDeclined, unspecifiedRefusal)
 	}
 	return decision(err, "仅返回文字，原因不明")
 }
@@ -724,6 +732,7 @@ func (p imagePlan) resolveImage(ctx context.Context, probe imageLookup, reply im
 		// an explicit upstream error. Only refine the original text verdict.
 		textOnlyVerdict := errors.Is(err, chatgpt.ErrImageNotGenerated)
 		fields := map[string]any{"position": index, "generation_round": retry.number + 1}
+		recordConnectionReset(fields, err)
 		if len(ids) == 0 && err != nil {
 			// A recheck or extended poll can itself confirm a text-only turn.
 			// FinalReply still rejects stale, replaced or incomplete messages.

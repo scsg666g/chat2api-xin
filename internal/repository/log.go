@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Log struct {
@@ -116,6 +117,11 @@ func filterLogDates(db *gorm.DB, startDate string, endDate string) *gorm.DB {
 
 func (r *Repository) SaveLog(ctx context.Context, item Log) error {
 	item.Status, item.Model, item.DurationMS = logColumns(item.Detail)
+	// A new log already has a UUID. Avoid Save's UPDATE followed by INSERT
+	// on SQLite, while retaining upsert semantics for existing IDs.
+	if r.db.Dialector.Name() == "sqlite" {
+		return r.db.WithContext(ctx).Clauses(clause.OnConflict{UpdateAll: true}).Create(&item).Error
+	}
 	return r.db.WithContext(ctx).Save(&item).Error
 }
 

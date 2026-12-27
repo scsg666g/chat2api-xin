@@ -23,6 +23,10 @@ func (l *CallLog) saveMetric(status string) {
 	saved, _ := l.detail["saved_count"].(int)
 	projectImages, _ := l.detail["project_failed_images"].(int)
 	duration, _ := l.detail["total_ms"].(int64)
+	if wait, _ := l.detail["queue_ms"].(int64); wait > 0 {
+		l.polling.QueuedRequests = 1
+		l.polling.QueueWaitMS = wait
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	err := l.service.repo.SaveImageMetric(ctx, repository.ImageMetric{
@@ -86,6 +90,10 @@ func SummarizeImages(rows []repository.ImageMetric) ImageQuality {
 		}
 		q.Buckets[i]++
 		q.PollTimeouts += m.PollTimeouts
+		q.ConnectionResets += m.ConnectionResets
+		q.TextRefusals += m.TextRefusals
+		q.QueuedRequests += m.QueuedRequests
+		q.QueueWaitMS += m.QueueWaitMS
 		q.DirectHits += m.DirectHits
 		q.NormalHits += m.NormalHits
 		q.ActiveTimeouts += m.ActiveTimeouts

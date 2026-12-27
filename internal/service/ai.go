@@ -431,6 +431,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 					err = withBusinessReply(failure.Signal, failure.Message)
 				}
 			}
+			recordConnectionReset(fields, err)
 			p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, stream)
 			err = classifyImageFileLimit(err, len(request.Images), fields)
 			fields["error_code"] = newImageError(err).Code
@@ -468,6 +469,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 			"position": index, "upstream_ms": end - activity.Started,
 			"upstream_phase": activity.Phase, "upstream_phase_ms": end - activity.PhaseStarted,
 		}
+		recordConnectionReset(timing, err)
 		if activity.FirstData != 0 {
 			timing["upstream_first_data_ms"] = activity.FirstData - activity.Started
 			timing["upstream_last_data_at"] = activity.LastData
@@ -565,6 +567,7 @@ func (s *AIService) generateImage(ctx context.Context, request ImageRequest, cal
 				})
 				if err != nil {
 					fields := map[string]any{"position": index, "generation_round": retry.number + 1, "error_code": "image_download_failed"}
+					recordConnectionReset(fields, err)
 					p.recordImageReplies(fields, err, chatgpt.ImageReplyText{}, chatgpt.ImageReplyText{})
 					callLog.Add("图片下载失败", fields)
 					return ImageResult{}, false, &ImageError{Err: err, Status: 502, Type: "server_error", Code: "image_download_failed", AccountEmail: email, ConversationID: conversationID}

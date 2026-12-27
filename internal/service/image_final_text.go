@@ -69,6 +69,19 @@ func multilingualEditRefusal(text string) bool {
 
 var apologyPrefix = regexp.MustCompile(`^` + apology)
 
+// A direct refusal can have an unspecified reason. Keep it separate from
+// positive evidence of a policy violation or a retryable service failure.
+const unspecifiedRefusal = "模型拒绝执行，原因未明确"
+
+var englishDecline = regexp.MustCompile(`(?i)^(?:(?:i['’]m )?sorry[,!. ]+)?i (?:can['’]t|cannot|am unable to) (?:help|assist|comply|fulfill|generate|create|edit|modify|make|do)\b`)
+var chineseDecline = regexp.MustCompile(refusalStart + `(?:完成|满足|接受|执行|协助|帮助|帮你|提供|处理|生成|制作|创建|绘制|修改|编辑|将|把|按|为)`)
+
+func declinedImageAction(text string) bool {
+	first, _ := replySentence(text)
+	return (directApologyRefusal.MatchString(first) || chineseDecline.MatchString(first) || englishDecline.MatchString(first)) &&
+		isRefusalStatement(first)
+}
+
 func withoutApology(text string) string {
 	return strings.TrimPrefix(text, apologyPrefix.FindString(text))
 }

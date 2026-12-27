@@ -91,13 +91,10 @@ func Open(databaseURL string) (*Repository, error) {
 	return &Repository{db: db}, nil
 }
 
-// sqliteHotIndexes 覆盖号池的两条热点选号查询。
-//
-// 带常有 2k 级账号时，选号与文本取号各自是全表扫描 + 临时排序：
-//   - 生图取号：status='正常' AND quota>0 按 last_used_at 排序，实测 8.6ms → 0.26ms；
-//   - 文本取号：status NOT IN ('禁用','异常') 按 COALESCE(last_used_at,'') 排序，实测 10ms → 0.03ms。
-// 用部分索引把索引体积限制在可用账号上，写入放大实测低于 0.05ms/行。
+// Keep the expression and sort order in sync with AcquireImageAccount.
+// Its query does not require quota > 0, so the legacy partial index cannot serve it.
 var sqliteHotIndexes = []string{
+	"CREATE INDEX IF NOT EXISTS idx_accounts_image_order ON accounts(status, image_inflight, COALESCE(last_used_at, ''), id)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_quota_due ON accounts(quota_due_at)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_image_pick ON accounts(last_used_at, id) WHERE status = '正常' AND quota > 0",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_text_pick ON accounts(COALESCE(last_used_at, ''), id) WHERE status NOT IN ('禁用', '异常')",

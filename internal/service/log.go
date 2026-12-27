@@ -11,25 +11,27 @@ import (
 
 type LogService struct{ repo *repository.Repository }
 type CallLog struct {
-	slot         *Reservation
-	polling      repository.PollMetrics
-	pollRetried  map[int]bool
-	usedAccounts map[string]bool
-	retries      int
-	pollTimeouts int
-	directHits   int
-	rechecks     int
-	recheckHits  int
-	sharedStops  int
-	service      *LogService
-	identity     Identity
-	id           string
-	summary      string
-	started      time.Time
-	detail       map[string]any
-	events       []map[string]any
-	finished     bool
-	mu           sync.Mutex
+	slot          *Reservation
+	polling       repository.PollMetrics
+	pollRetried   map[int]bool
+	usedAccounts  map[string]bool
+	retries       int
+	pollTimeouts  int
+	directHits    int
+	rechecks      int
+	recheckHits   int
+	sharedStops   int
+	service       *LogService
+	identity      Identity
+	id            string
+	summary       string
+	started       time.Time
+	detail        map[string]any
+	events        []map[string]any
+	progressTimer *time.Timer
+	lastProgress  time.Time
+	finished      bool
+	mu            sync.Mutex
 }
 
 func NewLogService(repo *repository.Repository) *LogService { return &LogService{repo: repo} }
@@ -131,6 +133,14 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 		if !ok {
 			position = -1
 		}
+		if detail["network_error"] == connectionResetLabel {
+			l.polling.ConnectionResets++
+			l.detail["connection_resets"] = l.polling.ConnectionResets
+		}
+		if detail["classification_source"] == unspecifiedRefusal {
+			l.polling.TextRefusals++
+			l.detail["text_refusals"] = l.polling.TextRefusals
+		}
 		if _, ok := detail["attempt"]; ok {
 			l.retries++
 			if _, generation := detail["max_retries"]; generation {
@@ -215,8 +225,34 @@ func (l *CallLog) Add(message string, detail map[string]any) {
 	// Preserve individual reads in the timeline, but flush them together with
 	// the next stage rather than rewriting the whole JSON log on each GET.
 	if message != "延长轮询复查" {
-		l.persist(l.summary + stage)
+		l.persistProgress(now, stage)
 	}
+}
+
+// Keep the live reservation current on every event. Coalesce bursts of image
+// events into one trailing snapshot so a long upstream wait still shows the
+// latest stage. All writes, including the final one, run under l.mu.
+func (l *CallLog) persistProgress(now time.Time, stage string) {
+	if l.id == "" || l.progressTimer != nil {
+		return
+	}
+	wait := time.Second - now.Sub(l.lastProgress)
+	if l.slot == nil || wait <= 0 {
+		l.persist(l.summary + stage)
+		l.lastProgress = now
+		return
+	}
+	l.progressTimer = time.AfterFunc(wait, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.finished {
+			return
+		}
+		l.progressTimer = nil
+		stage, _ := l.detail["stage"].(string)
+		l.persist(l.summary + stage)
+		l.lastProgress = time.Now()
+	})
 }
 
 func (l *CallLog) Update(detail map[string]any) {
@@ -250,6 +286,10 @@ func (l *CallLog) Save(suffix string, status string, detail map[string]any) {
 		return
 	}
 	l.finished = true
+	if l.progressTimer != nil {
+		l.progressTimer.Stop()
+		l.progressTimer = nil
+	}
 	for key, value := range detail {
 		l.detail[key] = value
 	}

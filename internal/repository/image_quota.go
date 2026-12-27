@@ -134,6 +134,13 @@ func eligibleImageAccounts(db *gorm.DB, filter ImageSelectFilter) *gorm.DB {
 	return q
 }
 
+func imageCandidates(db *gorm.DB, filter ImageSelectFilter) *gorm.DB {
+	return eligibleImageAccounts(db.Model(&Account{}), filter).
+		Select("id", "is_codex", "image_cooldown_until", "upload_cooldown_until").
+		Order("image_inflight ASC, COALESCE(last_used_at, '') ASC, id ASC").
+		Limit(100)
+}
+
 // AcquireImageAccount 在事务外筛选候选号，再以单条带完整条件与 CAS 冷却快照的原子 UPDATE 抢占槽位，
 // 避免 SQLite DEFERRED 读升级写锁触发 SQLITE_BUSY，同时严格保证过期探活仅允许单并发进入。
 func (r *Repository) AcquireImageAccount(ctx context.Context, filter ImageSelectFilter, concurrency int) (ImageLease, bool, error) {
@@ -146,11 +153,7 @@ func (r *Repository) AcquireImageAccount(ctx context.Context, filter ImageSelect
 		ImageCooldownUntil  int64
 		UploadCooldownUntil int64
 	}
-	db := eligibleImageAccounts(r.db.WithContext(ctx).Model(&Account{}), filter)
-	if err := db.Select("id", "is_codex", "image_cooldown_until", "upload_cooldown_until").
-		Order("image_inflight ASC, COALESCE(last_used_at, '') ASC, id ASC").
-		Limit(100).
-		Find(&candidates).Error; err != nil {
+	if err := imageCandidates(r.db.WithContext(ctx), filter).Find(&candidates).Error; err != nil {
 		return ImageLease{}, false, err
 	}
 
