@@ -24,6 +24,8 @@ type ReplyRuleHit struct {
 
 type PolicyPreviewDetails struct {
 	PolicyPreview
+	Version     string         `json:"version"`
+	RuleReason  string         `json:"rule_reason,omitempty"`
 	Hits        []ReplyRuleHit `json:"hits,omitempty"`
 	Selected    int            `json:"selected,omitempty"`
 	Status      int            `json:"status"`
@@ -36,23 +38,33 @@ type PolicyPreviewDetails struct {
 // PreviewImagePolicy assumes a completed text-only reply, without a prompt,
 // reference images or tool errors. Never modify the running configuration.
 func PreviewImagePolicy(text string, draft config.ImageSettings) (PolicyPreviewDetails, error) {
+	return PreviewImageReply(text, draft, 0)
+}
+
+// PreviewImageReply evaluates only the provided final text. A replay can
+// distinguish missing input from an unreadable, already supplied reference.
+func PreviewImageReply(text string, draft config.ImageSettings, references int) (PolicyPreviewDetails, error) {
 	var result PolicyPreviewDetails
+	if references < 0 {
+		return result, errors.New("参考图片数量不能为负数")
+	}
 	if strings.TrimSpace(text) == "" {
 		return result, errors.New("请输入模型最终回复")
 	}
 	if err := draft.NormalizePolicyRules(); err != nil {
 		return result, err
 	}
-	reply := imageReply{rules: imagePlan{settings: draft}.policyRules()}
+	result.Version = draft.ReplyRuleVersion()
+	reply := imageReply{rules: imagePlan{settings: draft}.policyRules(), references: references}
 	r := chatgpt.ImageReplyText{Text: text, Assistant: true, Status: "finished_successfully", Finish: "stop"}
 	match := reply.rules.match(text, true, &result.Hits)
 	result.Source, result.Ignored, result.Excluded = match.source, match.ignored, match.excluded
 	fields := make(map[string]any)
 	err := reply.classifyMatchedText(r, chatgpt.ErrImageNotGenerated, fields, match)
+	result.RuleReason, _ = fields["reply_rule_reason"].(string)
+	result.Selected, _ = fields["reply_rule_index"].(int)
 	if rule, ok := fields["reply_rule"].(string); ok {
-		result.Source, result.Ignored, result.Selected = rule, "", match.index
-	} else if match.source != "" && fields["policy_source"] == match.source {
-		result.Selected = match.index
+		result.Source, result.Ignored = rule, ""
 	}
 	result.Classification, _ = fields["classification_source"].(string)
 	// A frequency signal on the text path is converted to 429 after lookup.

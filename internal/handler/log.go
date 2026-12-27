@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"sync"
@@ -96,11 +97,23 @@ func NewLogHandler(logs *service.LogService, limiter *service.RequestLimiter) *L
 }
 func (h *LogHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/logs", h.list)
+	router.GET("/logs/reply-rules", h.replyRuleUsage)
 	router.POST("/logs/select", h.selectAll)
 	router.DELETE("/logs/selections/:token", func(c *gin.Context) { h.release(c.Param("token")); c.JSON(200, gin.H{}) })
 	router.POST("/logs/delete", h.deleteMany)
 	router.POST("/logs/delete-range", h.deleteRange)
 }
+func (h *LogHandler) replyRuleUsage(c *gin.Context) {
+	version := c.Query("version")
+	if _, err := hex.DecodeString(version); err != nil || len(version) != 16 {
+		writeError(c, 400, errors.New("无效的规则版本"))
+		return
+	}
+	const limit = 1000
+	items, err := h.service.ReplyRuleUsage(c.Request.Context(), version, limit)
+	writeResult(c, gin.H{"items": items, "limit": limit, "version": version}, err)
+}
+
 func (h *LogHandler) list(c *gin.Context) {
 	page, size := intQuery(c.Query("page"), 1), intQuery(c.Query("page_size"), 20)
 	page, size = max(page, 1), min(max(size, 1), 100)

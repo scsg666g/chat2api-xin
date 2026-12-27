@@ -3273,6 +3273,7 @@ const LOG_FIELDS = {
   error_code: "错误代码",
   error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据", reply_logging_disabled: "未记录模型回复",
   classification_source: "分类依据", reply_rule: "命中分类规则", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
+  reply_rule_version: "回复规则版本", reply_rule_index: "采用规则序号", reply_rule_reason: "未采用规则的原因", reply_rule_candidate: "候选规则序号",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "单图重试总上限",
@@ -3738,6 +3739,21 @@ function imageFailureHistory(events) {
   return { rounds, retries, switches, stop, upload, attempt };
 }
 
+Alpine.data("replyReplay", () => ({
+  expanded: false, replay: "", pending: false,
+  async runReplay(reply, event) {
+    this.pending = true;
+    this.replay = "";
+    try {
+      this.replay = await this.replayReply(reply, event);
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      this.pending = false;
+    }
+  },
+}));
+
 Alpine.data("logs", () => {
   let timer, clock, received;
   let loadVersion = 0;
@@ -3765,6 +3781,27 @@ Alpine.data("logs", () => {
     repliesLoading: false,
     eventFields: (event) => Object.entries(event.detail ?? {}).filter(([key]) => key !== "position" && key !== "upstream_replies" && !(key === "public_message" && event.detail.public_message === null)),
     longReply: (text) => text.length > 360 || text.split("\n").length > 6,
+    canReplay(reply) {
+      return reply?.role === "assistant" && !reply.partial && !reply.is_error && !reply.truncated &&
+        reply.status === "finished_successfully" && reply.finish === "stop" && !!reply.text?.trim();
+    },
+    async replayReply(reply, event) {
+      const log = this.detail;
+      const result = await api("/api/settings/policy/preview", { method: "POST", body: {
+        text: reply.text, use_saved_rules: true, reference_count: log.detail.reference_count ?? 0,
+      } });
+      const original = event?.reply_rule_index ? "第 " + event.reply_rule_index + " 条" :
+        event?.reply_rule_reason || event?.classification_source || "未记录";
+      const chosen = result.selected ? "第 " + result.selected + " 条 · " + result.source : result.rule_reason || "内置判断";
+      return [
+        "原判定 · " + original + " · " + (event?.error_code || log.detail.error_code || "未知"),
+        "当前规则 · " + chosen,
+        result.classification + " · HTTP " + result.status + " · " + result.code,
+        "版本 " + (log.detail.reply_rule_version || "未记录") + " → " + result.version,
+        "仅按" + (reply.redacted ? "脱敏后的" : "") + "回复文字和参考图数量试匹配" +
+          (log.detail.reference_count == null ? "，旧日志按无参考图处理" : "") + "，不重新生图",
+      ].join("\n");
+    },
     async loadReplies() {
       const log = this.detail;
       if (!log || this.repliesLoading) return;
@@ -4059,7 +4096,7 @@ Alpine.data("logs", () => {
       const comparing = this.failureComparison !== null;
       const primary = ["endpoint", "model", "key_name", "http_status", "error_code", "error", "public_message",
         "requested_count", "saved_count", "failed_images", "generation_attempts", "generation_retries", "account_switches", "retry_count", "retry_after_secs",
-        "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at",
+        "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at", "reply_rule_version",
         "connection_resets", "text_refusals", "interruption_cause", "generation_remaining_ms", "result_remaining_ms"];
       return Object.entries(this.detail.detail).filter(([key, value]) =>
         !["urls", "events", "selection_now", "stage", "status", "duration_ms"].includes(key) &&
@@ -4141,14 +4178,16 @@ function replyExclusions(raw) {
 
 // Every term of the earlier rule must be implied by a term of the later
 // rule. Sharing a single word is not enough to prove shadowing.
-function replyRuleWarnings(rows) {
+function replyRuleWarnings(rows, exclusions = "") {
   const terms = rows.map(row => replyTerms(row).map(word => word.toLowerCase()));
+  const excluded = exclusions.split("\n").map(x => x.trim().toLowerCase()).filter(Boolean);
   const active = [];
-  const broad = /^(?:(?:非常|很)?抱歉|对不起|我?(?:目前|现在|暂时|当前)?(?:无法|不能|没法)(?:直接)?(?:生成|创建|制作|编辑|修改)?(?:图片|图像)?|生成|图片|图像|生图)$/;
   return rows.map((rule, index) => {
     const words = terms[index];
     if (!rule.enabled || words.includes("")) return {};
     const legacy = rule.kind.startsWith("legacy_");
+    const veto = excluded.find(term => words.some(word => word.includes(term)));
+    if (veto) return { message: "命中排除词「" + veto + "」，此规则不会生效" };
     const cover = active.find(i => terms[i].every(term => words.some(word => word.includes(term))));
     if (!legacy) active.push(index);
     if (cover !== undefined) {
@@ -4156,7 +4195,6 @@ function replyRuleWarnings(rows) {
       const conflict = rows[cover].kind !== rule.kind && !legacy ? "，分类不同" : "";
       return { cover: same ? null : cover, message: "被第 " + (cover + 1) + " 条" + (same ? "重复匹配，建议合并" : "完全覆盖") + conflict };
     }
-    if (!legacy && words.every(word => broad.test(word))) return { message: "用词宽泛，可能误判。建议补充会话或故障特征。" };
     return {};
   });
 }
@@ -4245,6 +4283,33 @@ Alpine.data("settings", () => ({
       .map((rule, i) => ({ rule, index: start + i, warning: this.ruleWarnings[start + i] || {} }));
   },
   ruleWarnings: [],
+  get ruleConflicts() {
+    return this.ruleWarnings.flatMap((item, index) => item.message ? [index] : []);
+  },
+  usage: null,
+  usageRequest: null,
+  async loadUsage() {
+    this.usageRequest?.abort();
+    const version = this.saved?.image_reply_rule_version;
+    if (!version || this.tab !== "policy") return;
+    const request = new AbortController();
+    this.usageRequest = request;
+    try {
+      const data = await api("/api/logs/reply-rules?version=" + encodeURIComponent(version), { signal: request.signal });
+      if (!request.signal.aborted && data.version === version) this.usage = data;
+    } catch (error) {
+      if (!request.signal.aborted) toast(error.message, "error");
+    } finally {
+      if (!request.signal.aborted) this.usageRequest = null;
+    }
+  },
+  get showUsage() {
+    return !!this.usage && this.usage.version === this.saved?.image_reply_rule_version && !this.isDirty("policy");
+  },
+  usageLabel(index) {
+    const stats = this.usage?.items[index + 1];
+    return stats ? "采用 " + fmtNumber(stats.count) + " 次 · 最近请求 " + fmtTime(stats.last) : "采用 0 次";
+  },
   get replyRows() {
     return this.config?.image_reply_rules || [];
   },
@@ -4371,7 +4436,9 @@ Alpine.data("settings", () => ({
   ],
 
   init() {
-    this.$watch("replyRows", rows => { this.ruleWarnings = replyRuleWarnings(rows); });
+    this.$watch("replyRows", rows => { this.ruleWarnings = replyRuleWarnings(rows, this.config?.image_policy_exclusions || ""); });
+    this.$watch("config?.image_policy_exclusions", value => { this.ruleWarnings = replyRuleWarnings(this.replyRows, value || ""); });
+    this.$watch("tab", tab => { if (tab === "policy") this.loadUsage(); });
     this.$watch("policyInput", body => this.previewPolicy(body));
     if (this.$store.app.openImageSettings) {
       this.tab = "image";
@@ -4383,6 +4450,7 @@ Alpine.data("settings", () => ({
 
   destroy() {
     this.cancelPreview();
+    this.usageRequest?.abort();
   },
 
   async load() {
@@ -4397,6 +4465,7 @@ Alpine.data("settings", () => ({
       config.proxy_runtime.clearance ??= { mode: "none" };
       this.config = config;
       this.saved = JSON.parse(JSON.stringify(config));
+      if (this.tab === "policy") this.loadUsage();
       this.results = {};
     } catch (error) {
       toast(error.message);
@@ -4459,12 +4528,16 @@ Alpine.data("settings", () => ({
     }
     const { config } = await api("/api/settings", { method: "POST", body });
     config.image_reply_rules = readReplyRules(config);
+    if (fields.includes("image_reply_rules") || fields.includes("image_policy_exclusions")) {
+      fields.push("image_reply_rule_version");
+    }
     // A rename also moves aliases that pointed to the previous primary.
     if (fields.includes("image_model_name") && !fields.includes("model_aliases")) fields.push("model_aliases");
     fields.forEach((key) => {
       this.config[key] = config[key];
       this.saved[key] = JSON.parse(JSON.stringify(config[key]));
     });
+    if (fields.includes("image_reply_rule_version")) this.loadUsage();
   },
 
   testProxy() {

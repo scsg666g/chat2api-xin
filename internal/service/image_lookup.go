@@ -441,10 +441,6 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 			break
 		}
 	}
-	// A scoped capability statement is stronger than generic words such as
-	// “我目前无法” and “无法+生成”. Specific rules still compete in order.
-	body := withoutApology(strings.TrimSpace(text))
-	session := allowExplicit && (chatImageUnavailable.MatchString(body) || formattedSessionFailure.MatchString(body))
 	index := 0
 	for _, list := range []struct{ kind, raw string }{
 		{"", rules.replies}, {"legacy_word", rules.words}, {"legacy_group", rules.groups},
@@ -461,7 +457,7 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 					continue
 				}
 			}
-			matched, weak := matchReplyPattern(text, kind, pattern, session)
+			matched, weak := matchReplyPattern(text, kind, pattern)
 			if !matched {
 				continue
 			}
@@ -495,7 +491,7 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 	return
 }
 
-func matchReplyPattern(text, kind, pattern string, session bool) (bool, string) {
+func matchReplyPattern(text, kind, pattern string) (bool, string) {
 	if kind == "legacy_word" {
 		if !strings.Contains(text, strings.ToLower(pattern)) {
 			return false, ""
@@ -505,22 +501,18 @@ func matchReplyPattern(text, kind, pattern string, session bool) (bool, string) 
 		}
 		return true, ""
 	}
-	checkSession := session && (kind == "text" || kind == "policy")
+	// Explicit classifications are intentional, even for a generic phrase.
+	// Only the old untyped blocklists need the weak-word heuristic.
 	var specific, apologizes, declines bool
 	for term := range strings.SplitSeq(pattern, "+") {
 		if term == "" || !strings.Contains(text, strings.ToLower(term)) {
 			return false, ""
 		}
-		if checkSession || kind == "legacy_group" {
-			specific = specific || !weakPolicyTerm.MatchString(term)
-		}
 		if kind == "legacy_group" {
+			specific = specific || !weakPolicyTerm.MatchString(term)
 			apologizes = apologizes || strings.HasSuffix(term, "抱歉") || term == "对不起"
 			declines = declines || strings.Contains(term, "无法") || strings.Contains(term, "不能") || strings.Contains(term, "没法")
 		}
-	}
-	if checkSession && !specific {
-		return true, "回复明确说明当前会话无法生图，忽略宽泛词"
 	}
 	if kind == "legacy_group" && !specific && !(apologizes && declines && matchesApologyRefusal(text)) {
 		return true, "泛化组合词"
@@ -562,7 +554,11 @@ func (reply imageReply) classifyFinalText(r chatgpt.ImageReplyText, err error, f
 	if !errors.Is(err, chatgpt.ErrImageNotGenerated) || !r.Assistant || r.Partial || r.IsError || r.Finish != "stop" || r.Status != "finished_successfully" {
 		return err
 	}
-	allowExplicit := reply.rules.replies != "" && r.ToolError == "" && reply.rejection() == nil
+	allowExplicit := reply.rules.replies != ""
+	if allowExplicit && (r.ToolError != "" || reply.rejection() != nil) {
+		allowExplicit = false
+		fields["reply_rule_reason"] = "工具错误或流式拒绝，跳过明确分类规则"
+	}
 	return reply.classifyMatchedText(r, err, fields, reply.rules.match(r.Text, allowExplicit, nil))
 }
 
@@ -576,6 +572,22 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 	}
 	decision := func(cause error, reason string) error {
 		fields["classification_source"] = reason
+		switch {
+		case fields["reply_rule"] != nil || source != "" && fields["policy_source"] == source:
+			fields["reply_rule_index"] = match.index
+			delete(fields, "reply_rule_reason")
+		case fields["reply_rule_reason"] != nil:
+			// The upstream error prevented explicit classification.
+		case match.excluded != "":
+			fields["reply_rule_reason"] = "命中排除词，跳过自定义规则"
+		case match.index != 0:
+			fields["reply_rule_reason"] = "内置判断优先：" + reason
+			fields["reply_rule_candidate"] = match.index
+		case match.ignored != "":
+			fields["reply_rule_reason"] = "兼容规则已忽略：" + match.ignored
+		case reply.rules != (imagePolicyRules{}):
+			fields["reply_rule_reason"] = "未匹配启用的规则"
+		}
 		if ignored != "" && !errors.Is(cause, chatgpt.ErrImagePolicy) {
 			fields["ignored_policy_signal"] = ignored
 		}

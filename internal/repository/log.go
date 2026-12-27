@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -21,6 +22,55 @@ type Log struct {
 }
 
 func (Log) TableName() string { return "logs" }
+
+type ReplyRuleUsage struct {
+	Count int       `json:"count"`
+	Last  time.Time `json:"last"`
+}
+
+// Bound work by recent calls, not by matches. The time index lets this stop
+// even when no rules matched. Decode just the applied indices, never prompts.
+func (r *Repository) ReplyRuleUsage(ctx context.Context, version string, limit int) (map[int]ReplyRuleUsage, error) {
+	rows, err := r.db.WithContext(ctx).Model(&Log{}).Select("time, detail").
+		Where("status <> ?", "running").Order("time DESC, id DESC").Limit(limit).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stats := make(map[int]ReplyRuleUsage)
+	for rows.Next() {
+		var at time.Time
+		var raw string
+		if err := rows.Scan(&at, &raw); err != nil {
+			return nil, err
+		}
+		if !strings.Contains(raw, `"reply_rule_index"`) {
+			continue
+		}
+		var log struct {
+			Version string `json:"reply_rule_version"`
+			Events  []struct {
+				Detail struct {
+					Index int `json:"reply_rule_index"`
+				} `json:"detail"`
+			} `json:"events"`
+		}
+		if json.Unmarshal([]byte(raw), &log) != nil || log.Version != version {
+			continue
+		}
+		for _, event := range log.Events {
+			if n := event.Detail.Index; n > 0 {
+				usage := stats[n]
+				usage.Count++
+				if at.After(usage.Last) {
+					usage.Last = at
+				}
+				stats[n] = usage
+			}
+		}
+	}
+	return stats, rows.Err()
+}
 
 func (r *Repository) Logs(ctx context.Context, startDate string, endDate string, page int, pageSize int) ([]Log, int64, error) {
 	items, counts, err := r.LogPage(ctx, LogFilter{StartDate: startDate, EndDate: endDate}, page, pageSize)

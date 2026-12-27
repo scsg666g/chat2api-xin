@@ -690,6 +690,7 @@ func (s *AIService) ImagesWithFailures(ctx context.Context, request ImageRequest
 	}
 	plan, stop := s.imagePlan(ctx, callLog, request.Count)
 	defer stop()
+	callLog.Update(map[string]any{"reply_rule_version": plan.settings.ReplyRuleVersion(), "reference_count": len(request.Images)})
 	// Web uploads require locally readable dimensions. Codex accepts raw
 	// bytes and may support formats outside the registered Go decoders.
 	if len(request.Images) > 0 && !slices.Contains(callLog.identity.Routes, "codex") {

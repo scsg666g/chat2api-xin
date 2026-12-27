@@ -35,6 +35,10 @@ type CallLog struct {
 }
 
 func NewLogService(repo *repository.Repository) *LogService { return &LogService{repo: repo} }
+func (s *LogService) ReplyRuleUsage(ctx context.Context, version string, limit int) (map[int]repository.ReplyRuleUsage, error) {
+	return s.repo.ReplyRuleUsage(ctx, version, limit)
+}
+
 func (s *LogService) Page(ctx context.Context, filter repository.LogFilter, page, size int) ([]repository.Log, map[string]int64, error) {
 	return s.repo.LogPage(ctx, filter, page, size)
 }

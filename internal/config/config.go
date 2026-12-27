@@ -742,6 +742,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
 	result["image_reply_rules"] = c.Image.ReplyRules
+	result["image_reply_rule_version"] = c.Image.ReplyRuleVersion()
 	result["image_model_explanation"] = c.Image.ModelExplanation
 	result["image_policy_hint"] = c.Image.PolicyHint
 	result["image_error_mode"] = c.Image.ErrorMode

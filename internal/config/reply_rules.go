@@ -1,10 +1,28 @@
 package config
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
 )
+
+// Identify the exact rule order, disabled entries and exclusions pinned at
+// admission. Do not include unrelated settings or store a copy in each log.
+func (s ImageSettings) ReplyRuleVersion() string {
+	h := sha256.New()
+	for _, group := range []struct{ prefix, raw string }{
+		{"", s.ReplyRules}, {"legacy_word:", s.PolicyKeywords}, {"legacy_group:", s.PolicyGroups},
+	} {
+		for line := range strings.SplitSeq(group.raw, "\n") {
+			if line != "" {
+				fmt.Fprintln(h, group.prefix+line)
+			}
+		}
+	}
+	fmt.Fprint(h, "\x00", s.PolicyExclusions)
+	return fmt.Sprintf("%x", h.Sum(nil)[:8])
+}
 
 // One "[!]kind:phrase+phrase" per line keeps request snapshots immutable.
 // "!" disables a rule without losing its position. Legacy ordinary words

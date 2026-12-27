@@ -6,6 +6,28 @@ import (
 	"time"
 )
 
+func TestReplyRuleUsage(t *testing.T) {
+	repo := openTestRepo(t)
+	now := time.Now().Truncate(time.Second)
+	for i, row := range []struct{ id, version, status string }{
+		{"ongoing", "current", "running"}, {"current", "current", "partial"},
+		{"old", "old", "failed"}, {"legacy", "", "blocked"}, {"outside", "current", "success"},
+	} {
+		d := map[string]any{"status": row.status, "reply_rule_version": row.version, "events": []any{
+			map[string]any{"detail": map[string]any{"reply_rule_index": 2}},
+			map[string]any{"detail": map[string]any{"reply_rule_candidate": 3}},
+			map[string]any{"detail": map[string]any{"reply_rule_index": 2}},
+		}}
+		if err := repo.SaveLog(t.Context(), Log{ID: row.id, Time: now.Add(-time.Duration(i) * time.Minute), Detail: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := repo.ReplyRuleUsage(t.Context(), "current", 3)
+	if err != nil || len(stats) != 1 || stats[2].Count != 2 || !stats[2].Last.Equal(now.Add(-time.Minute)) {
+		t.Fatal(stats, err)
+	}
+}
+
 func TestSQLiteSaveLogUpsert(t *testing.T) {
 	repo := openTestRepo(t)
 	item := Log{ID: "same-id", Time: time.Now(), Detail: map[string]any{"status": "running", "model": "first"}}

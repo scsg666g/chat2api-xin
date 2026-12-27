@@ -29,6 +29,26 @@ func TestReplyRulePreviewDetails(t *testing.T) {
 	}
 }
 
+func TestReplaySavedRules(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Image.ReplyRules = "missing_image:请先+上传\ntext:上传"
+	before := cfg.ImageSnapshot().ReplyRuleVersion()
+	router := gin.New()
+	NewSystemHandler(cfg, nil, nil).RegisterRoutes(router.Group("/api"))
+	for refs, code := range []string{"invalid_image_reference", "image_reference_unavailable"} {
+		body, _ := json.Marshal(map[string]any{
+			"text": "请先上传商品实物图", "image_reply_rules": "policy:商品", "reference_count": refs, "use_saved_rules": true,
+		})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/policy/preview", strings.NewReader(string(body))))
+		var result service.PolicyPreviewDetails
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Code != code || result.Selected != 1 ||
+			result.Version != before || cfg.ImageSnapshot().ReplyRuleVersion() != before || result.Retryable {
+			t.Fatal(rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestPolicyPreview(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Image.PolicyKeywords = "已保存的规则"

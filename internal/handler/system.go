@@ -36,6 +36,8 @@ func (h *SystemHandler) previewPolicy(c *gin.Context) {
 		Groups     string `json:"image_policy_groups"`
 		Exclusions string `json:"image_policy_exclusions"`
 		ReplyRules string `json:"image_reply_rules"`
+		UseSaved   bool   `json:"use_saved_rules"`
+		References int    `json:"reference_count"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -43,9 +45,11 @@ func (h *SystemHandler) previewPolicy(c *gin.Context) {
 		return
 	}
 	draft := h.config.ImageSnapshot()
-	draft.PolicyKeywords, draft.PolicyGroups = body.Keywords, body.Groups
-	draft.PolicyExclusions, draft.ReplyRules = body.Exclusions, body.ReplyRules
-	result, err := service.PreviewImagePolicy(body.Text, draft)
+	if !body.UseSaved {
+		draft.PolicyKeywords, draft.PolicyGroups = body.Keywords, body.Groups
+		draft.PolicyExclusions, draft.ReplyRules = body.Exclusions, body.ReplyRules
+	}
+	result, err := service.PreviewImageReply(body.Text, draft, body.References)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return

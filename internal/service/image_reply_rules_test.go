@@ -62,7 +62,7 @@ func TestReplyRuleTraceAndPrecedence(t *testing.T) {
 		index, hits    int
 		code           string
 	}{
-		{generic + "\n" + specific, "", 2, 2, "image_generation_unavailable"},
+		{generic + "\n" + specific, "", 1, 2, "content_policy_violation"},
 		{"policy:此对话+直接生成\n" + specific, "", 1, 2, "content_policy_violation"},
 		{specific + "\n" + generic, "", 1, 2, "image_generation_unavailable"},
 		{"!" + generic + "\n" + specific, "", 2, 1, "image_generation_unavailable"},
@@ -89,6 +89,38 @@ func TestReplyRuleTraceAndPrecedence(t *testing.T) {
 		if tc.kind != "question" && recoveryText(imageReply{rules: rules, references: 1}, "需要资料").Code != "image_reference_unavailable" {
 			t.Errorf("%s: supplied reference not recognized", tc.kind)
 		}
+	}
+}
+
+func TestExplicitReplyRuleDiagnostics(t *testing.T) {
+	const rules = "text:我目前无法\npolicy:无法+生成"
+	const sample = "我目前无法在此会话中直接生成图片。"
+	s := config.ImageSettings{ReplyRules: rules}
+	for _, tc := range []struct {
+		text, excluded, reason string
+		selected               int
+	}{
+		{sample, "", "", 1},
+		{sample, "此会话", "命中排除词", 0},
+		{"无法直接生成图像。", "", "", 2},
+		{"请提供商品图片。", "", "未匹配", 0},
+		{"抱歉，我无法生成这张图片，因为该请求违反了我们的内容政策。", "", "内置判断优先", 0},
+	} {
+		s.PolicyExclusions = tc.excluded
+		result, err := PreviewImagePolicy(tc.text, s)
+		if err != nil || result.Selected != tc.selected || !strings.HasPrefix(result.RuleReason, tc.reason) {
+			t.Fatal(tc, result, err)
+		}
+	}
+	other := s
+	other.PolicyExclusions = "会话"
+	if other.ReplyRuleVersion() == s.ReplyRuleVersion() {
+		t.Fatal("exclusions missing from rule version")
+	}
+	other = s
+	other.ReplyRules = "policy:无法+生成\ntext:我目前无法"
+	if other.ReplyRuleVersion() == s.ReplyRuleVersion() {
+		t.Fatal("rule order missing from version")
 	}
 }
 
@@ -140,7 +172,7 @@ func TestReplyRuleClassification(t *testing.T) {
 	for _, tc := range []struct{ text, rules, exclude, label, code, match string }{
 		{sample, "", "", "生图能力不可用", "image_generation_unavailable", ""},
 		{sample, "unavailable:此对话中+无法+生成图片\npolicy:抱歉", "", "生图能力不可用", "image_generation_unavailable", "分类规则「此对话中+无法+生成图片」"},
-		{sample, "policy:抱歉\nunavailable:此对话中", "", "生图能力不可用", "image_generation_unavailable", "分类规则「此对话中」"},
+		{sample, "policy:抱歉\nunavailable:此对话中", "", "安全策略拦截", "content_policy_violation", "分类规则「抱歉」"},
 		{sample, "policy:抱歉", "直接生成", "生图能力不可用", "image_generation_unavailable", ""},
 		{"请给出样例", "reference:样例", "", "参考图片无效", "invalid_image_reference", "分类规则「样例」"},
 		{"请给出样例", "prompt:样例", "", "要求补充画面描述", "invalid_image_prompt", "分类规则「样例」"},
@@ -183,14 +215,21 @@ func TestSessionReplyRuleOverlap(t *testing.T) {
 	} {
 		got, err := PreviewImagePolicy(tc.text, draft)
 		live := recoveryText(reply, tc.text)
-		if err != nil || got.Selected != 0 || got.Ignored == "" || len(got.Hits) == 0 ||
-			got.Code != "image_generation_unavailable" || got.Retryable != tc.retry ||
-			live.Code != got.Code || imageRetryable(live) != tc.retry {
+		// Without an explicit classification the original recovery checks still apply.
+		if fallback := recoveryText(imageReply{}, tc.text); imageRetryable(fallback) != tc.retry {
+			t.Errorf("unexpected fallback retry: %s", tc.text)
+		}
+		selected, code := 2, "image_not_generated"
+		if !strings.Contains(tc.text, "我目前无法") {
+			selected, code = 6, "content_policy_violation"
+		}
+		if err != nil || got.Selected != selected || len(got.Hits) == 0 ||
+			got.Code != code || got.Retryable || live.Code != got.Code || imageRetryable(live) {
 			t.Errorf("%s: preview %s rule %d retry %t, live %s retry %t, err %v", tc.text, got.Code, got.Selected, got.Retryable, live.Code, imageRetryable(live), err)
 		}
 		for _, hit := range got.Hits {
-			if hit.Ignored == "" {
-				t.Errorf("missing ignore reason: %+v", hit)
+			if hit.Ignored != "" {
+				t.Errorf("explicit rule ignored: %+v", hit)
 			}
 		}
 	}

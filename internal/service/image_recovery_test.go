@@ -227,6 +227,10 @@ func TestSessionOfferMaterialAndProductLabels(t *testing.T) {
 		{pair, 2}, {icon, 0}, {label, 1},
 	} {
 		reply := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "text:我目前无法\npolicy:无法+生成"}}
+		if got := recoveryText(reply, tc.text); got.Code != "image_not_generated" || imageRetryable(got) {
+			t.Errorf("explicit classification should stop recovery: %s", got.Code)
+		}
+		reply.rules.exclusions = "我目前无法"
 		e := recoveryText(reply, tc.text)
 		if e.Code != "image_generation_unavailable" || e.Status != 502 || !imageRetryable(e) || recoveryReason(e) == "" {
 			t.Errorf("%d refs: %s (%s)", tc.refs, e.Code, imageRetrySkipReason(e))

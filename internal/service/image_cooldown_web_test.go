@@ -221,6 +221,28 @@ func TestWebUpload429SwitchesEditButKeepsTextToImage(t *testing.T) {
 	}
 }
 
+func TestWebExplicitReplyRuleUsage(t *testing.T) {
+	_, ai, stub, toks := setupMultiWebAI(t, map[string]string{
+		"1-session@test": "unavailable", "2-unused@test": "ok",
+	})
+	ai.config.Image.ReplyRules = "text:我目前无法\npolicy:无法+生成"
+	ai.config.Image.LogReplies = false
+	version := ai.config.ImageSnapshot().ReplyRuleVersion()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	call := ai.logs.NewCallLog(ctx, Identity{ID: "u1", Routes: []string{"web"}}, "/v1/images/generations", "gpt-image-2.6", "gen", "draw", time.Now())
+	_, err := ai.Images(ctx, ImageRequest{Count: 1, Model: "gpt-image-2.6", Prompt: "draw"}, call)
+	var failure *ImageError
+	if !errors.As(err, &failure) || failure.Code != "image_not_generated" || call.detail["reply_rule_version"] != version ||
+		stub.callsByTok[toks["2-unused@test"]] != 0 {
+		t.Fatal(err, call.detail)
+	}
+	usage, err := ai.logs.ReplyRuleUsage(ctx, version, 1000)
+	if err != nil || len(usage) != 1 || usage[1].Count != 1 {
+		t.Fatal(usage, err, call.events)
+	}
+}
+
 func TestWebUploadLimitSurvivesRetryStop(t *testing.T) {
 	for _, recovery := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {

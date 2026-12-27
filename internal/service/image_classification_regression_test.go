@@ -35,7 +35,13 @@ func TestConfirmedSessionAlternatives(t *testing.T) {
 		{lead + "不过，你提供的描述已经足够完整，可以直接作为高精度图像生成提示词使用。", 0},
 		{"我目前无法在此聊天中直接编辑或生成图片。可以帮你提供精确的图片编辑提示词，确保只添加一颗小白星。", 1},
 	} {
-		reply := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "text:我目前无法\npolicy:无法+生成"}}
+		reply := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "!text:我目前无法\n!policy:无法+生成"}}
+		if strings.Contains(tc.text, "我目前无法") {
+			explicit := imageReply{references: tc.refs, rules: imagePolicyRules{replies: "text:我目前无法\npolicy:无法+生成"}}
+			if got := recoveryText(explicit, tc.text); got.Code != "image_not_generated" || imageRetryable(got) {
+				t.Errorf("explicit text classification lost: %s", tc.text)
+			}
+		}
 		e := recoveryText(reply, tc.text)
 		if e.Code != "image_generation_unavailable" || !imageRetryable(e) {
 			t.Errorf("missed %s: %s, %s", tc.text, e.Code, imageRetrySkipReason(e))
