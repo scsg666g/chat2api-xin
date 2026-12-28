@@ -14,6 +14,7 @@ var errImageQuotaText = errors.New("上游生图额度不足")
 var errImageUnavailable = errors.New("模型表示当前会话无法生成或编辑图片")
 var errReferenceUnavailable = errors.New("已提交参考图，但模型仍要求上传原图")
 var errTextOnlyPrompt = errors.New("提示词仅要求文字回复，未请求生成图片")
+var errReplyRuleBlocked = errors.New("自定义回复规则直接拦截")
 
 type imageLookup interface {
 	Check(context.Context, bool) ([]string, error)
@@ -381,12 +382,13 @@ func (reply imageReply) imageReplyVerdict(probe imageLookup, err error, confirme
 type imagePolicyRules struct {
 	words, groups, exclusions string
 	replies                   string
+	block                     bool
 }
 
 func (p imagePlan) policyRules() imagePolicyRules {
 	return imagePolicyRules{
 		words: p.settings.PolicyKeywords, groups: p.settings.PolicyGroups, exclusions: p.settings.PolicyExclusions,
-		replies: p.settings.ReplyRules,
+		replies: p.settings.ReplyRules, block: p.settings.BlockReplyRules,
 	}
 }
 
@@ -576,6 +578,17 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		case fields["reply_rule"] != nil || source != "" && fields["policy_source"] == source:
 			fields["reply_rule_index"] = match.index
 			delete(fields, "reply_rule_reason")
+			// Override only an adopted rule, never a candidate displaced by
+			// an upstream verdict. Drop any recovery hint from the old result.
+			if reply.rules.block {
+				fields["upstream_error_code"] = newImageError(err).Code
+				fields["reply_rule_original"] = reason
+				fields["reply_rule_original_code"] = newImageError(cause).Code
+				fields["classification_source"] = errReplyRuleBlocked.Error()
+				fields["lookup_state"] = errReplyRuleBlocked.Error()
+				fields["retry_reason"] = replyRuleStopReason
+				return errReplyRuleBlocked
+			}
 		case fields["reply_rule_reason"] != nil:
 			// The upstream error prevented explicit classification.
 		case match.excluded != "":

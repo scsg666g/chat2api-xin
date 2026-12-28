@@ -3221,6 +3221,7 @@ function imageEventTitle(event) {
   const d = event.detail;
   const prefix = d?.position != null ? `图片 ${d.position + 1} · ` : "";
   if (d?.poll_diagnosis) return prefix + "轮询超时 · " + d.poll_diagnosis;
+  if (d?.reply_rule_original) return prefix + "第 " + d.reply_rule_index + " 条规则直接拦截";
   if (event.message === "上游对话失败" && d?.error_code === "image_upload_rate_limited") return prefix + "参考图上传限流（HTTP 429）";
   if (event.message === "单图失败" && d?.error_code === "content_policy_violation") return prefix + "安全拦截";
   if (event.message === "图片查询结束" && d?.async_4_signal && d.error_code && d.async_value === "4" && d.async_type === "number") {
@@ -3274,6 +3275,7 @@ const LOG_FIELDS = {
   error_param: "错误参数", public_message: "调用者提示", message_source: "提示来源", policy_source: "拦截依据", reply_logging_disabled: "未记录模型回复",
   classification_source: "分类依据", reply_rule: "命中分类规则", refusal_category: "拒绝类别", matched_policy_rule: "同时命中规则", ignored_policy_signal: "已忽略的弱信号",
   reply_rule_version: "回复规则版本", reply_rule_index: "采用规则序号", reply_rule_reason: "未采用规则的原因", reply_rule_candidate: "候选规则序号",
+  reply_rule_original: "原始分类", reply_rule_original_code: "原分类错误码", upstream_error_code: "上游原始错误码",
   previous_account_email: "前一次上游账号",
   attempt: "重试序号",
   max_retries: "单图重试总上限",
@@ -3732,7 +3734,7 @@ function imageFailureHistory(events) {
     upload = message === "上游对话失败" && (d.error_code === "image_upload_rate_limited" ||
       (d.http_status === 429 && d.upstream_phase === "上传参考图"));
     if (!d.error_code) continue;
-    const reason = upload ? "参考图上传限流（HTTP 429）" : d.poll_diagnosis || imageReasons[d.error_code] || d.error_code;
+    const reason = upload ? "参考图上传限流（HTTP 429）" : d.reply_rule_original ? d.classification_source : d.poll_diagnosis || imageReasons[d.error_code] || d.error_code;
     const round = d.generation_round ?? retries + 1;
     rounds.push(`第 ${round} 轮 · ${reason}`);
   }
@@ -3796,7 +3798,7 @@ Alpine.data("logs", () => {
       return [
         "原判定 · " + original + " · " + (event?.error_code || log.detail.error_code || "未知"),
         "当前规则 · " + chosen,
-        result.classification + " · HTTP " + result.status + " · " + result.code,
+        (result.original_classification ? result.original_classification + " → " : "") + result.classification + " · HTTP " + result.status + " · " + result.code,
         "版本 " + (log.detail.reply_rule_version || "未记录") + " → " + result.version,
         "仅按" + (reply.redacted ? "脱敏后的" : "") + "回复文字和参考图数量试匹配" +
           (log.detail.reference_count == null ? "，旧日志按无参考图处理" : "") + "，不重新生图",
@@ -4084,8 +4086,12 @@ Alpine.data("logs", () => {
       const model = replies.find(r => r.role === "assistant" && !r.partial && r.status === "finished_successfully" &&
         (!r.finish || ["stop", "content_filter"].includes(r.finish)) &&
         (!d.message_source?.startsWith("AI 流式回复") || r.source === "流式回复"));
+      const rule = attempt?.reply_rule_index
+        ? "采用第 " + attempt.reply_rule_index + " 条 · " + (attempt.reply_rule || attempt.policy_source)
+        : attempt?.reply_rule_reason;
       return {
         reason: upload ? "参考图上传限流（HTTP 429）" : d.error || imageReasons[d.error_code] || d.error_code,
+        rule, original: attempt?.reply_rule_original,
         history, upload,
         source: d.message_source, message: d.public_message, loggingDisabled: sameFailure && attempt.reply_logging_disabled,
         model, slot: failed && d.requested_count > 1 ? position + 1 : null,
@@ -4215,7 +4221,7 @@ const SETTING_TABS = [
   { key: "storage", label: "图片存储", fields: ["image_storage", "image_cleanup_mb"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
-  { key: "policy", label: "回复规则管理", fields: ["image_reply_rules", "image_policy_exclusions"] },
+  { key: "policy", label: "回复规则管理", fields: ["image_reply_rules", "image_policy_exclusions", "image_block_reply_rules"] },
   { key: "mapping", label: "模型映射", fields: ["model_aliases"] },
 ];
 
@@ -4360,6 +4366,7 @@ Alpine.data("settings", () => ({
     if (this.tab !== "policy" || !this.config || !this.policySample.trim() || this.policyProblem) return null;
     return {
       text: this.policySample, image_reply_rules: writeReplyRules(this.replyRows),
+      image_block_reply_rules: this.config.image_block_reply_rules,
       image_policy_exclusions: this.config.image_policy_exclusions || "",
     };
   },
@@ -4528,7 +4535,7 @@ Alpine.data("settings", () => ({
     }
     const { config } = await api("/api/settings", { method: "POST", body });
     config.image_reply_rules = readReplyRules(config);
-    if (fields.includes("image_reply_rules") || fields.includes("image_policy_exclusions")) {
+    if (this.isDirty("policy")) {
       fields.push("image_reply_rule_version");
     }
     // A rename also moves aliases that pointed to the previous primary.

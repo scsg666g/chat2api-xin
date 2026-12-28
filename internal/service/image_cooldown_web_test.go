@@ -243,6 +243,42 @@ func TestWebExplicitReplyRuleUsage(t *testing.T) {
 	}
 }
 
+func TestWebReplyRuleBlocksRecovery(t *testing.T) {
+	_, ai, stub, toks := setupMultiWebAI(t, map[string]string{
+		"1-session@test": "unavailable", "2-unused@test": "ok",
+	})
+	ai.config.Image.ReplyRules = "unavailable:我目前无法"
+	ai.config.Image.BlockReplyRules = true
+	ai.config.Image.LogReplies = true
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	call := ai.logs.NewCallLog(ctx, Identity{ID: "u1", Routes: []string{"web"}}, "/v1/images/generations", "gpt-image-2.6", "gen", "draw", time.Now())
+	_, err := ai.Images(ctx, ImageRequest{Count: 1, Model: "gpt-image-2.6", Prompt: "draw"}, call)
+	var failure *ImageError
+	if !errors.As(err, &failure) || failure.Code != "content_policy_violation" || failure.Status != 400 ||
+		call.detail["status"] != "blocked" || call.detail["blocked_images"] != 1 || call.detail["failed_images"] != 0 ||
+		stub.callsByTok[toks["2-unused@test"]] != 0 {
+		t.Fatal(err, call.detail)
+	}
+	var recorded, stopped bool
+	for _, event := range call.events {
+		d, _ := event["detail"].(map[string]any)
+		switch event["message"] {
+		case "图片查询结束":
+			replies, _ := d["upstream_replies"].([]map[string]any)
+			recorded = len(replies) > 0 && replies[0]["text"] == zhEditOffer && d["reply_rule_index"] == 1 &&
+				d["reply_rule_original"] == "生图能力不可用" && d["reply_rule_original_code"] == "image_generation_unavailable" &&
+				d["upstream_error_code"] == "image_not_generated" && d["error_code"] == failure.Code
+		case "图片重试已跳过":
+			stopped = d["retry_reason"] == replyRuleStopReason && d["retry_count"] == 0
+		}
+	}
+	usage, err := ai.logs.ReplyRuleUsage(ctx, ai.config.ImageSnapshot().ReplyRuleVersion())
+	if err != nil || !recorded || !stopped || usage[1].Count != 1 {
+		t.Fatal(err, usage, call.events)
+	}
+}
+
 func TestWebUploadLimitSurvivesRetryStop(t *testing.T) {
 	for _, recovery := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {

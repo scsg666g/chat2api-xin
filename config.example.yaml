@@ -84,6 +84,7 @@ image:
   error_max_chars: 300 # 64 至 2048 个字符
   # 在后台记录脱敏后的上游回复。关闭不影响调用者提示及其日志。
   log_replies: true
+  block_reply_rules: false # 采用自定义回复规则时直接拦截，保留原分类，不重新生成
   # 图片保留天数，超期后自动清理本机、WebDAV 生成图片及上传的参考图
   retention_days: 30
   # 图片任务轮询超时（秒）

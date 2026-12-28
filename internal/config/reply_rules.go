@@ -21,6 +21,10 @@ func (s ImageSettings) ReplyRuleVersion() string {
 		}
 	}
 	fmt.Fprint(h, "\x00", s.PolicyExclusions)
+	// Preserve historical versions when the switch is off.
+	if s.BlockReplyRules {
+		fmt.Fprint(h, "\x00block_reply_rules")
+	}
 	return fmt.Sprintf("%x", h.Sum(nil)[:8])
 }
 

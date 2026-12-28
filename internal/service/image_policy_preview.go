@@ -28,6 +28,7 @@ type PolicyPreviewDetails struct {
 	RuleReason  string         `json:"rule_reason,omitempty"`
 	Hits        []ReplyRuleHit `json:"hits,omitempty"`
 	Selected    int            `json:"selected,omitempty"`
+	Original    string         `json:"original_classification,omitempty"`
 	Status      int            `json:"status"`
 	Code        string         `json:"code"`
 	Message     string         `json:"message"`
@@ -63,6 +64,7 @@ func PreviewImageReply(text string, draft config.ImageSettings, references int) 
 	err := reply.classifyMatchedText(r, chatgpt.ErrImageNotGenerated, fields, match)
 	result.RuleReason, _ = fields["reply_rule_reason"].(string)
 	result.Selected, _ = fields["reply_rule_index"].(int)
+	result.Original, _ = fields["reply_rule_original"].(string)
 	if rule, ok := fields["reply_rule"].(string); ok {
 		result.Source, result.Ignored = rule, ""
 	}

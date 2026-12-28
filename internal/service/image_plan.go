@@ -361,7 +361,12 @@ func addRetryBudget(ctx context.Context, fields map[string]any) {
 	}
 }
 
+const replyRuleStopReason = "自定义回复规则已拦截，不重试"
+
 func imageRetrySkipReason(err *ImageError) string {
+	if errors.Is(err.Err, errReplyRuleBlocked) {
+		return replyRuleStopReason
+	}
 	var blocked *imageRecoveryBlocked
 	if errors.As(err.Err, &blocked) {
 		return blocked.reason

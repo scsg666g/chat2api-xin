@@ -182,6 +182,7 @@ type ImageSettings struct {
 	PolicyGroups           string       `yaml:"policy_groups" json:"policy_groups"`
 	PolicyExclusions       string       `yaml:"policy_exclusions" json:"policy_exclusions"`
 	ReplyRules             string       `yaml:"reply_rules" json:"reply_rules"`
+	BlockReplyRules        bool         `yaml:"block_reply_rules" json:"block_reply_rules"`
 	ErrorMode              string       `yaml:"error_mode" json:"error_mode"`
 	ModelExplanation       bool         `yaml:"model_explanation" json:"model_explanation"`
 	PolicyHint             string       `yaml:"policy_hint" json:"policy_hint"`
@@ -533,6 +534,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		"image_policy_groups":           "policy_groups",
 		"image_policy_exclusions":       "policy_exclusions",
 		"image_reply_rules":             "reply_rules",
+		"image_block_reply_rules":       "block_reply_rules",
 		"image_model_explanation":       "model_explanation",
 		"image_policy_hint":             "policy_hint",
 		"image_error_mode":              "error_mode",
@@ -560,7 +562,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 				if _, ok := nonNegativeInteger(value); !ok {
 					return nil, fmt.Errorf("%w：调用者提示长度须为整数", ErrImageSchedule)
 				}
-			case "log_replies", "model_explanation":
+			case "log_replies", "model_explanation", "block_reply_rules":
 				if _, ok := value.(bool); !ok {
 					return nil, fmt.Errorf("%w：模型回复开关必须为布尔值", ErrImageSchedule)
 				}
@@ -742,6 +744,7 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_policy_groups"] = c.Image.PolicyGroups
 	result["image_policy_exclusions"] = c.Image.PolicyExclusions
 	result["image_reply_rules"] = c.Image.ReplyRules
+	result["image_block_reply_rules"] = c.Image.BlockReplyRules
 	result["image_reply_rule_version"] = c.Image.ReplyRuleVersion()
 	result["image_model_explanation"] = c.Image.ModelExplanation
 	result["image_policy_hint"] = c.Image.PolicyHint

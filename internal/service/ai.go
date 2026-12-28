@@ -775,7 +775,7 @@ func newImageError(err error) *ImageError {
 		return &ImageError{Err: err, Status: 429, Type: "insufficient_quota", Code: "insufficient_quota"}
 	case errors.Is(err, chatgpt.ErrImageInput), errors.Is(err, chatgpt.ErrImageMessageTooLong):
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "invalid_image_request"}
-	case errors.Is(err, chatgpt.ErrImagePolicy):
+	case errors.Is(err, chatgpt.ErrImagePolicy), errors.Is(err, errReplyRuleBlocked):
 		return &ImageError{Err: err, Status: 400, Type: "invalid_request_error", Code: "content_policy_violation"}
 	case errors.Is(err, chatgpt.ErrImageRateLimit):
 		return &ImageError{Err: err, Status: 429, Type: "rate_limit_error", Code: "image_rate_limited"}

@@ -31,13 +31,14 @@ func (h *SystemHandler) RegisterRoutes(router *gin.RouterGroup) {
 
 func (h *SystemHandler) previewPolicy(c *gin.Context) {
 	var body struct {
-		Text       string `json:"text"`
-		Keywords   string `json:"image_policy_keywords"`
-		Groups     string `json:"image_policy_groups"`
-		Exclusions string `json:"image_policy_exclusions"`
-		ReplyRules string `json:"image_reply_rules"`
-		UseSaved   bool   `json:"use_saved_rules"`
-		References int    `json:"reference_count"`
+		Text            string `json:"text"`
+		Keywords        string `json:"image_policy_keywords"`
+		Groups          string `json:"image_policy_groups"`
+		Exclusions      string `json:"image_policy_exclusions"`
+		ReplyRules      string `json:"image_reply_rules"`
+		BlockReplyRules *bool  `json:"image_block_reply_rules"`
+		UseSaved        bool   `json:"use_saved_rules"`
+		References      int    `json:"reference_count"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -48,6 +49,9 @@ func (h *SystemHandler) previewPolicy(c *gin.Context) {
 	if !body.UseSaved {
 		draft.PolicyKeywords, draft.PolicyGroups = body.Keywords, body.Groups
 		draft.PolicyExclusions, draft.ReplyRules = body.Exclusions, body.ReplyRules
+		if body.BlockReplyRules != nil {
+			draft.BlockReplyRules = *body.BlockReplyRules
+		}
 	}
 	result, err := service.PreviewImageReply(body.Text, draft, body.References)
 	if err != nil {

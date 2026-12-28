@@ -29,6 +29,31 @@ func TestReplyRulePreviewDetails(t *testing.T) {
 	}
 }
 
+func TestReplyRuleBlockDraftAndReplay(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Image.ReplyRules = "text:我目前无法"
+	cfg.Image.BlockReplyRules = true
+	router := gin.New()
+	NewSystemHandler(cfg, nil, nil).RegisterRoutes(router.Group("/api"))
+	for _, saved := range []bool{false, true} {
+		body, _ := json.Marshal(map[string]any{
+			"text": "我目前无法直接编辑图片。", "image_reply_rules": cfg.Image.ReplyRules,
+			"image_block_reply_rules": false, "use_saved_rules": saved,
+		})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/policy/preview", strings.NewReader(string(body))))
+		var got service.PolicyPreviewDetails
+		expected := cfg.ImageSnapshot()
+		expected.BlockReplyRules = saved
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Version != expected.ReplyRuleVersion() ||
+			!cfg.Image.BlockReplyRules || got.Selected != 1 ||
+			(saved && (got.Original != "仅返回文字" || got.Code != "content_policy_violation")) ||
+			(!saved && (got.Original != "" || got.Code != "image_not_generated")) {
+			t.Fatal(saved, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestReplaySavedRules(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Image.ReplyRules = "missing_image:请先+上传\ntext:上传"

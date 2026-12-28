@@ -2049,9 +2049,11 @@
                   <dl class="logs-overview tile">
                     <div class="logs-item logs-item-long">
                       <dt>系统判定</dt>
-                      <dd class="pre-wrap" x-text="failureComparison.reason"></dd>
-                      <dd class="text-xs text-muted" x-show="failureComparison.history.attempt?.reply_rule_index || failureComparison.history.attempt?.reply_rule_reason"
-                          x-text="failureComparison.history.attempt?.reply_rule_index ? '采用第 ' + failureComparison.history.attempt.reply_rule_index + ' 条 · ' + (failureComparison.history.attempt.reply_rule || failureComparison.history.attempt.policy_source) : failureComparison.history.attempt?.reply_rule_reason"></dd>
+                      <dd class="vstack vstack-xs">
+                        <span class="pre-wrap" x-text="failureComparison.reason"></span>
+                        <span class="text-xs text-muted" x-show="failureComparison.rule" x-text="failureComparison.rule"></span>
+                        <span class="text-xs text-muted" x-show="failureComparison.original" x-text="'原始分类 · ' + failureComparison.original + ' → 本地规则拦截'"></span>
+                      </dd>
                     </div>
                     <div class="logs-item logs-item-long" x-show="failureComparison.history.rounds.length">
                       <dt x-text="(failureComparison.slot ? '图片 ' + failureComparison.slot + ' · ' : '') + '生成重试 ' + failureComparison.history.retries + ' 次' + (failureComparison.history.switches ? ' · 限流或失效换号 ' + failureComparison.history.switches + ' 次' : '')"></dt>
@@ -2434,6 +2436,20 @@
             </div>
 
             <div x-show="tab === 'policy'">
+              <div class="setting-row">
+                <div class="setting-text">
+                  <div class="row row-xs">
+                    <span class="setting-name">自定义规则命中后直接拦截</span>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="直接拦截说明" data-tip="包括仅返回文字、缺少参考图和生图服务异常等分类。排除词、内置安全判断、额度和限流仍优先。切换后按新版本统计。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                  </div>
+                  <p class="setting-desc">开启后，实际采用的自定义规则均计入拦截，不再重试。调用详情保留原始分类。</p>
+                </div>
+                <div class="tabs tabs-box tabs-sm segmented" role="group" aria-label="自定义规则命中后直接拦截">
+                  <template x-for="[value, label] in onOff">
+                    <button type="button" class="tab" :class="{ 'tab-active': config.image_block_reply_rules === value }" :aria-pressed="config.image_block_reply_rules === value" :disabled="!!busy" @click="config.image_block_reply_rules = value" x-text="label"></button>
+                  </template>
+                </div>
+              </div>
               <div class="setting-row setting-row-block">
                 <div class="row row-between row-wrap">
                   <div class="tabs tabs-border" role="group" aria-label="回复规则">
@@ -2518,6 +2534,7 @@
                     <div class="panel vstack vstack-sm reply-rule-preview">
                       <div class="row row-wrap">
                         <strong x-text="policyPreview.classification"></strong>
+                        <span class="text-xs text-muted" x-show="policyPreview.original_classification" x-text="'原始分类 · ' + policyPreview.original_classification"></span>
                         <span class="badge badge-sm badge-soft" x-text="policyPreview.selected ? '采用第 ' + policyPreview.selected + ' 条' : '内置判断'"></span>
                         <span class="mono text-xs" x-text="'HTTP ' + policyPreview.status + ' · ' + policyPreview.code"></span>
                       </div>

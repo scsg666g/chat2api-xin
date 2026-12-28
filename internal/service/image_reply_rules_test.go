@@ -157,6 +157,23 @@ func TestReplyRuleSettings(t *testing.T) {
 		t.Fatal("rules lost", err)
 	}
 	snapshot := reloaded.ImageSnapshot()
+	const block = "image_block_reply_rules"
+	if reloaded.Public()[block] != false {
+		t.Fatal("old configurations must preserve classification")
+	}
+	if _, err := reloaded.Update(map[string]any{block: "true"}); err == nil {
+		t.Fatal("accepted non-boolean switch")
+	}
+	if _, err := reloaded.Update(map[string]any{block: true}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = config.Load(path)
+	if err != nil || reloaded.Public()[block] != true || reloaded.ImageSnapshot().ReplyRuleVersion() == snapshot.ReplyRuleVersion() {
+		t.Fatal("switch not persisted or version unchanged", err)
+	}
+	if _, err := reloaded.Update(map[string]any{block: false}); err != nil || reloaded.ImageSnapshot() != snapshot {
+		t.Fatal("switch changed saved rules", err)
+	}
 	for _, bad := range []any{true, "unknown:抱歉", "prompt:", "text:单", "text:ab+", "text:abc+ABC", "text:AA+bb\npolicy:BB+aa"} {
 		if _, err := reloaded.Update(map[string]any{key: bad}); err == nil || reloaded.ImageSnapshot() != snapshot {
 			t.Fatalf("invalid rule accepted: %v", bad)
@@ -164,6 +181,39 @@ func TestReplyRuleSettings(t *testing.T) {
 	}
 	if _, err := reloaded.Update(map[string]any{key: ""}); err != nil || reloaded.ImageSnapshot().ReplyRules != "" || snapshot.ReplyRules != rules {
 		t.Fatal("clear or snapshot isolation failed", err)
+	}
+}
+
+func TestDirectReplyRuleBlock(t *testing.T) {
+	const sample = "我目前无法直接编辑图片。请重新上传需要修改的图片。"
+	const rules = "missing_image:已收到占位内容\npolicy:抱歉+我目前无法\ntext:我目前无法"
+	for _, tc := range []struct {
+		text, rules, excluded, original, code string
+		selected                              int
+	}{
+		{sample, rules, "", "仅返回文字", "content_policy_violation", 3},
+		{sample, rules, "重新上传", "", "image_not_generated", 0},
+		{sample, "!text:我目前无法", "", "", "image_not_generated", 0},
+		{zhEditOffer, rules, "", "安全策略拦截", "content_policy_violation", 2},
+		{zhEditOffer, "unavailable:我目前无法", "", "生图能力不可用", "content_policy_violation", 1},
+		{"请提供原图", "missing_image:原图", "", "缺少参考图片", "content_policy_violation", 1},
+		{"请求过于频繁", "text:频繁", "", "", "image_rate_limited", 0},
+		{"你的套餐目前额度不足，暂时无法创建图像。", "text:额度不足", "", "", "insufficient_quota", 0},
+		{"抱歉，我无法生成这张图片，因为该请求违反了我们的内容政策。", "text:无法", "", "", "content_policy_violation", 0},
+	} {
+		draft := config.ImageSettings{ReplyRules: tc.rules, BlockReplyRules: true, PolicyExclusions: tc.excluded}
+		got, err := PreviewImagePolicy(tc.text, draft)
+		if err != nil || got.Selected != tc.selected || got.Original != tc.original || got.Code != tc.code || got.Retryable {
+			t.Errorf("%s: %+v, %v", tc.text, got, err)
+		}
+		if tc.selected == 0 {
+			continue
+		}
+		live := recoveryText(imageReply{rules: imagePlan{settings: draft}.policyRules()}, tc.text)
+		if got.Status != 400 || live.Code != got.Code || imageRetryable(live) || got.Classification != errReplyRuleBlocked.Error() ||
+			got.RetryReason != replyRuleStopReason || imageRetrySkipReason(live) != got.RetryReason || got.Message != live.PublicMessage() {
+			t.Errorf("inconsistent block: %+v / %v", got, live)
+		}
 	}
 }
 

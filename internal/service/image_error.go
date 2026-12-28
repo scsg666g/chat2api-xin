@@ -124,6 +124,9 @@ func (e *ImageError) responseHint() (string, string) {
 	if e.inputHint != "" {
 		return e.inputHint, "本地校验"
 	}
+	if errors.Is(e.Err, errReplyRuleBlocked) {
+		return "模型回复命中本地拦截规则，未生成图片", "本地回复规则"
+	}
 	if e.responseMode == config.ImageErrorStandard {
 		return e.defaultMessage(), "系统提示"
 	}
