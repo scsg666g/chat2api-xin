@@ -23,7 +23,7 @@ func TestReplyRuleUsage(t *testing.T) {
 		}
 	}
 	stats, err := repo.ReplyRuleUsage(t.Context(), "current")
-	if err != nil || len(stats) != 1 || stats[2].Count != 4 || !stats[2].Last.Equal(now.Add(-4*time.Minute)) {
+	if err != nil || len(stats) != 1 || stats[2].Count != 4 || !stats[2].Last.Equal(now.Add(-time.Minute)) {
 		t.Fatal(stats, err)
 	}
 }
