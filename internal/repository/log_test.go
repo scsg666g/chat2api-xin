@@ -11,7 +11,7 @@ func TestReplyRuleUsage(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	for i, row := range []struct{ id, version, status string }{
 		{"ongoing", "current", "running"}, {"current", "current", "partial"},
-		{"old", "old", "failed"}, {"legacy", "", "blocked"}, {"outside", "current", "success"},
+		{"old", "old", "failed"}, {"legacy", "", "blocked"}, {"older", "current", "success"},
 	} {
 		d := map[string]any{"status": row.status, "reply_rule_version": row.version, "events": []any{
 			map[string]any{"detail": map[string]any{"reply_rule_index": 2}},
@@ -22,8 +22,8 @@ func TestReplyRuleUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stats, err := repo.ReplyRuleUsage(t.Context(), "current", 3)
-	if err != nil || len(stats) != 1 || stats[2].Count != 2 || !stats[2].Last.Equal(now.Add(-time.Minute)) {
+	stats, err := repo.ReplyRuleUsage(t.Context(), "current")
+	if err != nil || len(stats) != 1 || stats[2].Count != 4 || !stats[2].Last.Equal(now.Add(-4*time.Minute)) {
 		t.Fatal(stats, err)
 	}
 }

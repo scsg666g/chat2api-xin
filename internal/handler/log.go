@@ -109,9 +109,8 @@ func (h *LogHandler) replyRuleUsage(c *gin.Context) {
 		writeError(c, 400, errors.New("无效的规则版本"))
 		return
 	}
-	const limit = 1000
-	items, err := h.service.ReplyRuleUsage(c.Request.Context(), version, limit)
-	writeResult(c, gin.H{"items": items, "limit": limit, "version": version}, err)
+	items, err := h.service.ReplyRuleUsage(c.Request.Context(), version)
+	writeResult(c, gin.H{"items": items, "version": version}, err)
 }
 
 func (h *LogHandler) list(c *gin.Context) {

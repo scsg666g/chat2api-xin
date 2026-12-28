@@ -28,11 +28,13 @@ type ReplyRuleUsage struct {
 	Last  time.Time `json:"last"`
 }
 
-// Bound work by recent calls, not by matches. The time index lets this stop
-// even when no rules matched. Decode just the applied indices, never prompts.
-func (r *Repository) ReplyRuleUsage(ctx context.Context, version string, limit int) (map[int]ReplyRuleUsage, error) {
+// Read all retained completed calls for this version. Rule usage is already
+// recorded in each call's event log, so this keeps the settings summary in
+// sync with the history instead of silently dropping older matches.
+func (r *Repository) ReplyRuleUsage(ctx context.Context, version string) (map[int]ReplyRuleUsage, error) {
 	rows, err := r.db.WithContext(ctx).Model(&Log{}).Select("time, detail").
-		Where("status <> ?", "running").Order("time DESC, id DESC").Limit(limit).Rows()
+		Where("status <> ?", "running").
+		Where("detail LIKE ?", "%\"reply_rule_version\":\""+version+"\"%").Rows()
 	if err != nil {
 		return nil, err
 	}

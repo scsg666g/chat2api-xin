@@ -2452,7 +2452,7 @@
                   </div>
                   <div class="row row-wrap text-xs text-muted">
                     <span x-text="'已保存版本 ' + (saved?.image_reply_rule_version || '—')"></span>
-                    <span x-show="showUsage" x-text="'最近 ' + usage?.limit + ' 条已结束请求中，本版本的采用次数'"></span>
+                    <span x-show="showUsage">本版本全部已记录请求的采用次数</span>
                     <span x-show="isDirty('policy')">保存后显示新版本统计</span>
                     <button type="button" class="btn btn-ghost btn-sm" :disabled="!!usageRequest || isDirty('policy')" @click="loadUsage()">刷新统计</button>
                   </div>

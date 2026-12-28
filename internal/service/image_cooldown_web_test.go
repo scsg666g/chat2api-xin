@@ -237,7 +237,7 @@ func TestWebExplicitReplyRuleUsage(t *testing.T) {
 		stub.callsByTok[toks["2-unused@test"]] != 0 {
 		t.Fatal(err, call.detail)
 	}
-	usage, err := ai.logs.ReplyRuleUsage(ctx, version, 1000)
+	usage, err := ai.logs.ReplyRuleUsage(ctx, version)
 	if err != nil || len(usage) != 1 || usage[1].Count != 1 {
 		t.Fatal(usage, err, call.events)
 	}
