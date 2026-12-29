@@ -422,44 +422,52 @@ func (r *Repository) AccountSummary(ctx context.Context) (map[string]int64, erro
 }
 
 func (r *Repository) AccountSummaryWithLimit(ctx context.Context, dailyLimit int, now time.Time) (map[string]int64, error) {
-	items, err := r.Accounts(ctx)
+	// 汇总只返回各状态的计数，避免把所有账号的凭据和其他大字段读入内存。
+	// 冷却和当日上限与 EffectiveStatus 一致，过期计数按零处理。
+	counts := r.db.WithContext(ctx).Model(&Account{}).Select(`
+		status, image_inflight, remaining, image_cooldown_until, upload_cooldown_until,
+		CASE WHEN daily_image_date = ? THEN daily_image_count ELSE 0 END AS today_count`, ShanghaiDay(now))
+	balance := "remaining"
+	if dailyLimit > 0 {
+		balance = "? - today_count"
+	}
+	args := []any{now.Unix(), now.Unix()}
+	limit := ""
+	if dailyLimit > 0 {
+		limit = " OR today_count >= ?"
+		args = append(args, dailyLimit, dailyLimit)
+	}
+	effective := r.db.WithContext(ctx).Table("(?) AS counts", counts).Select(`
+		CASE WHEN status = '正常' AND (image_cooldown_until > ? OR upload_cooldown_until > ?`+limit+`)
+			THEN '限流' ELSE status END AS state,
+		image_inflight, today_count, `+balance+` AS balance`, args...)
+	var rows []struct {
+		State                               string
+		Total, Inflight, TodayImages, Quota int64
+	}
+	err := r.db.WithContext(ctx).Table("(?) AS effective", effective).Select(`
+		state, COUNT(*) AS total, SUM(image_inflight) AS inflight, SUM(today_count) AS today_images,
+		SUM(CASE WHEN balance > 0 THEN balance ELSE 0 END) AS quota`).Group("state").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 	result := map[string]int64{
-		"total":        int64(len(items)),
-		"active":       0,
-		"limited":      0,
-		"abnormal":     0,
-		"disabled":     0,
-		"quota":        0,
-		"inflight":     0,
-		"today_images": 0,
-		"daily_limit":  int64(dailyLimit),
+		"total": 0, "active": 0, "limited": 0, "abnormal": 0, "disabled": 0,
+		"quota": 0, "inflight": 0, "today_images": 0, "daily_limit": int64(dailyLimit),
 	}
-	for _, a := range items {
-		result["inflight"] += int64(a.ImageInflight)
-		todayCount := a.TodayImageCount(now)
-		result["today_images"] += int64(todayCount)
-		switch a.Status {
+	for _, row := range rows {
+		result["total"] += row.Total
+		result["inflight"] += row.Inflight
+		result["today_images"] += row.TodayImages
+		switch row.State {
 		case "正常":
-			_, kind := a.EffectiveStatus(dailyLimit, now)
-			if kind != "" {
-				result["limited"]++
-			} else {
-				result["active"]++
-				if dailyLimit > 0 {
-					result["quota"] += int64(max(0, dailyLimit-todayCount))
-				} else {
-					result["quota"] += int64(max(0, a.Remaining))
-				}
-			}
+			result["active"], result["quota"] = row.Total, row.Quota
 		case "限流":
-			result["limited"]++
+			result["limited"] = row.Total
 		case "异常":
-			result["abnormal"]++
+			result["abnormal"] = row.Total
 		case "禁用":
-			result["disabled"]++
+			result["disabled"] = row.Total
 		}
 	}
 	return result, nil

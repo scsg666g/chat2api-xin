@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 
@@ -81,8 +82,13 @@ func (s *LogService) NewCallLog(ctx context.Context, identity Identity, endpoint
 		slot.limiter.mu.Unlock()
 	}
 	item := repository.Log{ID: id, Time: started, Summary: summary + "调用已接收", Detail: detail}
-	if err := s.repo.SaveLog(context.Background(), item); err == nil {
-		call.id = id
+	// Keep the ID even if the initial insert fails. The final snapshot can
+	// reconstruct the complete call, including events collected in memory.
+	call.id = id
+	initial, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.repo.SaveLog(initial, item); err != nil {
+		log.Printf("创建调用日志失败 id=%s err=%T", id, err)
 	}
 	return call
 }
@@ -324,8 +330,34 @@ func (l *CallLog) updateImageCounts() {
 }
 
 func (l *CallLog) persist(summary string) {
-	if l.id != "" {
-		l.service.repo.UpdateLog(context.Background(), l.id, summary, l.detail)
+	if l.id == "" {
+		return
+	}
+	// Intermediate progress is best effort. Bound its wait for a connection
+	// and give the terminal write a separate budget.
+	timeout := time.Second
+	if l.finished {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := l.service.repo.UpdateLog(ctx, l.id, summary, l.detail)
+	if err == nil {
+		return
+	}
+	if !l.finished {
+		log.Printf("更新调用进度失败 id=%s err=%T", l.id, err)
+		return
+	}
+	// A missing row or a transient write failure must not silently leave
+	// the result out of the log while the image metric is recorded.
+	retry, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	item := repository.Log{ID: l.id, Time: l.started, Summary: summary, Detail: l.detail}
+	if second := l.service.repo.SaveLog(retry, item); second != nil {
+		log.Printf("补写调用日志失败 id=%s status=%s err=%T retry=%T", l.id, l.detail["status"], err, second)
+	} else {
+		log.Printf("已补写调用日志 id=%s status=%s err=%T", l.id, l.detail["status"], err)
 	}
 }
 

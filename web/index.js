@@ -4068,6 +4068,23 @@ Alpine.data("logs", () => {
       lightbox(this.urls(log).map((src) => ({ src })), index);
     },
 
+    get imageFailures() {
+      const d = this.detail?.detail;
+      if (!(d?.requested_count > 1)) return [];
+      const events = d.events || [];
+      return events.filter(e => e.message === "单图失败" && Number.isInteger(e.detail?.position))
+        .sort((a, b) => a.detail.position - b.detail.position)
+        .map(({ detail: { position, error_code } }) => {
+          const history = imageFailureHistory(events.filter(e => e.detail?.position === position));
+          const attempt = history.attempt;
+          const reason = attempt?.reply_rule_original && attempt.error_code === error_code
+            ? attempt.classification_source : imageReasons[error_code] || error_code || "未知错误";
+          const rule = attempt?.error_code === error_code && attempt?.reply_rule_index
+            ? "第 " + attempt.reply_rule_index + " 条规则" : "";
+          return { position, summary: [reason, rule, "生成重试 " + history.retries + " 次", history.stop].filter(Boolean).join(" · ") };
+        });
+    },
+
     get failureComparison() {
       const d = this.detail?.detail;
       if (!d?.error_code || !("public_message" in d)) return null;
@@ -4101,7 +4118,7 @@ Alpine.data("logs", () => {
     logFields(extra = false) {
       const comparing = this.failureComparison !== null;
       const primary = ["endpoint", "model", "key_name", "http_status", "error_code", "error", "public_message",
-        "requested_count", "saved_count", "failed_images", "generation_attempts", "generation_retries", "account_switches", "retry_count", "retry_after_secs",
+        "requested_count", "saved_count", "failed_images", "blocked_images", "invalid_images", "technical_error_code", "generation_attempts", "generation_retries", "account_switches", "retry_count", "retry_after_secs",
         "poll_timeouts", "input_tokens", "output_tokens", "total_tokens", "queue_ms", "retry_at", "reply_rule_version",
         "connection_resets", "text_refusals", "interruption_cause", "generation_remaining_ms", "result_remaining_ms"];
       return Object.entries(this.detail.detail).filter(([key, value]) =>
@@ -4185,8 +4202,11 @@ function replyExclusions(raw) {
 // Every term of the earlier rule must be implied by a term of the later
 // rule. Sharing a single word is not enough to prove shadowing.
 function replyRuleWarnings(rows, exclusions = "") {
-  const terms = rows.map(row => replyTerms(row).map(word => word.toLowerCase()));
-  const excluded = exclusions.split("\n").map(x => x.trim().toLowerCase()).filter(Boolean);
+  // Keep overlap warnings consistent with explicit rules and exclusions.
+  const fold = value => value.toLowerCase().replace(/[’‘]/g, "'").replace(/[\u200b\ufeff]/g, "")
+    .replace(/[\s\u0085]+/gu, " ").trim().replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, "$1");
+  const terms = rows.map(row => replyTerms(row).map(fold));
+  const excluded = exclusions.split("\n").map(x => fold(x.trim())).filter(Boolean);
   const active = [];
   return rows.map((rule, index) => {
     const words = terms[index];
@@ -4314,7 +4334,14 @@ Alpine.data("settings", () => ({
   },
   usageLabel(index) {
     const stats = this.usage?.items[index + 1];
-    return stats ? "采用 " + fmtNumber(stats.count) + " 次 · 最近请求 " + fmtTime(stats.last) : "采用 0 次";
+    if (!stats) return "采用 0 次";
+    const parts = ["采用 " + fmtNumber(stats.count) + " 次"];
+    if (stats.requests) parts.push("涉及 " + fmtNumber(stats.requests) + " 个请求");
+    for (const [status, meta] of Object.entries(LOG_STATUS)) {
+      if (stats.outcomes?.[status]) parts.push(meta.label + " " + fmtNumber(stats.outcomes[status]));
+    }
+    parts.push("最近请求 " + fmtTime(stats.last));
+    return parts.join(" · ");
   },
   get replyRows() {
     return this.config?.image_reply_rules || [];

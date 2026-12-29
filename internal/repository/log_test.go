@@ -23,7 +23,8 @@ func TestReplyRuleUsage(t *testing.T) {
 		}
 	}
 	stats, err := repo.ReplyRuleUsage(t.Context(), "current")
-	if err != nil || len(stats) != 1 || stats[2].Count != 4 || !stats[2].Last.Equal(now.Add(-time.Minute)) {
+	if err != nil || len(stats) != 1 || stats[2].Count != 4 || stats[2].Requests != 2 ||
+		stats[2].Outcomes["partial"] != 1 || stats[2].Outcomes["success"] != 1 || !stats[2].Last.Equal(now.Add(-time.Minute)) {
 		t.Fatal(stats, err)
 	}
 }
@@ -74,5 +75,31 @@ func TestUpgradeImageDiagnostics(t *testing.T) {
 	}
 	if err := upgraded.SaveImageMetric(t.Context(), ImageMetric{PollMetrics: PollMetrics{ConnectionResets: 1}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExpiredLogsInBatches(t *testing.T) {
+	repo := openTestRepo(t)
+	cutoff := time.Now().Truncate(time.Second)
+	err := repo.db.Exec(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<405)
+		INSERT INTO logs (id,time,status,summary,detail)
+		SELECT i,?,'failed','','{}' FROM ids`, cutoff.Add(-time.Hour)).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []Log{
+		{ID: "running", Time: cutoff.Add(-time.Hour), Detail: map[string]any{"status": "running"}},
+		{ID: "new", Time: cutoff, Detail: map[string]any{"status": "failed"}},
+	} {
+		if err := repo.SaveLog(t.Context(), item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.DeleteLogsBefore(t.Context(), cutoff); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := repo.Logs(t.Context(), "", "", 1, 10)
+	if err != nil || total != 2 || rows[0].ID != "new" || rows[1].ID != "running" {
+		t.Fatal(rows, total, err)
 	}
 }

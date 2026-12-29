@@ -2045,6 +2045,16 @@
                     </details>
                   </template>
                 </section>
+                <template x-if="imageFailures.length">
+                  <dl class="logs-overview tile">
+                    <template x-for="item in imageFailures" :key="item.position">
+                      <div class="logs-item logs-item-long">
+                        <dt x-text="'图片 ' + (item.position + 1)"></dt>
+                        <dd x-text="item.summary"></dd>
+                      </div>
+                    </template>
+                  </dl>
+                </template>
                 <template x-if="failureComparison">
                   <dl class="logs-overview tile">
                     <div class="logs-item logs-item-long">
@@ -2464,11 +2474,11 @@
                 <div class="vstack vstack-md" x-show="policySection === 'rules'">
                   <div class="row row-wrap text-xs text-muted">
                     <span>按顺序采用首条有效规则，宽泛词也生效。用 + 连接的词须全部出现，顺序不限。</span>
-                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="规则优先级" data-tip="最多 600 条。明确的安全拒绝、额度不足和限流优先。兼容规则沿用旧版泛化词过滤和兜底拦截；改为明确分类后不再过滤泛化词。分类不会强制重试。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
+                    <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-bottom field-help" aria-label="规则优先级" data-tip="最多 600 条。分类规则和排除词兼容连续空白、汉字间空格和弯单引号。明确的安全拒绝、额度不足和限流优先。兼容规则沿用旧版泛化词过滤和兜底拦截；改为明确分类后不再过滤泛化词。分类不会强制重试。"><ui-icon name="info" class="icon-sm"></ui-icon></button>
                   </div>
                   <div class="row row-wrap text-xs text-muted">
                     <span x-text="'已保存版本 ' + (saved?.image_reply_rule_version || '—')"></span>
-                    <span x-show="showUsage">本版本全部已记录请求的采用次数</span>
+                    <span x-show="showUsage">本版本按事件统计采用次数，按请求去重统计最终状态</span>
                     <span x-show="isDirty('policy')">保存后显示新版本统计</span>
                     <button type="button" class="btn btn-ghost btn-sm" :disabled="!!usageRequest || isDirty('policy')" @click="loadUsage()">刷新统计</button>
                   </div>

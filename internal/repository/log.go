@@ -24,16 +24,19 @@ type Log struct {
 func (Log) TableName() string { return "logs" }
 
 type ReplyRuleUsage struct {
-	Count int       `json:"count"`
-	Last  time.Time `json:"last"`
+	Count    int            `json:"count"`
+	Requests int            `json:"requests"`
+	Outcomes map[string]int `json:"outcomes"`
+	Last     time.Time      `json:"last"`
 }
 
 // Read all retained completed calls for this version. Rule usage is already
 // recorded in each call's event log, so this keeps the settings summary in
 // sync with the history instead of silently dropping older matches.
 func (r *Repository) ReplyRuleUsage(ctx context.Context, version string) (map[int]ReplyRuleUsage, error) {
-	rows, err := r.db.WithContext(ctx).Model(&Log{}).Select("time, detail").
+	rows, err := r.db.WithContext(ctx).Model(&Log{}).Select("time, status, detail").
 		Where("status <> ?", "running").
+		Where("detail LIKE ?", `%"reply_rule_index"%`).
 		Where("detail LIKE ?", "%\"reply_rule_version\":\""+version+"\"%").Rows()
 	if err != nil {
 		return nil, err
@@ -42,8 +45,8 @@ func (r *Repository) ReplyRuleUsage(ctx context.Context, version string) (map[in
 	stats := make(map[int]ReplyRuleUsage)
 	for rows.Next() {
 		var at time.Time
-		var raw string
-		if err := rows.Scan(&at, &raw); err != nil {
+		var status, raw string
+		if err := rows.Scan(&at, &status, &raw); err != nil {
 			return nil, err
 		}
 		if !strings.Contains(raw, `"reply_rule_index"`) {
@@ -60,10 +63,20 @@ func (r *Repository) ReplyRuleUsage(ctx context.Context, version string) (map[in
 		if json.Unmarshal([]byte(raw), &log) != nil || log.Version != version {
 			continue
 		}
+		// Multiple attempts or slots may adopt the same rule in one request.
+		seen := make(map[int]bool)
 		for _, event := range log.Events {
 			if n := event.Detail.Index; n > 0 {
 				usage := stats[n]
 				usage.Count++
+				if !seen[n] {
+					seen[n] = true
+					usage.Requests++
+					if usage.Outcomes == nil {
+						usage.Outcomes = make(map[string]int)
+					}
+					usage.Outcomes[status]++
+				}
 				if at.After(usage.Last) {
 					usage.Last = at
 				}
@@ -235,7 +248,19 @@ func (r *Repository) InterruptRunningLogs(ctx context.Context, now time.Time) er
 }
 
 func (r *Repository) DeleteLogsBefore(ctx context.Context, cutoff time.Time) error {
-	return r.db.WithContext(ctx).Where("time < ? AND status <> ?", cutoff, "running").Delete(&Log{}).Error
+	db := r.db.WithContext(ctx)
+	if db.Dialector.Name() != "sqlite" {
+		return db.Where("time < ? AND status <> ?", cutoff, "running").Delete(&Log{}).Error
+	}
+	// Release SQLite's writer lock between batches of large JSON records.
+	const batch = 200
+	for {
+		expired := db.Model(&Log{}).Select("id").Where("time < ? AND status <> ?", cutoff, "running").Order("time").Limit(batch)
+		result := db.Where("id IN (?)", expired).Delete(&Log{})
+		if result.Error != nil || result.RowsAffected < batch {
+			return result.Error
+		}
+	}
 }
 
 func (r *Repository) DeleteLogs(ctx context.Context, ids []string) (int64, error) {

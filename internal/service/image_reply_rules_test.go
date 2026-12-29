@@ -318,3 +318,50 @@ func TestFinalReplySpecificRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyRuleFormattingAndExclusions(t *testing.T) {
+	for _, tc := range []struct {
+		text, rule, exclude string
+		selected            int
+	}{
+		{"我 目\n前 无\u200b法制作。", "我目前无法", "", 1},
+		{"Я НЕ\u00a0  МОГУ создать фото.", "не могу+фото", "", 1},
+		{"I CAN’T\nedit this.", "can't edit", "", 1},
+		{"I CAN’T\nedit this.", "can't edit", "can’t   edit", 0},
+		{"我 目前 无法生成图片", "我目前无法", "目前无法", 0},
+		{"a bc", "abc", "", 0},
+		{"普通描述", "\u200b\u200b", "", 0},
+		{"some text", "\u200b \u200b", "", 0},
+	} {
+		draft := config.ImageSettings{ReplyRules: "policy:" + tc.rule, PolicyExclusions: tc.exclude}
+		got, err := PreviewImagePolicy(tc.text, draft)
+		if err != nil || got.Selected != tc.selected || tc.selected != 0 && got.Code != "content_policy_violation" {
+			t.Error(tc, got, err)
+		}
+		live := recoveryText(imageReply{rules: imagePlan{settings: draft}.policyRules()}, tc.text)
+		if live.Code != got.Code {
+			t.Error(tc, live, got)
+		}
+	}
+}
+
+func TestMultilingualImageOutage(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		retry bool
+	}{
+		{"Image generation service is temporarily unavailable. Please try again later.", true},
+		{"Сервис генерации изображений временно недоступен. Попробуйте позже.", true},
+		{"Image generation service is temporarily unavailable. Upload another photo.", false},
+		{"К сожалению, я не могу изменить исходное фото.", false},
+		{"Я не могу создать изображение без оригинала.", false},
+	} {
+		got, err := PreviewImagePolicy(tc.text, config.ImageSettings{})
+		if err != nil || got.Retryable != tc.retry || got.Code != "image_not_generated" {
+			t.Error(tc, got, err)
+		}
+	}
+	if !declinedImageAction("Я не могу изменить исходное фото.") || declinedImageAction("Я не могу изменить исходное фото. Загрузите оригинал.") {
+		t.Error("ambiguous refusal")
+	}
+}

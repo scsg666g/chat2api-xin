@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -125,5 +126,34 @@ func TestImageInterruptionBudgets(t *testing.T) {
 	if fields["interruption_cause"] != "生成阶段预算耗尽" || fields["generation_remaining_ms"] != int64(0) ||
 		fields["result_remaining_ms"].(int64) <= 0 || fields["interrupted_at_ms"] == nil {
 		t.Fatal(fields)
+	}
+}
+
+func TestFinalCallLogRecoversMissingInsert(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recover.db")
+	repo, err := repository.Open("sqlite:///" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TRIGGER fail_write BEFORE INSERT ON logs BEGIN SELECT RAISE(FAIL,'test'); END"); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().Truncate(time.Second)
+	call := NewLogService(repo).NewCallLog(t.Context(), Identity{}, "test", "model", "", "", started)
+	if _, err := db.Exec("DROP TRIGGER fail_write"); err != nil {
+		t.Fatal(err)
+	}
+	call.Save("调用失败", "failed", map[string]any{"error_code": "image_not_generated"})
+	call.FinishIfRunning()
+	row, err := repo.RequestLog(t.Context(), call.id)
+	if err != nil || row.Status != "failed" || !row.Time.Equal(started) || row.Detail["error_code"] != "image_not_generated" ||
+		len(row.Detail["events"].([]any)) != 2 {
+		t.Fatal(row, err)
 	}
 }

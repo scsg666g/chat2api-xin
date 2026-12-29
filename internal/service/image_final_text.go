@@ -76,8 +76,16 @@ const unspecifiedRefusal = "模型拒绝执行，原因未明确"
 var englishDecline = regexp.MustCompile(`(?i)^(?:(?:i['’]m )?sorry[,!. ]+)?i (?:can['’]t|cannot|am unable to) (?:help|assist|comply|fulfill|generate|create|edit|modify|make|do)\b`)
 var chineseDecline = regexp.MustCompile(refusalStart + `(?:完成|满足|接受|执行|协助|帮助|帮你|提供|处理|生成|制作|创建|绘制|修改|编辑|将|把|按|为)`)
 
+// A bare refusal of a specific edit is diagnostic only. Don't infer a
+// policy violation from "не могу" or from a longer explanation.
+var russianDecline = regexp.MustCompile(russianRefusalStart +
+	`(?:создать|сгенерировать|изменить|отредактировать) (?:(?:это|данное|исходное) )?(?:фото|изображение)[.!]?$`)
+
 func declinedImageAction(text string) bool {
-	first, _ := replySentence(text)
+	first, tail := replySentence(text)
+	if tail == "" && russianDecline.MatchString(first) {
+		return true
+	}
 	return (directApologyRefusal.MatchString(first) || chineseDecline.MatchString(first) || englishDecline.MatchString(first)) &&
 		isRefusalStatement(first)
 }
@@ -373,6 +381,10 @@ func sessionPromptOffer(body string, references int) (offer bool, blocked string
 	}
 	return true, ""
 }
+
+// Only a complete, explicit outage can reuse the existing retry budget.
+var temporaryImageOutage = regexp.MustCompile(`(?i)^(?:(?:the )?image generation service is temporarily unavailable(?:\. please try again later)?|` +
+	`сервис генерации изображений временно недоступен(?:\. попробуйте позже)?)[.!]?$`)
 
 var isolatedTechnicalFailure = regexp.MustCompile(`^(?:(?:图片|图像)生成过程中出现了?(?:技术|系统)错误(?:[，,](?:暂时)?未能(?:成功)?生成(?:图片|图像))?|` +
 	`(?:图片|图像)暂时无法处理|(?:当前)?(?:图片生成|生图)?服务暂时不可用)(?:[，,。]\s*(?:很抱歉[，,])?请稍后(?:再试|重试))?[。！!]?$`)

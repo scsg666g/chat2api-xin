@@ -448,3 +448,31 @@ func TestAccountSummaryAndDeleteAbnormal(t *testing.T) {
 		t.Fatalf("repeated removal = %d, err = %v", removed, err)
 	}
 }
+
+func TestAccountSummaryDayAndLimits(t *testing.T) {
+	repo := openTestRepo(t)
+	now := time.Date(2026, 12, 28, 16, 0, 0, 0, time.UTC)
+	day := ShanghaiDay(now)
+	items := []Account{
+		{DailyImageDate: day, DailyImageCount: 2, Remaining: 9, ImageCooldownUntil: now.Unix()},
+		{DailyImageDate: day, DailyImageCount: 5, Remaining: 1},
+		{DailyImageDate: "2026-12-28", DailyImageCount: 8, Remaining: -1},
+		{UploadCooldownUntil: now.Unix() + 1, ImageInflight: 1, Remaining: 7},
+		{ImageCooldownUntil: now.Unix() + 1, Remaining: 2},
+		{Status: "禁用", DailyImageDate: day, DailyImageCount: 1, ImageInflight: 2},
+		{Status: "限流", Remaining: 1},
+	}
+	if err := repo.db.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		limit                  int
+		active, limited, quota int64
+	}{{0, 3, 3, 10}, {5, 2, 4, 8}} {
+		got, err := repo.AccountSummaryWithLimit(t.Context(), tc.limit, now)
+		if err != nil || got["active"] != tc.active || got["limited"] != tc.limited || got["quota"] != tc.quota ||
+			got["today_images"] != 8 || got["inflight"] != 3 || got["disabled"] != 1 || got["total"] != 7 {
+			t.Fatalf("limit %d: %v %v", tc.limit, got, err)
+		}
+	}
+}

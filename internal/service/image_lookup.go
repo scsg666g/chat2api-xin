@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
 )
@@ -426,6 +427,32 @@ type replyRuleMatch struct {
 	source, ignored, excluded string
 }
 
+// Fold layout differences in explicit rules and exclusions. Preserve word
+// boundaries in space-delimited languages and keep legacy weak-word checks literal.
+func foldReplyText(text string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	space, previousHan := false, false
+	for _, r := range text {
+		switch {
+		case r == '\u200b' || r == '\ufeff':
+			continue
+		case unicode.IsSpace(r):
+			space = out.Len() > 0
+			continue
+		case r == '’' || r == '‘':
+			r = '\''
+		}
+		han := unicode.Is(unicode.Han, r)
+		if space && !(previousHan && han) {
+			out.WriteByte(' ')
+		}
+		out.WriteRune(unicode.ToLower(r))
+		space, previousHan = false, han
+	}
+	return out.String()
+}
+
 // Old settings follow explicit rules in exactly the order shown by the editor.
 // Preview keeps scanning for diagnostics; production stops at the first
 // eligible match. An old rule remains a fallback, not an unconditional block.
@@ -433,9 +460,10 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 	if rules == (imagePolicyRules{}) {
 		return
 	}
-	text = strings.ToLower(text)
+	literal := strings.ToLower(text)
+	text = foldReplyText(text)
 	for word := range strings.SplitSeq(rules.exclusions, "\n") {
-		if word != "" && strings.Contains(text, strings.ToLower(word)) {
+		if term := foldReplyText(word); term != "" && strings.Contains(text, term) {
 			m.excluded = word
 			if trace == nil {
 				return
@@ -459,7 +487,11 @@ func (rules imagePolicyRules) match(text string, allowExplicit bool, trace *[]Re
 					continue
 				}
 			}
-			matched, weak := matchReplyPattern(text, kind, pattern)
+			target := text
+			if kind == "legacy_word" || kind == "legacy_group" {
+				target = literal
+			}
+			matched, weak := matchReplyPattern(target, kind, pattern)
 			if !matched {
 				continue
 			}
@@ -507,7 +539,13 @@ func matchReplyPattern(text, kind, pattern string) (bool, string) {
 	// Only the old untyped blocklists need the weak-word heuristic.
 	var specific, apologizes, declines bool
 	for term := range strings.SplitSeq(pattern, "+") {
-		if term == "" || !strings.Contains(text, strings.ToLower(term)) {
+		var needle string
+		if kind == "legacy_group" {
+			needle = strings.ToLower(term)
+		} else {
+			needle = foldReplyText(term)
+		}
+		if needle == "" || !strings.Contains(text, needle) {
 			return false, ""
 		}
 		if kind == "legacy_group" {
@@ -703,8 +741,9 @@ func (reply imageReply) classifyMatchedText(r chatgpt.ImageReplyText, err error,
 		return decision(withImageReply(chatgpt.ErrImagePrompt, "请补充具体的画面描述或修改要求后重新提交", "系统提示"), "模型追问组件")
 	case kind == "" && (clarifyImagePrompt.MatchString(body) || clarifyImageEdit.MatchString(body) || clarifyImageTheme.MatchString(body) || clarifyImageScene.MatchString(body)):
 		return decision(chatgpt.ErrImagePrompt, "要求补充画面描述")
-	case kind == "technical" || technicalImageFailure.MatchString(body):
-		if r.ToolError == "" && source == "" && reply.rejection() == nil && isolatedTechnicalFailure.MatchString(body) && technicalImageFailure.MatchString(body) {
+	case kind == "technical" || technicalImageFailure.MatchString(body) || temporaryImageOutage.MatchString(body):
+		isolated := isolatedTechnicalFailure.MatchString(body) && technicalImageFailure.MatchString(body) || temporaryImageOutage.MatchString(body)
+		if isolated && len(reply.sessionRecoveryBlocks(r, source)) == 0 {
 			return decision(&imageRecoveryError{err, "明确的临时生图故障"}, "生图服务异常")
 		}
 		return decision(err, "生图服务异常")
