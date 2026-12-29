@@ -11,6 +11,10 @@ import (
 
 func Static(root string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if isV1(c) {
+			writeV1Error(c, http.StatusNotFound, "upstream_model_or_endpoint_not_found", "请求的接口不存在", nil)
+			return
+		}
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 			c.Status(http.StatusNotFound)
 			return

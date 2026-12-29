@@ -70,13 +70,18 @@ func (h *AIHandler) rejectImageInput(c *gin.Context, summary string, started tim
 	ctx := c.Request.Context()
 	call := h.logs.NewCallLog(ctx, identity(c), c.Request.URL.Path, "", summary, "", started)
 	call.SaveImageInputFailure(ctx, failure)
-	if failure.Status == http.StatusBadRequest {
-		// Keep detail.error for older clients alongside the structured API error.
-		c.JSON(failure.Status, gin.H{
-			"detail": gin.H{"error": failure.Error()},
-			"error":  gin.H{"message": failure.Error(), "type": failure.Type, "param": failure.Param, "code": failure.Code},
-		})
-	} else {
+	if failure.Status != http.StatusBadRequest {
 		writeImageError(c, failure)
+		return
 	}
+	code := "invalid_image_request_body"
+	switch failure.Param {
+	case "prompt":
+		code = "image_prompt_required"
+	case "image":
+		code = "image_input_required"
+	case "n":
+		code = "upstream_rejected_request_parameter"
+	}
+	writeV1Error(c, failure.Status, code, failure.PublicMessage(), failure.Param)
 }

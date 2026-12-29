@@ -148,6 +148,8 @@ func (s *AccountService) MarkTextUsed(ctx context.Context, token string) error {
 	return err
 }
 
+var ErrNoTextAccount = errors.New("no active account available")
+
 func (s *AccountService) TextTokenForModel(ctx context.Context, excluded map[string]bool, accountTypes map[string]bool, model string) (string, error) {
 	var types []string
 	if accountTypes != nil {
@@ -158,7 +160,7 @@ func (s *AccountService) TextTokenForModel(ctx context.Context, excluded map[str
 			}
 		}
 		if len(types) == 0 {
-			return "", fmt.Errorf("模型 %s 没有可用的账号类型", model)
+			return "", fmt.Errorf("%w: 模型 %s 没有可用的账号类型", ErrNoTextAccount, model)
 		}
 	}
 	excludedEmails := make([]string, 0, len(excluded))
@@ -167,7 +169,7 @@ func (s *AccountService) TextTokenForModel(ctx context.Context, excluded map[str
 	}
 	item, err := s.repo.NextTextAccount(ctx, types, excludedEmails)
 	if errors.Is(err, repository.ErrNotFound) {
-		return "", fmt.Errorf("model %q is not available to any active account", model)
+		return "", fmt.Errorf("%w: model %q is not available to any active account", ErrNoTextAccount, model)
 	}
 	if err != nil {
 		return "", err

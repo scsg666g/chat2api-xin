@@ -17,6 +17,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -47,6 +48,10 @@ func (h *AIHandler) chat(c *gin.Context) {
 	var body map[string]any
 	if err := c.ShouldBindJSON(&body); err != nil {
 		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	if body == nil {
+		writeError(c, 400, errors.New("请求体必须是 JSON 对象"))
 		return
 	}
 	model, _ := body["model"].(string)
@@ -144,23 +149,25 @@ func (h *AIHandler) chat(c *gin.Context) {
 			return
 		}
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
-		startSSE(c)
 		events := []gin.H{}
 		emit := func(event gin.H) {
 			events = append(events, event)
 			writeSSE(c, event)
 		}
-		emit(gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant"}, "finish_reason": nil}}})
+		begin := sync.OnceFunc(func() {
+			startSSE(c)
+			emit(gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant"}, "finish_reason": nil}}})
+		})
 		output := strings.Builder{}
-		success := true
 		if functionTools {
 			text, err := h.service.Text(c.Request.Context(), model, messages, effort, search, nil, callLog)
 			output.WriteString(text)
 			calls := protocol.ParseToolCalls(text)
 			if err != nil {
-				success = false
-				emit(gin.H{"error": gin.H{"message": err.Error(), "type": "upstream_error"}})
+				writeError(c, http.StatusBadGateway, err)
+				return
 			} else {
+				begin()
 				delta := gin.H{"content": protocol.VisibleToolText(text)}
 				if len(calls) > 0 {
 					delta["tool_calls"] = openAIToolCalls(calls)
@@ -174,21 +181,23 @@ func (h *AIHandler) chat(c *gin.Context) {
 			}
 		} else {
 			_, err := h.service.Text(c.Request.Context(), model, messages, effort, search, func(delta string) error {
+				begin()
 				output.WriteString(delta)
 				emit(gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": delta}, "finish_reason": nil}}})
 				return nil
 			}, callLog)
 			if err != nil {
-				success = false
-				emit(gin.H{"error": gin.H{"message": err.Error(), "type": "upstream_error"}})
+				writeError(c, http.StatusBadGateway, err)
+				return
 			} else {
+				begin()
 				emit(gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
 			}
 		}
 		if includeUsage {
 			emit(gin.H{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{}, "usage": service.CompletionUsage(messages, output.String(), model)})
 		}
-		if success && !search {
+		if !search {
 			h.service.StoreProtocol(cacheKey, true, events)
 		}
 		c.Writer.WriteString("data: [DONE]\n\n")
@@ -242,6 +251,10 @@ func (h *AIHandler) responses(c *gin.Context) {
 	var body map[string]any
 	if err := c.ShouldBindJSON(&body); err != nil {
 		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	if body == nil {
+		writeError(c, 400, errors.New("请求体必须是 JSON 对象"))
 		return
 	}
 	model, _ := body["model"].(string)
@@ -329,27 +342,29 @@ func (h *AIHandler) responses(c *gin.Context) {
 		}
 		id, created := service.NewID("resp_"), time.Now().Unix()
 		itemID := service.NewID("msg_")
-		startSSE(c)
 		events := []gin.H{}
 		emit := func(event gin.H) {
 			events = append(events, event)
 			writeSSE(c, event)
 		}
-		emit(responseCreated(id, model, created))
 		outputIndex := 0
 		searchID := ""
-		if search {
-			query := protocol.SearchQuery(messages)
-			searchID = service.NewID("ws_")
-			emit(gin.H{"type": "response.output_item.added", "output_index": 0, "item": webSearchItem(query, searchID, "in_progress")})
-			emit(gin.H{"type": "response.web_search_call.in_progress", "output_index": 0, "item_id": searchID})
-			emit(gin.H{"type": "response.web_search_call.searching", "output_index": 0, "item_id": searchID})
-			outputIndex = 1
-		}
 		text := strings.Builder{}
-		if !functionTools {
-			emit(gin.H{"type": "response.output_item.added", "output_index": outputIndex, "item": textOutputItem("", itemID, "in_progress")})
-		}
+		begin := sync.OnceFunc(func() {
+			startSSE(c)
+			emit(responseCreated(id, model, created))
+			if search {
+				query := protocol.SearchQuery(messages)
+				searchID = service.NewID("ws_")
+				emit(gin.H{"type": "response.output_item.added", "output_index": 0, "item": webSearchItem(query, searchID, "in_progress")})
+				emit(gin.H{"type": "response.web_search_call.in_progress", "output_index": 0, "item_id": searchID})
+				emit(gin.H{"type": "response.web_search_call.searching", "output_index": 0, "item_id": searchID})
+				outputIndex = 1
+			}
+			if !functionTools {
+				emit(gin.H{"type": "response.output_item.added", "output_index": outputIndex, "item": textOutputItem("", itemID, "in_progress")})
+			}
+		})
 		var err error
 		if functionTools {
 			var value string
@@ -357,14 +372,17 @@ func (h *AIHandler) responses(c *gin.Context) {
 			text.WriteString(value)
 		} else {
 			_, err = h.service.Text(c.Request.Context(), model, messages, thinkingEffort(body), search, func(delta string) error {
+				begin()
 				text.WriteString(delta)
 				emit(gin.H{"type": "response.output_text.delta", "item_id": itemID, "output_index": outputIndex, "content_index": 0, "delta": delta})
 				return nil
 			}, callLog)
 		}
 		if err != nil {
-			emit(gin.H{"type": "error", "error": gin.H{"message": err.Error()}})
+			writeError(c, http.StatusBadGateway, err)
+			return
 		} else {
+			begin()
 			response := responseObject(id, model, created, text.String(), messages)
 			items := response["output"].([]any)
 			if search {
@@ -432,6 +450,10 @@ func (h *AIHandler) messages(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
+	if body == nil {
+		writeError(c, 400, errors.New("请求体必须是 JSON 对象"))
+		return
+	}
 	model, _ := body["model"].(string)
 	if model == "" {
 		model = "auto"
@@ -450,14 +472,21 @@ func (h *AIHandler) messages(c *gin.Context) {
 	callLog := h.logs.NewCallLog(c.Request.Context(), identity(c), c.Request.URL.Path, model, "Messages", string(requestData), time.Now())
 	defer callLog.FinishIfRunning()
 	if stream {
-		startSSE(c)
-		writeAnthropic(c, "message_start", gin.H{"type": "message_start", "message": gin.H{"id": id, "type": "message", "role": "assistant", "content": []any{}, "model": model, "stop_reason": nil, "usage": gin.H{"input_tokens": service.CountMessageTokens(messages, model), "output_tokens": 0}}})
-		if hasFunctionTools(body["tools"]) {
+		functionTools := hasFunctionTools(body["tools"])
+		begin := sync.OnceFunc(func() {
+			startSSE(c)
+			writeAnthropic(c, "message_start", gin.H{"type": "message_start", "message": gin.H{"id": id, "type": "message", "role": "assistant", "content": []any{}, "model": model, "stop_reason": nil, "usage": gin.H{"input_tokens": service.CountMessageTokens(messages, model), "output_tokens": 0}}})
+			if !functionTools {
+				writeAnthropic(c, "content_block_start", gin.H{"type": "content_block_start", "index": 0, "content_block": gin.H{"type": "text", "text": ""}})
+			}
+		})
+		if functionTools {
 			text, err := h.service.Text(c.Request.Context(), model, messages, thinkingEffort(body), false, nil, callLog)
 			if err != nil {
-				writeAnthropic(c, "error", gin.H{"type": "error", "error": gin.H{"type": "upstream_error", "message": err.Error()}})
+				writeError(c, http.StatusBadGateway, err)
 				return
 			}
+			begin()
 			index := 0
 			visible := protocol.VisibleToolText(text)
 			if visible != "" {
@@ -482,16 +511,17 @@ func (h *AIHandler) messages(c *gin.Context) {
 			writeAnthropic(c, "message_stop", gin.H{"type": "message_stop"})
 			return
 		}
-		writeAnthropic(c, "content_block_start", gin.H{"type": "content_block_start", "index": 0, "content_block": gin.H{"type": "text", "text": ""}})
 		output := strings.Builder{}
 		_, err := h.service.Text(c.Request.Context(), model, messages, thinkingEffort(body), false, func(delta string) error {
+			begin()
 			output.WriteString(delta)
 			writeAnthropic(c, "content_block_delta", gin.H{"type": "content_block_delta", "index": 0, "delta": gin.H{"type": "text_delta", "text": delta}})
 			return nil
 		}, callLog)
 		if err != nil {
-			writeAnthropic(c, "error", gin.H{"type": "error", "error": gin.H{"type": "upstream_error", "message": err.Error()}})
+			writeError(c, http.StatusBadGateway, err)
 		} else {
+			begin()
 			writeAnthropic(c, "content_block_stop", gin.H{"type": "content_block_stop", "index": 0})
 			writeAnthropic(c, "message_delta", gin.H{"type": "message_delta", "delta": gin.H{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": gin.H{"output_tokens": service.CountTextTokens(output.String(), model)}})
 			writeAnthropic(c, "message_stop", gin.H{"type": "message_stop"})
@@ -566,7 +596,13 @@ func addPartialImages(response map[string]any, requested, completed int, failure
 	response["requested_count"] = requested
 	response["completed_count"] = completed
 	if len(failures) > 0 {
-		response["errors"] = failures
+		public := make([]service.ImageFailure, len(failures))
+		for i, failure := range failures {
+			failure.Status, failure.Error.Code = imageResponseCode(failure.Status, failure.Error.Code, failure.Error.Param)
+			failure.Error.Type = failure.Error.Code
+			public[i] = failure
+		}
+		response["errors"] = public
 	}
 }
 
@@ -1357,27 +1393,4 @@ func imageModalityRequested(value any) bool {
 		}
 	}
 	return false
-}
-
-func writeImageError(c *gin.Context, err error) {
-	status, errorType, code, param := http.StatusBadGateway, "server_error", "upstream_error", any(nil)
-	retryAfter := 0
-	var imageErr *service.ImageError
-	if errors.As(err, &imageErr) {
-		if imageErr.Status != 0 {
-			status = imageErr.Status
-		}
-		if imageErr.Type != "" {
-			errorType = imageErr.Type
-		}
-		if imageErr.Code != "" {
-			code = imageErr.Code
-		}
-		param = imageErr.Param
-		retryAfter = imageErr.RetryAfter
-	}
-	if retryAfter > 0 {
-		c.Header("Retry-After", strconv.Itoa(retryAfter))
-	}
-	c.JSON(status, gin.H{"error": gin.H{"message": imageErr.PublicMessage(), "type": errorType, "param": param, "code": code}})
 }

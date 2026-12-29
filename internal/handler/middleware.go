@@ -25,7 +25,8 @@ func Identity(auth *service.AuthService) gin.HandlerFunc {
 		}
 		identity, err := auth.Authenticate(c.Request.Context(), authorization, true)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"detail": gin.H{"error": service.ErrUnauthorized.Error()}})
+			writeError(c, http.StatusUnauthorized, service.ErrUnauthorized)
+			c.Abort()
 			return
 		}
 		c.Set("identity", identity)
@@ -314,6 +315,10 @@ func writeRequestConcurrencyError(c *gin.Context, err error) {
 	default:
 		return // The client disconnected while waiting.
 	}
+	if isV1(c) {
+		writeV1Error(c, 429, "rate_limited", err.Error(), nil)
+		return
+	}
 	c.JSON(http.StatusTooManyRequests, gin.H{"error": gin.H{
 		"message": err.Error(),
 		"type":    "rate_limit_error",
@@ -346,5 +351,9 @@ func writeResult(c *gin.Context, value any, err error) {
 }
 
 func writeError(c *gin.Context, status int, err error) {
+	if isV1(c) {
+		writeV1Failure(c, status, err)
+		return
+	}
 	c.JSON(status, gin.H{"detail": gin.H{"error": err.Error()}})
 }

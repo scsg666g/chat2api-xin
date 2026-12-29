@@ -151,10 +151,10 @@ func TestImageValidationErrorEnvelope(t *testing.T) {
 	group := router.Group("/v1", func(c *gin.Context) { c.Set("identity", service.Identity{}) })
 	NewAIHandler(nil, service.NewLogService(repo), nil, nil, &config.Config{}).RegisterRoutes(group)
 	for _, tc := range []struct{ path, body, code, param string }{
-		{"generations", `{"prompt":"  "}`, "invalid_image_prompt", "prompt"},
-		{"edits", `{"prompt":"private"}`, "invalid_image_reference", "image"},
-		{"generations", `{"prompt":"private","stream":"yes"}`, "invalid_image_request", "stream"},
-		{"generations", `{"private":`, "invalid_image_request", ""},
+		{"generations", `{"prompt":"  "}`, "image_prompt_required", "prompt"},
+		{"edits", `{"prompt":"private"}`, "image_input_required", "image"},
+		{"generations", `{"prompt":"private","stream":"yes"}`, "invalid_image_request_body", "stream"},
+		{"generations", `{"private":`, "invalid_image_request_body", ""},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/images/"+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
@@ -164,7 +164,7 @@ func TestImageValidationErrorEnvelope(t *testing.T) {
 			Error  struct{ Code, Type, Param, Message string }
 			Detail struct{ Error string }
 		}
-		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != 400 || body.Error.Code != tc.code || body.Error.Param != tc.param || body.Error.Type != "invalid_request_error" || body.Detail.Error != body.Error.Message || strings.Contains(res.Body.String(), "private") {
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != 400 || body.Error.Code != tc.code || body.Error.Param != tc.param || body.Error.Type != tc.code || body.Detail.Error != body.Error.Message || strings.Contains(res.Body.String(), "private") {
 			t.Fatalf("unexpected HTTP %d %s", res.Code, res.Body)
 		}
 	}

@@ -98,7 +98,11 @@ func TestRequestConcurrencyChangesWhileRequestsRun(t *testing.T) {
 		{"/v1/check", ""}, {"/api/tasks/image-generation", `{"prompt":"draw"}`},
 	} {
 		res := request(http.MethodPost, probe.path, probe.body)
-		if res.Code != http.StatusTooManyRequests || !strings.Contains(res.Body.String(), "project_concurrency_limit") || !strings.Contains(res.Body.String(), "请求总并发已达上限，请稍后重试") {
+		wantCode := "project_concurrency_limit"
+		if strings.HasPrefix(probe.path, "/v1/") {
+			wantCode = "rate_limited"
+		}
+		if res.Code != http.StatusTooManyRequests || !strings.Contains(res.Body.String(), wantCode) || !strings.Contains(res.Body.String(), "请求总并发已达上限，请稍后重试") {
 			t.Fatalf("project limit not enforced on %s: %d %s", probe.path, res.Code, res.Body.String())
 		}
 	}

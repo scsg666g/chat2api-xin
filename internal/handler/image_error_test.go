@@ -33,7 +33,7 @@ func TestWriteImageErrorPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	param, present := body.Error["param"]
-	if recorder.Code != 400 || body.Error["code"] != failure.Code || body.Error["type"] != failure.Type ||
+	if recorder.Code != 400 || body.Error["code"] != failure.Code || body.Error["type"] != failure.Code ||
 		!present || param != nil || body.Error["message"] != "图片请求未通过内容安全审核，请调整提示词或参考图片后重试" ||
 		strings.Contains(recorder.Body.String(), "private") {
 		t.Fatalf("unexpected response: %d %s", recorder.Code, recorder.Body)
@@ -83,7 +83,7 @@ func TestWriteImageErrorPrepareRejected(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Error.Code != "upstream_prepare_rejected" {
+	if body.Error.Code != "upstream_rejected_request_parameter" {
 		t.Fatalf("code = %q", body.Error.Code)
 	}
 	if strings.Contains(body.Error.Message, "backend-api") || strings.Contains(body.Error.Message, "Invalid conversation body") {
@@ -97,9 +97,9 @@ func TestWriteImageErrorPrepareRejected(t *testing.T) {
 func TestWriteImageErrorKeepsCooldownPrivate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	retryAt := time.Date(2026, 12, 10, 7, 22, 5, 0, time.UTC)
-	for _, tc := range []struct{ code, kind, message string }{
-		{"image_upload_rate_limited", "rate_limit_error", "参考图片上传暂时受限，请稍后重试"},
-		{"insufficient_quota", "insufficient_quota", "当前图片生成额度暂时不足，请稍后重试"},
+	for _, tc := range []struct{ code, kind, want, message string }{
+		{"image_upload_rate_limited", "rate_limit_error", "rate_limited", "参考图片上传暂时受限，请稍后重试"},
+		{"insufficient_quota", "insufficient_quota", "upstream_quota_exhausted", "当前图片生成额度暂时不足，请稍后重试"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -114,7 +114,7 @@ func TestWriteImageErrorKeepsCooldownPrivate(t *testing.T) {
 			}
 			var body struct{ Error service.ImageErrorBody }
 			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Error.Message != tc.message ||
-				body.Error.Code != tc.code || body.Error.Type != tc.kind || strings.Contains(recorder.Body.String(), "2026-12-10") {
+				body.Error.Code != tc.want || body.Error.Type != tc.want || strings.Contains(recorder.Body.String(), "2026-12-10") {
 				t.Fatalf("unexpected response: %s", recorder.Body)
 			}
 			if !e.RetryAt.Equal(retryAt) {
@@ -141,7 +141,7 @@ func TestPartialImageResponse(t *testing.T) {
 			Error  struct{ Message, Code string }
 		}
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || !body.Partial || body.Completed != 1 || len(body.Errors) != 1 || body.Errors[0].Status != 400 || body.Errors[0].Error.Message != "请标明位置。" || body.Errors[0].Error.Code != "invalid_image_prompt" {
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || !body.Partial || body.Completed != 1 || len(body.Errors) != 1 || body.Errors[0].Status != 400 || body.Errors[0].Error.Message != "请标明位置。" || body.Errors[0].Error.Code != "upstream_rejected_request_parameter" {
 		t.Fatal(recorder.Body)
 	}
 }
@@ -172,7 +172,7 @@ func TestWriteImageErrorRetryAfterAndQuotaMessage(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Error.Code != "insufficient_quota" || body.Error.Message != "no available image quota" {
+	if body.Error.Code != "upstream_quota_exhausted" || body.Error.Message != "no available image quota" {
 		t.Fatalf("unexpected body: %+v", body.Error)
 	}
 }
@@ -203,7 +203,7 @@ func TestWriteImageErrorNoAuthorizedAccount(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Error.Code != "no_authorized_image_account" || body.Error.Type != "permission_error" || body.Error.Message != "no available image account for authorized plans/routes" {
+	if body.Error.Code != "model_not_allowed" || body.Error.Type != "model_not_allowed" || body.Error.Message != "no available image account for authorized plans/routes" {
 		t.Fatalf("unexpected body: %+v", body.Error)
 	}
 }
